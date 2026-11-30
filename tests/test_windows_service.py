@@ -1,3 +1,4 @@
+from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
 from eshok_app_manager import windows_service
@@ -37,9 +38,7 @@ def test_prepare_service_host_copies_executable_and_matching_dlls(tmp_path, monk
     venv = tmp_path / ".venv"
     base_python = tmp_path / "Python312"
     root_host = venv / "pythonservice.exe"
-    pywintypes_dir = (
-        venv / "Lib" / "site-packages" / "pywin32_system32"
-    )
+    pywintypes_dir = venv / "Lib" / "site-packages" / "pywin32_system32"
     root_host.parent.mkdir(parents=True)
     pywintypes_dir.mkdir(parents=True)
     base_python.mkdir(parents=True)
@@ -55,7 +54,7 @@ def test_prepare_service_host_copies_executable_and_matching_dlls(tmp_path, monk
     monkeypatch.setattr(
         windows_service.sys,
         "version_info",
-        (3, 12, 0, "final", 0),
+        SimpleNamespace(major=3, minor=12),
     )
 
     windows_service.prepare_service_host()
