@@ -1,7 +1,9 @@
 import asyncio
 import os
+import signal
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
@@ -30,8 +32,6 @@ def test_service_reports_running_and_uses_persisted_database(tmp_path):
     fake_server = Mock()
     create_app = Mock(return_value=object())
     config_builder = Mock(return_value=object())
-    configure_event_loop = Mock()
-    lifecycle.attach_mock(configure_event_loop, "configure_event_loop")
     lifecycle.attach_mock(report_status, "report_status")
     lifecycle.attach_mock(fake_server.run, "run_server")
     service.ReportServiceStatus = report_status
@@ -45,22 +45,22 @@ def test_service_reports_running_and_uses_persisted_database(tmp_path):
         ),
         patch.object(api, "create_app", create_app),
         patch.object(windows_service.uvicorn, "Config", config_builder),
-        patch.object(windows_service.uvicorn, "Server", return_value=fake_server),
         patch.object(
             windows_service,
-            "configure_service_event_loop_policy",
-            configure_event_loop,
-        ),
+            "ServiceUvicornServer",
+            return_value=fake_server,
+        ) as server_builder,
         patch.object(windows_service.servicemanager, "LogInfoMsg"),
         patch.object(windows_service.servicemanager, "LogErrorMsg"),
     ):
         service.SvcDoRun()
 
     assert lifecycle.mock_calls == [
-        call.configure_event_loop(),
         call.report_status(windows_service.win32service.SERVICE_RUNNING),
         call.run_server(),
     ]
+    server_builder.assert_called_once()
+    assert server_builder.call_args.args[0] is config_builder.return_value
     assert service.server is fake_server
     create_app.assert_called_once()
     assert create_app.call_args.args[0].database_path == settings.database_path
@@ -123,32 +123,48 @@ def test_service_refuses_to_create_missing_owner_database(tmp_path):
     assert not settings.database_path.exists()
 
 
-def test_configure_service_event_loop_policy_uses_selector_on_windows(monkeypatch):
-    policy = object()
-    policy_factory = Mock(return_value=policy)
-    set_policy = Mock()
-    monkeypatch.setattr(windows_service.sys, "platform", "win32")
-    monkeypatch.setattr(
-        windows_service.asyncio,
-        "WindowsSelectorEventLoopPolicy",
-        policy_factory,
+def test_service_stop_uses_scm_event_to_stop_uvicorn():
+    service = object.__new__(windows_service.EShokAppManagerService)
+    service.server = SimpleNamespace(should_exit=False)
+    service.stop_event = object()
+
+    with (
+        patch.object(service, "ReportServiceStatus") as report_status,
+        patch.object(windows_service.win32event, "SetEvent") as set_event,
+    ):
+        service.SvcStop()
+
+    assert service.server.should_exit is True
+    report_status.assert_called_once_with(windows_service.win32service.SERVICE_STOP_PENDING)
+    set_event.assert_called_once_with(service.stop_event)
+
+
+def test_service_uvicorn_server_skips_process_signal_registration_in_worker_thread(
+    monkeypatch,
+):
+    signal_registration = Mock(
+        side_effect=AssertionError("Windows service must not register console signals")
     )
-    monkeypatch.setattr(windows_service.asyncio, "set_event_loop_policy", set_policy)
+    monkeypatch.setattr(signal, "signal", signal_registration)
+    server = windows_service.ServiceUvicornServer(config=Mock())
+    worker_errors = []
+    monkeypatch.setattr(
+        threading,
+        "excepthook",
+        lambda args: worker_errors.append(args.exc_value),
+    )
 
-    windows_service.configure_service_event_loop_policy()
+    def run_capture_context():
+        with server.capture_signals():
+            pass
 
-    policy_factory.assert_called_once_with()
-    set_policy.assert_called_once_with(policy)
+    worker = threading.Thread(target=run_capture_context)
+    worker.start()
+    worker.join(timeout=5)
 
-
-def test_configure_service_event_loop_policy_leaves_non_windows_unchanged(monkeypatch):
-    set_policy = Mock()
-    monkeypatch.setattr(windows_service.sys, "platform", "linux")
-    monkeypatch.setattr(windows_service.asyncio, "set_event_loop_policy", set_policy)
-
-    windows_service.configure_service_event_loop_policy()
-
-    set_policy.assert_not_called()
+    assert not worker.is_alive(), "Signal capture context did not exit in worker thread"
+    assert worker_errors == []
+    signal_registration.assert_not_called()
 
 
 def test_prepare_service_host_copies_executable_and_matching_dlls(tmp_path, monkeypatch):
