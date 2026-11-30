@@ -29,8 +29,6 @@ def test_service_reports_running_and_uses_persisted_database(tmp_path):
     fake_server = Mock()
     create_app = Mock(return_value=object())
     config_builder = Mock(return_value=object())
-    configure_event_loop = Mock()
-    lifecycle.attach_mock(configure_event_loop, "configure_event_loop")
     lifecycle.attach_mock(report_status, "report_status")
     lifecycle.attach_mock(fake_server.run, "run_server")
     service.ReportServiceStatus = report_status
@@ -45,18 +43,12 @@ def test_service_reports_running_and_uses_persisted_database(tmp_path):
         patch.object(api, "create_app", create_app),
         patch.object(windows_service.uvicorn, "Config", config_builder),
         patch.object(windows_service.uvicorn, "Server", return_value=fake_server),
-        patch.object(
-            windows_service,
-            "configure_service_event_loop_policy",
-            configure_event_loop,
-        ),
         patch.object(windows_service.servicemanager, "LogInfoMsg"),
         patch.object(windows_service.servicemanager, "LogErrorMsg"),
     ):
         service.SvcDoRun()
 
     assert lifecycle.mock_calls == [
-        call.configure_event_loop(),
         call.report_status(windows_service.win32service.SERVICE_RUNNING),
         call.run_server(),
     ]
@@ -66,6 +58,10 @@ def test_service_reports_running_and_uses_persisted_database(tmp_path):
     config_builder.assert_called_once()
     assert config_builder.call_args.kwargs["log_config"] is None
     assert config_builder.call_args.kwargs["access_log"] is False
+    expected_loop = (
+        "asyncio:SelectorEventLoop" if windows_service.sys.platform == "win32" else "auto"
+    )
+    assert config_builder.call_args.kwargs["loop"] == expected_loop
 
 
 def test_service_refuses_to_create_database_when_registry_path_is_missing(tmp_path):
@@ -106,34 +102,6 @@ def test_service_refuses_to_create_missing_owner_database(tmp_path):
 
     create_app.assert_not_called()
     assert not settings.database_path.exists()
-
-
-def test_configure_service_event_loop_policy_uses_selector_on_windows(monkeypatch):
-    policy = object()
-    policy_factory = Mock(return_value=policy)
-    set_policy = Mock()
-    monkeypatch.setattr(windows_service.sys, "platform", "win32")
-    monkeypatch.setattr(
-        windows_service.asyncio,
-        "WindowsSelectorEventLoopPolicy",
-        policy_factory,
-    )
-    monkeypatch.setattr(windows_service.asyncio, "set_event_loop_policy", set_policy)
-
-    windows_service.configure_service_event_loop_policy()
-
-    policy_factory.assert_called_once_with()
-    set_policy.assert_called_once_with(policy)
-
-
-def test_configure_service_event_loop_policy_leaves_non_windows_unchanged(monkeypatch):
-    set_policy = Mock()
-    monkeypatch.setattr(windows_service.sys, "platform", "linux")
-    monkeypatch.setattr(windows_service.asyncio, "set_event_loop_policy", set_policy)
-
-    windows_service.configure_service_event_loop_policy()
-
-    set_policy.assert_not_called()
 
 
 def test_prepare_service_host_copies_executable_and_matching_dlls(tmp_path, monkeypatch):
