@@ -284,16 +284,32 @@ class EShokAppManagerService(win32serviceutil.ServiceFramework):
             raise
 
 
+def service_command_from_argv(arguments: list[str]) -> str | None:
+    """Return the first positional PyWin32 command, skipping option values."""
+    options_with_values = {
+        "--username",
+        "--password",
+        "--startup",
+        "--perfmonini",
+        "--perfmondll",
+        "--wait",
+    }
+    index = 0
+    while index < len(arguments):
+        argument = arguments[index]
+        if argument.startswith("--"):
+            option = argument.split("=", 1)[0].lower()
+            index += 1
+            if "=" not in argument and option in options_with_values:
+                index += 1
+            continue
+        return argument.lower()
+    return None
+
+
 def main():
     prepare_service_host()
-    command = next(
-        (
-            argument.lower()
-            for argument in sys.argv[1:]
-            if argument.lower() in {"install", "update", "remove"}
-        ),
-        None,
-    )
+    command = service_command_from_argv(sys.argv[1:])
     result = win32serviceutil.HandleCommandLine(
         EShokAppManagerService,
         customOptionHandler=persist_service_data_directory,
