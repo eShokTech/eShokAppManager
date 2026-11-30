@@ -3,15 +3,16 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from eshok_app_manager.api import create_app, create_owner
+from eshok_app_manager.api import create_app, create_owner, reset_owner_pin
 from eshok_app_manager.config import Settings, is_loopback_host
-from eshok_app_manager.security import hash_password
+from eshok_app_manager.database import database, initialize
+from eshok_app_manager.security import hash_pin
 
 
 @pytest.fixture()
 def client(tmp_path: Path):
     settings = Settings(data_dir=tmp_path, token_ttl_hours=1)
-    create_owner(settings.database_path, "owner", hash_password("correct horse battery"))
+    create_owner(settings.database_path, "owner", hash_pin("123456"))
     with TestClient(create_app(settings)) as test_client:
         yield test_client
 
@@ -30,7 +31,7 @@ def test_server_status_requires_authentication(client: TestClient):
 def test_login_me_and_logout(client: TestClient):
     login = client.post(
         "/api/v1/auth/session",
-        json={"username": "owner", "password": "correct horse battery"},
+        json={"username": "owner", "pin": "123456"},
     )
     assert login.status_code == 200
     token = login.json()["access_token"]
@@ -50,36 +51,112 @@ def test_login_me_and_logout(client: TestClient):
     assert client.get("/api/v1/auth/me", headers=headers).status_code == 401
 
 
-def test_wrong_password_is_rejected(client: TestClient):
+def test_wrong_pin_is_rejected(client: TestClient):
     response = client.post(
         "/api/v1/auth/session",
-        json={"username": "owner", "password": "not-the-password"},
+        json={"username": "owner", "pin": "999999"},
     )
     assert response.status_code == 401
 
 
+def test_pin_must_be_exactly_six_digits(client: TestClient):
+    for invalid_pin in ("12345", "1234567", "12a456", "abcdef"):
+        response = client.post(
+            "/api/v1/auth/session",
+            json={"username": "owner", "pin": invalid_pin},
+        )
+        assert response.status_code == 422
+
+
+def test_login_locks_after_five_failed_attempts(client: TestClient):
+    for _ in range(5):
+        response = client.post(
+            "/api/v1/auth/session",
+            json={"username": "owner", "pin": "999999"},
+        )
+        assert response.status_code == 401
+    blocked = client.post(
+        "/api/v1/auth/session",
+        json={"username": "owner", "pin": "123456"},
+    )
+    assert blocked.status_code == 429
+    assert int(blocked.headers["Retry-After"]) > 0
+
+
 def test_owner_can_only_be_created_once(tmp_path: Path):
     db = tmp_path / "data" / "app.sqlite3"
-    create_owner(db, "owner", hash_password("correct horse battery"))
+    create_owner(db, "owner", hash_pin("123456"))
     with pytest.raises(RuntimeError):
-        create_owner(db, "second", hash_password("another strong password"))
+        create_owner(db, "second", hash_pin("654321"))
 
 
 def test_owner_persists_after_app_recreation(tmp_path: Path):
     settings = Settings(data_dir=tmp_path)
-    create_owner(settings.database_path, "owner", hash_password("correct horse battery"))
+    create_owner(settings.database_path, "owner", hash_pin("123456"))
     with TestClient(create_app(settings)) as first_client:
         login = first_client.post(
             "/api/v1/auth/session",
-            json={"username": "owner", "password": "correct horse battery"},
+            json={"username": "owner", "pin": "123456"},
         )
         assert login.status_code == 200
     with TestClient(create_app(settings)) as second_client:
         response = second_client.post(
             "/api/v1/auth/session",
-            json={"username": "owner", "password": "correct horse battery"},
+            json={"username": "owner", "pin": "123456"},
         )
         assert response.status_code == 200
+
+
+def test_local_pin_recovery_invalidates_all_sessions(tmp_path: Path):
+    settings = Settings(data_dir=tmp_path)
+    create_owner(settings.database_path, "owner", hash_pin("123456"))
+    with TestClient(create_app(settings)) as client:
+        login = client.post(
+            "/api/v1/auth/session",
+            json={"username": "owner", "pin": "123456"},
+        )
+        token = login.json()["access_token"]
+        reset_owner_pin(settings.database_path, "owner", hash_pin("654321"))
+        assert client.get(
+            "/api/v1/auth/me",
+            headers={"Authorization": f"Bearer {token}"},
+        ).status_code == 401
+        assert client.post(
+            "/api/v1/auth/session",
+            json={"username": "owner", "pin": "654321"},
+        ).status_code == 200
+
+
+def test_password_hash_is_not_plaintext():
+    hashed = hash_pin("123456")
+    assert hashed != "123456"
+    assert hashed.startswith("$argon2")
+
+
+def test_initialize_migrates_legacy_password_hash_column(tmp_path: Path):
+    db = tmp_path / "legacy.sqlite3"
+    import sqlite3
+
+    connection = sqlite3.connect(db)
+    connection.executescript(
+        """CREATE TABLE accounts (
+            id TEXT PRIMARY KEY,
+            username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+            password_hash TEXT NOT NULL,
+            role TEXT NOT NULL CHECK (role IN ('owner', 'admin')),
+            created_at TEXT NOT NULL
+        );"""
+    )
+    connection.commit()
+    connection.close()
+    initialize(db)
+    with database(db) as connection:
+        columns = {
+            row["name"]
+            for row in connection.execute("PRAGMA table_info(accounts)").fetchall()
+        }
+    assert "pin_hash" in columns
+    assert "password_hash" not in columns
 
 
 @pytest.mark.parametrize("host", ["127.0.0.1", "::1", "localhost"])
@@ -90,9 +167,3 @@ def test_loopback_hosts_are_allowed(host: str):
 @pytest.mark.parametrize("host", ["0.0.0.0", "192.168.1.10", "example.com"])
 def test_non_loopback_hosts_are_rejected(host: str):
     assert not is_loopback_host(host)
-
-
-def test_password_hash_is_not_plaintext():
-    hashed = hash_password("correct horse battery")
-    assert hashed != "correct horse battery"
-    assert hashed.startswith("$argon2")
