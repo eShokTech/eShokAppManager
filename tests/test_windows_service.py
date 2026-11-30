@@ -1,3 +1,4 @@
+from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
 from eshok_app_manager import windows_service
@@ -31,3 +32,34 @@ def test_service_reports_running_before_entering_uvicorn(tmp_path):
         call.run_server(),
     ]
     assert service.server is fake_server
+
+
+def test_prepare_service_host_copies_executable_and_matching_dlls(tmp_path, monkeypatch):
+    venv = tmp_path / ".venv"
+    base_python = tmp_path / "Python312"
+    root_host = venv / "pythonservice.exe"
+    pywintypes_dir = venv / "Lib" / "site-packages" / "pywin32_system32"
+    root_host.parent.mkdir(parents=True)
+    pywintypes_dir.mkdir(parents=True)
+    base_python.mkdir(parents=True)
+
+    root_host.write_bytes(b"service-host")
+    pywintypes_source = pywintypes_dir / "pywintypes312.dll"
+    pywintypes_source.write_bytes(b"pywintypes")
+    python_dll_source = base_python / "python312.dll"
+    python_dll_source.write_bytes(b"python-runtime")
+
+    monkeypatch.setattr(windows_service.sys, "prefix", str(venv))
+    monkeypatch.setattr(windows_service.sys, "base_prefix", str(base_python))
+    monkeypatch.setattr(
+        windows_service.sys,
+        "version_info",
+        SimpleNamespace(major=3, minor=12),
+    )
+
+    windows_service.prepare_service_host()
+
+    scripts = venv / "Scripts"
+    assert (scripts / "pythonservice.exe").read_bytes() == b"service-host"
+    assert (scripts / "pywintypes312.dll").read_bytes() == b"pywintypes"
+    assert (scripts / "python312.dll").read_bytes() == b"python-runtime"

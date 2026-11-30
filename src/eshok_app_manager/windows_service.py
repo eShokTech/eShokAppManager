@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import shutil
+import sys
+from pathlib import Path
+
 import servicemanager
 import uvicorn
 import win32event
@@ -10,10 +14,66 @@ from .api import create_app
 from .config import Settings
 
 
+def prepare_service_host() -> None:
+    """Keep the PyWin32 host and its dependent DLLs inside the active venv.
+
+    PyWin32's default installer moves pythonservice.exe to sys.exec_prefix.
+    In a venv that places the embedded interpreter beside pyvenv.cfg instead
+    of under Scripts, so CPython resolves the wrong sys.prefix and cannot
+    import servicemanager. Keeping the host under Scripts matches python.exe.
+    """
+    if sys.prefix == sys.base_prefix:
+        return
+
+    venv = Path(sys.prefix)
+    scripts = venv / "Scripts"
+    scripts.mkdir(parents=True, exist_ok=True)
+
+    host_target = scripts / "pythonservice.exe"
+    host_sources = (
+        venv / "pythonservice.exe",
+        Path(win32service.__file__).resolve().parent / "pythonservice.exe",
+    )
+    if not host_target.is_file():
+        host_source = next((path for path in host_sources if path.is_file()), None)
+        if host_source is None:
+            raise FileNotFoundError(
+                "No se encontró pythonservice.exe en el entorno virtual. "
+                "Reinstala pywin32 dentro de .venv y vuelve a intentarlo."
+            )
+        shutil.copy2(host_source, host_target)
+
+    version = f"{sys.version_info.major}{sys.version_info.minor}"
+    pywintypes_source = (
+        venv
+        / "Lib"
+        / "site-packages"
+        / "pywin32_system32"
+        / f"pywintypes{version}.dll"
+    )
+    if not pywintypes_source.is_file():
+        raise FileNotFoundError(
+            f"No se encontró {pywintypes_source.name} en pywin32_system32."
+        )
+    shutil.copy2(pywintypes_source, scripts / pywintypes_source.name)
+
+    python_dll_source = Path(sys.base_prefix) / f"python{version}.dll"
+    if not python_dll_source.is_file():
+        raise FileNotFoundError(
+            f"No se encontró {python_dll_source.name} en la instalación base de Python."
+        )
+    shutil.copy2(python_dll_source, scripts / python_dll_source.name)
+
+
 class EShokAppManagerService(win32serviceutil.ServiceFramework):
     _svc_name_ = "eShokAppManager"
     _svc_display_name_ = "eShok App Manager"
     _svc_description_ = "Servidor local central del ecosistema eShok."
+    _exe_name_ = (
+        str(Path(sys.prefix) / "Scripts" / "pythonservice.exe")
+        if sys.prefix != sys.base_prefix
+        else None
+    )
 
     def __init__(self, args):
         super().__init__(args)
@@ -51,6 +111,7 @@ class EShokAppManagerService(win32serviceutil.ServiceFramework):
 
 
 def main():
+    prepare_service_host()
     win32serviceutil.HandleCommandLine(EShokAppManagerService)
 
 
