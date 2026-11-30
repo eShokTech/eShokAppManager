@@ -7,6 +7,7 @@ import uvicorn
 
 from .api import create_app, create_owner
 from .config import Settings
+from .database import initialize
 from .security import hash_password
 
 
@@ -17,13 +18,11 @@ def main() -> None:
     owner = sub.add_parser("create-owner", help="Crea la cuenta propietaria inicial")
     owner.add_argument("--username", required=True)
     run = sub.add_parser("run", help="Inicia el servidor local")
-    run.add_argument("--host", default=None)
     run.add_argument("--port", type=int, default=None)
     args = parser.parse_args()
     settings = Settings.from_env()
 
     if args.command == "init-db":
-        from .database import initialize
         initialize(settings.database_path)
         print(f"Base inicializada: {settings.database_path}")
     elif args.command == "create-owner":
@@ -34,10 +33,12 @@ def main() -> None:
         create_owner(settings.database_path, args.username, hash_password(password))
         print("Cuenta propietaria creada.")
     elif args.command == "run":
+        if args.port is not None and not 1 <= args.port <= 65535:
+            parser.error("El puerto debe estar entre 1 y 65535.")
         uvicorn.run(
             create_app(settings),
-            host=args.host or settings.host,
-            port=args.port or settings.port,
+            host=settings.host,
+            port=args.port if args.port is not None else settings.port,
             log_level="info",
         )
 
