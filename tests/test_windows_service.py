@@ -66,9 +66,9 @@ def test_service_refuses_to_create_database_when_registry_path_is_missing(tmp_pa
         patch.object(windows_service, "read_service_data_directory", return_value=None),
         patch.object(api, "create_app") as create_app,
         patch.object(windows_service.servicemanager, "LogErrorMsg"),
+        pytest.raises(RuntimeError, match="DataDirectory configurado"),
     ):
-        with pytest.raises(RuntimeError, match="DataDirectory configurado"):
-            service.SvcDoRun()
+        service.SvcDoRun()
 
     create_app.assert_not_called()
     assert not settings.database_path.exists()
@@ -88,9 +88,9 @@ def test_service_refuses_to_create_missing_owner_database(tmp_path):
         ),
         patch.object(api, "create_app") as create_app,
         patch.object(windows_service.servicemanager, "LogErrorMsg"),
+        pytest.raises(FileNotFoundError, match="no creará una base de datos"),
     ):
-        with pytest.raises(FileNotFoundError, match="no creará una base de datos"):
-            service.SvcDoRun()
+        service.SvcDoRun()
 
     create_app.assert_not_called()
     assert not settings.database_path.exists()
