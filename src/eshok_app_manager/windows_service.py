@@ -132,7 +132,12 @@ def persist_service_data_directory(*_options: object) -> None:
     if "ESHOK_APP_MANAGER_DATA" in os.environ:
         selected_data_dir = settings.data_dir
     else:
-        selected_data_dir = read_service_data_directory(settings.data_dir)
+        selected_data_dir = read_service_data_directory()
+        if selected_data_dir is None:
+            raise ValueError(
+                "Define ESHOK_APP_MANAGER_DATA antes de instalar el servicio "
+                "para fijar la carpeta de datos."
+            )
     data_dir = selected_data_dir.resolve()
     key = winreg.CreateKeyEx(
         winreg.HKEY_LOCAL_MACHINE,
@@ -152,7 +157,7 @@ def persist_service_data_directory(*_options: object) -> None:
         winreg.CloseKey(key)
 
 
-def read_service_data_directory(fallback: Path) -> Path:
+def read_service_data_directory() -> Path | None:
     """Read the explicitly configured service data directory."""
     try:
         key = winreg.OpenKey(
@@ -162,7 +167,7 @@ def read_service_data_directory(fallback: Path) -> Path:
             winreg.KEY_QUERY_VALUE,
         )
     except FileNotFoundError:
-        return fallback
+        return None
 
     try:
         try:
@@ -171,7 +176,7 @@ def read_service_data_directory(fallback: Path) -> Path:
                 SERVICE_DATA_DIRECTORY_VALUE,
             )
         except FileNotFoundError:
-            return fallback
+            return None
     finally:
         winreg.CloseKey(key)
 
@@ -237,10 +242,14 @@ class EShokAppManagerService(win32serviceutil.ServiceFramework):
             from .api import create_app
 
             settings = Settings.from_env()
-            settings = replace(
-                settings,
-                data_dir=read_service_data_directory(settings.data_dir),
-            )
+            service_data_dir = read_service_data_directory()
+            if service_data_dir is None:
+                raise RuntimeError(
+                    "El servicio no tiene DataDirectory configurado. "
+                    "Ejecuta eshok-manager-service --startup auto update "
+                    "con ESHOK_APP_MANAGER_DATA definido."
+                )
+            settings = replace(settings, data_dir=service_data_dir)
             config = uvicorn.Config(
                 create_app(settings),
                 host=settings.host,
