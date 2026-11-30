@@ -156,6 +156,7 @@ def test_persist_service_data_directory_writes_resolved_path(tmp_path, monkeypat
     set_value = Mock()
     close_key = Mock()
 
+    monkeypatch.setenv("ESHOK_APP_MANAGER_DATA", str(settings.data_dir))
     monkeypatch.setattr(config.Settings, "from_env", Mock(return_value=settings))
     monkeypatch.setattr(windows_service.winreg, "CreateKeyEx", create_key)
     monkeypatch.setattr(windows_service.winreg, "SetValueEx", set_value)
@@ -233,3 +234,33 @@ def test_read_service_data_directory_rejects_relative_registry_value(
 
     with pytest.raises(RuntimeError, match="ruta absoluta"):
         windows_service.read_service_data_directory(tmp_path / "fallback")
+
+
+
+def test_persist_service_data_directory_preserves_existing_path_on_update(
+    tmp_path, monkeypatch
+):
+    existing = tmp_path / "existing-owner-data"
+    fallback = tmp_path / "user-default"
+    settings = Settings(data_dir=fallback)
+    key = object()
+    set_value = Mock()
+
+    monkeypatch.delenv("ESHOK_APP_MANAGER_DATA", raising=False)
+    monkeypatch.setattr(config.Settings, "from_env", Mock(return_value=settings))
+    monkeypatch.setattr(
+        windows_service,
+        "read_service_data_directory",
+        Mock(return_value=existing),
+    )
+    monkeypatch.setattr(
+        windows_service.winreg,
+        "CreateKeyEx",
+        Mock(return_value=key),
+    )
+    monkeypatch.setattr(windows_service.winreg, "SetValueEx", set_value)
+    monkeypatch.setattr(windows_service.winreg, "CloseKey", Mock())
+
+    windows_service.persist_service_data_directory()
+
+    assert set_value.call_args.args[-1] == str(existing.resolve())
