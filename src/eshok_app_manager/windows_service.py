@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import importlib
 import os
 import shutil
@@ -67,6 +68,27 @@ uvicorn = importlib.import_module("uvicorn")
 win32event = importlib.import_module("win32event")
 win32service = importlib.import_module("win32service")
 win32serviceutil = importlib.import_module("win32serviceutil")
+
+
+def configure_service_event_loop_policy() -> None:
+    """Use the selector loop in the Windows service's non-main SCM thread.
+
+    asyncio's default Proactor loop installs a signal wakeup fd during loop
+    creation. Windows only allows that operation from the main interpreter
+    thread, while PyWin32 invokes SvcDoRun from a service dispatcher thread.
+    The selector loop does not install signal handlers and is sufficient for
+    this localhost FastAPI service.
+    """
+    if sys.platform != "win32":
+        return
+
+    selector_policy = getattr(asyncio, "WindowsSelectorEventLoopPolicy", None)
+    if selector_policy is None:
+        raise RuntimeError(
+            "La versión de Python no ofrece WindowsSelectorEventLoopPolicy "
+            "para ejecutar el servicio fuera del hilo principal."
+        )
+    asyncio.set_event_loop_policy(selector_policy())
 
 
 def prepare_service_host() -> None:
@@ -278,6 +300,7 @@ class EShokAppManagerService(win32serviceutil.ServiceFramework):
             )
             self.server = uvicorn.Server(config)
 
+            configure_service_event_loop_policy()
             self.ReportServiceStatus(win32service.SERVICE_RUNNING)
             servicemanager.LogInfoMsg(
                 f"eShok App Manager: servicio iniciado; datos={settings.data_dir}"
