@@ -1,12 +1,10 @@
 from __future__ import annotations
 
-import threading
-
 import servicemanager
+import uvicorn
 import win32event
 import win32service
 import win32serviceutil
-import uvicorn
 
 from .api import create_app
 from .config import Settings
