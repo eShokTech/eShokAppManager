@@ -21,6 +21,7 @@ dev = ["pytest>=8,<9", "httpx>=0.27,<1", "ruff>=0.6,<1"]
 [project.scripts]
 eshok-manager = "eshok_app_manager.cli:main"
 eshok-manager-desktop = "eshok_app_manager.desktop:main"
+eshok-manager-service = "eshok_app_manager.windows_service:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
