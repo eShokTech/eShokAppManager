@@ -28,6 +28,7 @@ def test_service_reports_running_and_uses_persisted_database(tmp_path):
     report_status = Mock()
     fake_server = Mock()
     create_app = Mock(return_value=object())
+    config_builder = Mock(return_value=object())
     lifecycle.attach_mock(report_status, "report_status")
     lifecycle.attach_mock(fake_server.run, "run_server")
     service.ReportServiceStatus = report_status
@@ -40,7 +41,7 @@ def test_service_reports_running_and_uses_persisted_database(tmp_path):
             return_value=settings.data_dir,
         ),
         patch.object(api, "create_app", create_app),
-        patch.object(windows_service.uvicorn, "Config", return_value=object()),
+        patch.object(windows_service.uvicorn, "Config", config_builder),
         patch.object(windows_service.uvicorn, "Server", return_value=fake_server),
         patch.object(windows_service.servicemanager, "LogInfoMsg"),
         patch.object(windows_service.servicemanager, "LogErrorMsg"),
@@ -54,6 +55,9 @@ def test_service_reports_running_and_uses_persisted_database(tmp_path):
     assert service.server is fake_server
     create_app.assert_called_once()
     assert create_app.call_args.args[0].database_path == settings.database_path
+    config_builder.assert_called_once()
+    assert config_builder.call_args.kwargs["log_config"] is None
+    assert config_builder.call_args.kwargs["access_log"] is False
 
 
 def test_service_refuses_to_create_database_when_registry_path_is_missing(tmp_path):
