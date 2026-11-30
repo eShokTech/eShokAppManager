@@ -35,6 +35,8 @@ eshok-manager reset-owner-pin --username admin
 
 El sistema pedirá el nuevo PIN dos veces. La recuperación solo funciona localmente con permisos de administrador de Windows; no requiere Internet ni un servicio externo. Por seguridad, restablecer el PIN revoca todas las sesiones existentes. No borra la base de datos ni los datos del sistema.
 
+Si actualizas desde la primera compilación de Fase 1 y ya habías creado una cuenta con contraseña, deberás ejecutar esta recuperación una vez para establecer tu nuevo PIN de seis dígitos. La migración conserva la cuenta y sus datos, pero no puede convertir una contraseña antigua en un PIN porque el hash no permite recuperar el texto original.
+
 ## Ejecutar para desarrollo
 
 ```powershell
