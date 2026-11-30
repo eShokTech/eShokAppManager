@@ -1,5 +1,11 @@
+import os
+import subprocess
+import sys
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
+
+import pytest
 
 from eshok_app_manager import api, config, windows_service
 from eshok_app_manager.config import Settings
@@ -70,12 +76,15 @@ def test_configure_service_dll_search_path_adds_existing_native_directories(
 ):
     venv = tmp_path / ".venv"
     base = tmp_path / "Python312"
+    scripts = venv / "Scripts"
+    purelib = venv / "Lib" / "site-packages"
     candidates = [
-        venv / "Scripts",
+        scripts,
         base,
         base / "DLLs",
-        venv / "Lib" / "site-packages",
-        venv / "Lib" / "site-packages" / "pywin32_system32",
+        purelib,
+        purelib / "pywin32_system32",
+        purelib / "_argon2_cffi_bindings",
     ]
     for path in candidates:
         path.mkdir(parents=True, exist_ok=True)
@@ -86,6 +95,12 @@ def test_configure_service_dll_search_path_adds_existing_native_directories(
     monkeypatch.setattr(windows_service.sys, "platform", "win32")
     monkeypatch.setattr(windows_service.sys, "prefix", str(venv))
     monkeypatch.setattr(windows_service.sys, "base_prefix", str(base))
+    monkeypatch.setattr(windows_service.sys, "executable", str(scripts / "python.exe"))
+    monkeypatch.setattr(
+        windows_service.sysconfig,
+        "get_path",
+        lambda key: str(purelib) if key in {"purelib", "platlib"} else None,
+    )
     monkeypatch.setattr(
         windows_service.os,
         "add_dll_directory",
@@ -98,14 +113,7 @@ def test_configure_service_dll_search_path_adds_existing_native_directories(
     assert len(windows_service._DLL_DIRECTORY_HANDLES) == len(candidates)
 
 
-
-def test_service_module_loads_argon2_without_user_path_on_windows(tmp_path):
-    import os
-    import subprocess
-    import sys
-
-    import pytest
-
+def test_service_module_loads_argon2_without_user_path_on_windows():
     if sys.platform != "win32":
         pytest.skip("Windows DLL loader behavior is Windows-specific")
 
@@ -118,8 +126,8 @@ assert hasher.verify(encoded, "service-dll-smoke-test")
 assert windows_service._DLL_DIRECTORY_HANDLES
 """
     environment = os.environ.copy()
-    system_root = environment.get("SystemRoot", r"C:\\Windows")
-    environment["PATH"] = str(__import__("pathlib").Path(system_root) / "System32")
+    system_root = environment.get("SystemRoot", r"C:\Windows")
+    environment["PATH"] = str(Path(system_root) / "System32")
     result = subprocess.run(
         [sys.executable, "-c", code],
         capture_output=True,
