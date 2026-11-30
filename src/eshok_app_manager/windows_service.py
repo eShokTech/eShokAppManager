@@ -1,12 +1,12 @@
 from __future__ import annotations
 
 import importlib
-from contextlib import nullcontext
 import os
 import shutil
 import sys
 import sysconfig
 import winreg
+from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 
