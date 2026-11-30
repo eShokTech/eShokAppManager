@@ -164,4 +164,86 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         assert response is not None
         return response
 
+    @app.get("/api/v1/auth/me", response_model=AccountView)
+    def me(account: dict[str, Any] = Depends(current_account)) -> dict[str, Any]:  # noqa: B008
+        return account
 
+    @app.delete("/api/v1/auth/session", status_code=status.HTTP_204_NO_CONTENT)
+    def logout(
+        authorization: Annotated[str | None, Header()] = None,
+        account: dict[str, Any] = Depends(current_account),  # noqa: B008
+    ) -> None:
+        token = authorization.removeprefix("Bearer ").strip()
+        with database(config.database_path) as connection:
+            connection.execute(
+                "DELETE FROM sessions WHERE token_hash = ?", (hash_token(token),)
+            )
+
+    @app.get("/api/v1/server/status")
+    def server_status(account: dict[str, Any] = Depends(current_account)) -> dict[str, Any]:
+        with database(config.database_path) as connection:
+            account_count = connection.execute(
+                "SELECT COUNT(*) FROM accounts"
+            ).fetchone()[0]
+            session_count = connection.execute(
+                "SELECT COUNT(*) FROM sessions WHERE expires_at > ?",
+                (iso(utc_now()),),
+            ).fetchone()[0]
+        return {
+            "service": "eShok App Manager",
+            "version": __version__,
+            "status": "running",
+            "database": "connected",
+            "accounts": account_count,
+            "active_sessions": session_count,
+            "server_time": iso(utc_now()),
+            "authenticated_as": account["username"],
+        }
+
+    return app
+
+
+def create_owner(path: Path, username: str, pin_hash: str) -> None:
+    normalized_username = username.strip()
+    if not normalized_username:
+        raise ValueError("El nombre de usuario no puede estar vacío.")
+    initialize(path)
+    with database(path) as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        count = connection.execute("SELECT COUNT(*) FROM accounts").fetchone()[0]
+        if count:
+            raise RuntimeError(
+                "Ya existe una cuenta. El alta inicial solo se permite en una base vacía."
+            )
+        connection.execute(
+            "INSERT INTO accounts(id, username, pin_hash, role, created_at) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (
+                str(uuid.uuid4()),
+                normalized_username,
+                pin_hash,
+                "owner",
+                iso(utc_now()),
+            ),
+        )
+
+
+def reset_owner_pin(path: Path, username: str, pin_hash: str) -> None:
+    normalized_username = username.strip()
+    if not normalized_username:
+        raise ValueError("El nombre de usuario no puede estar vacío.")
+    initialize(path)
+    with database(path) as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        owner = connection.execute(
+            "SELECT id FROM accounts WHERE username = ? COLLATE NOCASE AND role = 'owner'",
+            (normalized_username,),
+        ).fetchone()
+        if owner is None:
+            raise RuntimeError("No se encontró una cuenta propietaria con ese usuario.")
+        connection.execute(
+            "UPDATE accounts SET pin_hash = ? WHERE id = ?",
+            (pin_hash, owner["id"]),
+        )
+        connection.execute("DELETE FROM sessions")
+        connection.execute("DELETE FROM login_attempts")
