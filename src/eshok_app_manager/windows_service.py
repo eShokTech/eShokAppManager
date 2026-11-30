@@ -5,9 +5,17 @@ import os
 import shutil
 import sys
 import sysconfig
+import winreg
+from dataclasses import replace
 from pathlib import Path
 
+from .config import Settings
+
 _DLL_DIRECTORY_HANDLES: list[object] = []
+SERVICE_PARAMETERS_KEY = (
+    r"SYSTEM\CurrentControlSet\Services\eShokAppManager\Parameters"
+)
+SERVICE_DATA_DIRECTORY_VALUE = "DataDirectory"
 
 
 def configure_service_dll_search_path() -> None:
@@ -112,6 +120,109 @@ def prepare_service_host() -> None:
     shutil.copy2(python_dll_source, scripts / python_dll_source.name)
 
 
+def persist_service_data_directory(*_options: object) -> None:
+    """Persist the installer's selected data directory for the LocalSystem service.
+
+    The SCM service process inherits its environment from services.exe, which
+    can retain an older machine environment block until Windows restarts.
+    A service-local registry value avoids silently selecting LocalSystem's
+    profile directory instead of the database initialized by the owner.
+    """
+    settings = Settings.from_env()
+    if "ESHOK_APP_MANAGER_DATA" in os.environ:
+        selected_data_dir = settings.data_dir
+    else:
+        selected_data_dir = read_service_data_directory()
+        if selected_data_dir is None:
+            raise ValueError(
+                "Define ESHOK_APP_MANAGER_DATA antes de instalar el servicio "
+                "para fijar la carpeta de datos."
+            )
+    data_dir = selected_data_dir.resolve()
+    database_path = data_dir / "data" / "app-manager.sqlite3"
+    if not database_path.is_file():
+        raise ValueError(
+            f"No existe la base de datos esperada: {database_path}. "
+            "Ejecuta eshok-manager init-db con esta carpeta de datos antes "
+            "de instalar o actualizar el servicio."
+        )
+    key = winreg.CreateKeyEx(
+        winreg.HKEY_LOCAL_MACHINE,
+        SERVICE_PARAMETERS_KEY,
+        0,
+        winreg.KEY_SET_VALUE,
+    )
+    try:
+        winreg.SetValueEx(
+            key,
+            SERVICE_DATA_DIRECTORY_VALUE,
+            0,
+            winreg.REG_SZ,
+            str(data_dir),
+        )
+    finally:
+        winreg.CloseKey(key)
+
+
+def read_service_data_directory() -> Path | None:
+    """Read the explicitly configured service data directory."""
+    try:
+        key = winreg.OpenKey(
+            winreg.HKEY_LOCAL_MACHINE,
+            SERVICE_PARAMETERS_KEY,
+            0,
+            winreg.KEY_QUERY_VALUE,
+        )
+    except FileNotFoundError:
+        return None
+
+    try:
+        try:
+            value, value_type = winreg.QueryValueEx(
+                key,
+                SERVICE_DATA_DIRECTORY_VALUE,
+            )
+        except FileNotFoundError:
+            return None
+    finally:
+        winreg.CloseKey(key)
+
+    if value_type != winreg.REG_SZ or not isinstance(value, str) or not value.strip():
+        raise RuntimeError("La configuración DataDirectory del servicio no es válida.")
+
+    directory = Path(value)
+    if not directory.is_absolute():
+        raise RuntimeError("La configuración DataDirectory debe ser una ruta absoluta.")
+    return directory
+
+
+def remove_service_data_directory() -> None:
+    """Remove only the service-specific data path after the service is removed."""
+    try:
+        key = winreg.OpenKey(
+            winreg.HKEY_LOCAL_MACHINE,
+            SERVICE_PARAMETERS_KEY,
+            0,
+            winreg.KEY_SET_VALUE,
+        )
+    except FileNotFoundError:
+        return
+
+    try:
+        try:
+            winreg.DeleteValue(key, SERVICE_DATA_DIRECTORY_VALUE)
+        except FileNotFoundError:
+            pass
+    finally:
+        winreg.CloseKey(key)
+
+    try:
+        winreg.DeleteKey(winreg.HKEY_LOCAL_MACHINE, SERVICE_PARAMETERS_KEY)
+    except OSError:
+        # Keep the Parameters key if another setting has been added later.
+        pass
+
+
 class EShokAppManagerService(win32serviceutil.ServiceFramework):
     _svc_name_ = "eShokAppManager"
     _svc_display_name_ = "eShok App Manager"
@@ -136,9 +247,22 @@ class EShokAppManagerService(win32serviceutil.ServiceFramework):
     def SvcDoRun(self):
         try:
             from .api import create_app
-            from .config import Settings
 
             settings = Settings.from_env()
+            service_data_dir = read_service_data_directory()
+            if service_data_dir is None:
+                raise RuntimeError(
+                    "El servicio no tiene DataDirectory configurado. "
+                    "Ejecuta eshok-manager-service --startup auto update "
+                    "con ESHOK_APP_MANAGER_DATA definido."
+                )
+            settings = replace(settings, data_dir=service_data_dir)
+            if not settings.database_path.is_file():
+                raise FileNotFoundError(
+                    f"No existe la base de datos del propietario: "
+                    f"{settings.database_path}. El servicio no creará una "
+                    "base de datos alternativa."
+                )
             config = uvicorn.Config(
                 create_app(settings),
                 host=settings.host,
@@ -148,7 +272,9 @@ class EShokAppManagerService(win32serviceutil.ServiceFramework):
             self.server = uvicorn.Server(config)
 
             self.ReportServiceStatus(win32service.SERVICE_RUNNING)
-            servicemanager.LogInfoMsg("eShok App Manager: servicio iniciado")
+            servicemanager.LogInfoMsg(
+                f"eShok App Manager: servicio iniciado; datos={settings.data_dir}"
+            )
             self.server.run()
             servicemanager.LogInfoMsg("eShok App Manager: servicio detenido")
         except Exception as exc:
@@ -158,9 +284,39 @@ class EShokAppManagerService(win32serviceutil.ServiceFramework):
             raise
 
 
+def service_command_from_argv(arguments: list[str]) -> str | None:
+    """Return the first positional PyWin32 command, skipping option values."""
+    options_with_values = {
+        "--username",
+        "--password",
+        "--startup",
+        "--perfmonini",
+        "--perfmondll",
+        "--wait",
+    }
+    index = 0
+    while index < len(arguments):
+        argument = arguments[index]
+        if argument.startswith("--"):
+            option = argument.split("=", 1)[0].lower()
+            index += 1
+            if "=" not in argument and option in options_with_values:
+                index += 1
+            continue
+        return argument.lower()
+    return None
+
+
 def main():
     prepare_service_host()
-    win32serviceutil.HandleCommandLine(EShokAppManagerService)
+    command = service_command_from_argv(sys.argv[1:])
+    result = win32serviceutil.HandleCommandLine(
+        EShokAppManagerService,
+        customOptionHandler=persist_service_data_directory,
+    )
+    if command == "remove" and result == 0:
+        remove_service_data_directory()
+    return result
 
 
 if __name__ == "__main__":
