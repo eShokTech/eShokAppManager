@@ -128,7 +128,12 @@ def persist_service_data_directory(*_options: object) -> None:
     A service-local registry value avoids silently selecting LocalSystem's
     profile directory instead of the database initialized by the owner.
     """
-    data_dir = Settings.from_env().data_dir.resolve()
+    settings = Settings.from_env()
+    if "ESHOK_APP_MANAGER_DATA" in os.environ:
+        selected_data_dir = settings.data_dir
+    else:
+        selected_data_dir = read_service_data_directory(settings.data_dir)
+    data_dir = selected_data_dir.resolve()
     key = winreg.CreateKeyEx(
         winreg.HKEY_LOCAL_MACHINE,
         SERVICE_PARAMETERS_KEY,
