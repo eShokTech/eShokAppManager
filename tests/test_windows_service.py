@@ -199,21 +199,18 @@ def test_read_service_data_directory_uses_persisted_absolute_path(
     )
     monkeypatch.setattr(windows_service.winreg, "CloseKey", close_key)
 
-    assert windows_service.read_service_data_directory(tmp_path / "fallback") == stored
+    assert windows_service.read_service_data_directory() == stored
     close_key.assert_called_once_with(key)
 
 
-def test_read_service_data_directory_falls_back_when_not_configured(
-    tmp_path, monkeypatch
-):
-    fallback = tmp_path / "fallback"
+def test_read_service_data_directory_returns_none_when_not_configured(monkeypatch):
     monkeypatch.setattr(
         windows_service.winreg,
         "OpenKey",
         Mock(side_effect=FileNotFoundError),
     )
 
-    assert windows_service.read_service_data_directory(fallback) == fallback
+    assert windows_service.read_service_data_directory() is None
 
 
 def test_read_service_data_directory_rejects_relative_registry_value(
@@ -233,7 +230,7 @@ def test_read_service_data_directory_rejects_relative_registry_value(
     monkeypatch.setattr(windows_service.winreg, "CloseKey", Mock())
 
     with pytest.raises(RuntimeError, match="ruta absoluta"):
-        windows_service.read_service_data_directory(tmp_path / "fallback")
+        windows_service.read_service_data_directory()
 
 
 
@@ -264,3 +261,23 @@ def test_persist_service_data_directory_preserves_existing_path_on_update(
     windows_service.persist_service_data_directory()
 
     assert set_value.call_args.args[-1] == str(existing.resolve())
+
+
+
+def test_persist_service_data_directory_requires_explicit_path_on_first_install(
+    tmp_path, monkeypatch
+):
+    monkeypatch.delenv("ESHOK_APP_MANAGER_DATA", raising=False)
+    monkeypatch.setattr(
+        config.Settings,
+        "from_env",
+        Mock(return_value=Settings(data_dir=tmp_path / "user-default")),
+    )
+    monkeypatch.setattr(
+        windows_service,
+        "read_service_data_directory",
+        Mock(return_value=None),
+    )
+
+    with pytest.raises(ValueError, match="Define ESHOK_APP_MANAGER_DATA"):
+        windows_service.persist_service_data_directory()
