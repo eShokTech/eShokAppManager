@@ -31,7 +31,6 @@
 - Tokens aleatorios, expirables y revocables.
 - Roles de mínimo privilegio.
 - Emparejamiento móvil con código de un solo uso y confirmación en PC.
-- Rate limiting y bloqueo temporal progresivo.
 
 ### Licencias
 - Firma Ed25519.
