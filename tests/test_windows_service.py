@@ -147,21 +147,23 @@ def test_service_uvicorn_server_skips_process_signal_registration_in_worker_thre
     )
     monkeypatch.setattr(signal, "signal", signal_registration)
     server = windows_service.ServiceUvicornServer(config=Mock())
-    errors = []
+    worker_errors = []
+    monkeypatch.setattr(
+        threading,
+        "excepthook",
+        lambda args: worker_errors.append(args.exc_value),
+    )
 
     def run_capture_context():
-        try:
-            with server.capture_signals():
-                pass
-        except Exception as exc:  # pragma: no cover - assertion reports worker failures
-            errors.append(exc)
+        with server.capture_signals():
+            pass
 
     worker = threading.Thread(target=run_capture_context)
     worker.start()
     worker.join(timeout=5)
 
     assert not worker.is_alive(), "Signal capture context did not exit in worker thread"
-    assert errors == []
+    assert worker_errors == []
     signal_registration.assert_not_called()
 
 
