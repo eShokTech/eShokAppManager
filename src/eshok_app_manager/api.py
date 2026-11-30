@@ -19,7 +19,7 @@ LOGIN_LOCKOUT_MINUTES = 15
 
 class LoginRequest(BaseModel):
     username: str = Field(min_length=1, max_length=80)
-    pin: str = Field(min_length=6, max_length=6, pattern=r"^\d{6}$")
+    pin: str = Field(min_length=6, max_length=6, pattern=r"^[0-9]{6}$")
 
 
 class AccountView(BaseModel):
