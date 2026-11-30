@@ -157,6 +157,7 @@ def create_owner(path: Path, username: str, password_hash: str) -> None:
         raise ValueError("El nombre de usuario no puede estar vacío.")
     initialize(path)
     with database(path) as connection:
+        connection.execute("BEGIN IMMEDIATE")
         count = connection.execute("SELECT COUNT(*) FROM accounts").fetchone()[0]
         if count:
             raise RuntimeError(
