@@ -371,3 +371,21 @@ def test_remove_service_data_directory_deletes_only_its_value(monkeypatch):
         windows_service.SERVICE_PARAMETERS_KEY,
     )
     assert close_key.call_count == 1
+
+
+
+@pytest.mark.parametrize(
+    ("arguments", "expected"),
+    [
+        (["--startup", "auto", "install"], "install"),
+        (["--wait", "30", "start"], "start"),
+        (["--username", "DOMAIN\\remove", "update"], "update"),
+        (["--password", "remove", "install"], "install"),
+        (["--interactive", "remove"], "remove"),
+        (["--startup=auto", "update"], "update"),
+        (["--username=DOMAIN\\install", "remove"], "remove"),
+        ([], None),
+    ],
+)
+def test_service_command_parser_skips_option_values(arguments, expected):
+    assert windows_service.service_command_from_argv(arguments) == expected
