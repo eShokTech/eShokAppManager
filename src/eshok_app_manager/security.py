@@ -1,24 +1,31 @@
 from __future__ import annotations
 
 import hashlib
+import re
 import secrets
 
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
 
 _hasher = PasswordHasher()
+_PIN_PATTERN = re.compile(r"^\d{6}$")
 
 
-def hash_password(password: str) -> str:
-    if len(password) < 12:
-        raise ValueError("La contraseña debe tener al menos 12 caracteres.")
-    return _hasher.hash(password)
+def validate_pin(pin: str) -> None:
+    if not _PIN_PATTERN.fullmatch(pin):
+        raise ValueError("El PIN debe contener exactamente 6 dígitos numéricos.")
 
 
-def verify_password(password_hash: str, password: str) -> bool:
+def hash_pin(pin: str) -> str:
+    validate_pin(pin)
+    return _hasher.hash(pin)
+
+
+def verify_pin(pin_hash: str, pin: str) -> bool:
     try:
-        return _hasher.verify(password_hash, password)
-    except (VerifyMismatchError, VerificationError, InvalidHashError):
+        validate_pin(pin)
+        return _hasher.verify(pin_hash, pin)
+    except (ValueError, VerifyMismatchError, VerificationError, InvalidHashError):
         return False
 
 
