@@ -22,7 +22,7 @@
 | GET | `/auth/me` | Consultar identidad y permisos |
 | POST | `/auth/mfa/verify` | Verificar segundo factor |
 
-Contraseñas con Argon2id, MFA TOTP para administradores y tokens aleatorios de duración limitada. La API aplica rate limiting y revocación de sesiones.
+PIN de seis dígitos almacenado con Argon2id, MFA TOTP para administradores antes del acceso remoto y tokens aleatorios de duración limitada. La API bloquea durante 15 minutos tras cinco intentos fallidos. El restablecimiento del PIN se realiza localmente con permisos de administrador de Windows y revoca las sesiones.
 
 ## 3. Estado del servidor y dispositivos
 
