@@ -1,6 +1,7 @@
 from pathlib import Path
 
 import pytest
+from argon2 import PasswordHasher
 from fastapi.testclient import TestClient
 
 from eshok_app_manager.api import create_app, create_owner, reset_owner_pin
@@ -107,15 +108,29 @@ def test_owner_persists_after_app_recreation(tmp_path: Path):
         assert response.status_code == 200
 
 
-def test_local_pin_recovery_invalidates_all_sessions(tmp_path: Path):
+def test_local_pin_recovery_invalidates_sessions_and_clears_lockout(tmp_path: Path):
     settings = Settings(data_dir=tmp_path)
-    create_owner(settings.database_path, "owner", hash_pin("123456"))
+    create_owner(settings.database_path, "owner", hash_pin("001234"))
     with TestClient(create_app(settings)) as client:
         login = client.post(
             "/api/v1/auth/session",
-            json={"username": "owner", "pin": "123456"},
+            json={"username": "owner", "pin": "001234"},
         )
         token = login.json()["access_token"]
+
+        for _ in range(5):
+            failed = client.post(
+                "/api/v1/auth/session",
+                json={"username": "owner", "pin": "999999"},
+            )
+            assert failed.status_code == 401
+
+        blocked = client.post(
+            "/api/v1/auth/session",
+            json={"username": "owner", "pin": "001234"},
+        )
+        assert blocked.status_code == 429
+
         reset_owner_pin(settings.database_path, "owner", hash_pin("654321"))
         assert client.get(
             "/api/v1/auth/me",
@@ -127,16 +142,17 @@ def test_local_pin_recovery_invalidates_all_sessions(tmp_path: Path):
         ).status_code == 200
 
 
-def test_password_hash_is_not_plaintext():
+def test_pin_hash_is_not_plaintext():
     hashed = hash_pin("123456")
     assert hashed != "123456"
     assert hashed.startswith("$argon2")
 
 
-def test_initialize_migrates_legacy_password_hash_column(tmp_path: Path):
-    db = tmp_path / "legacy.sqlite3"
+def test_legacy_account_can_be_recovered_after_pin_schema_migration(tmp_path: Path):
     import sqlite3
 
+    db = tmp_path / "data" / "app-manager.sqlite3"
+    db.parent.mkdir(parents=True)
     connection = sqlite3.connect(db)
     connection.executescript(
         """CREATE TABLE accounts (
@@ -147,8 +163,14 @@ def test_initialize_migrates_legacy_password_hash_column(tmp_path: Path):
             created_at TEXT NOT NULL
         );"""
     )
+    connection.execute(
+        "INSERT INTO accounts VALUES (?, ?, ?, ?, ?)",
+        ("legacy-id", "owner", PasswordHasher().hash("legacy password longer than 12"), "owner",
+         "2026-01-01T00:00:00+00:00"),
+    )
     connection.commit()
     connection.close()
+
     initialize(db)
     with database(db) as connection:
         columns = {
@@ -157,6 +179,15 @@ def test_initialize_migrates_legacy_password_hash_column(tmp_path: Path):
         }
     assert "pin_hash" in columns
     assert "password_hash" not in columns
+
+    reset_owner_pin(db, "owner", hash_pin("000123"))
+    settings = Settings(data_dir=tmp_path)
+    with TestClient(create_app(settings)) as client:
+        login = client.post(
+            "/api/v1/auth/session",
+            json={"username": "owner", "pin": "000123"},
+        )
+    assert login.status_code == 200
 
 
 @pytest.mark.parametrize("host", ["127.0.0.1", "::1", "localhost"])
