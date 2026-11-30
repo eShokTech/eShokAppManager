@@ -61,10 +61,10 @@ def main() -> None:
         create_owner(settings.database_path, args.username, pin_hash)
         print("Cuenta propietaria creada.")
     elif args.command == "reset-owner-pin":
-        require_local_administrator()
         try:
+            require_local_administrator()
             pin_hash = hash_pin(read_new_pin())
-        except ValueError as exc:
+        except (PermissionError, ValueError) as exc:
             parser.error(str(exc))
         reset_owner_pin(settings.database_path, args.username, pin_hash)
         print("PIN restablecido. Todas las sesiones anteriores fueron cerradas.")
