@@ -5,7 +5,7 @@ Plataforma central del ecosistema eShok, alojada íntegramente en la PC del admi
 ## Estado
 
 - Fase 0: arquitectura y decisiones aprobadas.
-- Fase 1: API local, SQLite, autenticación inicial, consola de escritorio y host de servicio Windows.
+- Fase 1: API local, SQLite, autenticación por PIN, consola de escritorio y host de servicio Windows.
 
 ## Requisitos
 
@@ -21,7 +21,19 @@ eshok-manager init-db
 eshok-manager create-owner --username admin
 ```
 
-La contraseña se solicita de forma interactiva y debe tener al menos 12 caracteres.
+El PIN se solicita dos veces y debe contener exactamente 6 dígitos numéricos. Se almacena únicamente como hash Argon2id.
+
+### Recuperar el acceso del propietario
+
+Si olvidas el PIN, abre PowerShell **como administrador** en la PC servidor, activa el entorno virtual y ejecuta:
+
+```powershell
+cd C:\eShokAppManager
+.\.venv\Scripts\Activate.ps1
+eshok-manager reset-owner-pin --username admin
+```
+
+El sistema pedirá el nuevo PIN dos veces. La recuperación solo funciona localmente con permisos de administrador de Windows; no requiere Internet ni un servicio externo. Por seguridad, restablecer el PIN revoca todas las sesiones existentes. No borra la base de datos ni los datos del sistema.
 
 ## Ejecutar para desarrollo
 
@@ -67,12 +79,12 @@ Variables opcionales:
 - `ESHOK_APP_MANAGER_PORT`: puerto, por defecto `8787`.
 - `ESHOK_APP_MANAGER_TOKEN_TTL_HOURS`: vigencia de sesión, por defecto 12 horas.
 
-**Seguridad:** no cambiar el host a `0.0.0.0` ni abrir firewall para LAN/Internet en esta versión. El acceso remoto se habilitará después de implementar TLS, MFA y endurecimiento de red.
+**Seguridad:** no cambiar el host a `0.0.0.0` ni abrir firewall para LAN/Internet en esta versión. El acceso remoto se habilitará después de implementar TLS, MFA y endurecimiento de red. Tras cinco intentos de PIN incorrectos para una cuenta, el acceso se bloquea durante 15 minutos.
 
 ## API inicial
 
 - `GET /healthz`: salud del proceso.
-- `POST /api/v1/auth/session`: iniciar sesión.
+- `POST /api/v1/auth/session`: iniciar sesión con `username` y `pin`.
 - `GET /api/v1/auth/me`: identidad autenticada.
 - `DELETE /api/v1/auth/session`: cerrar sesión.
 - `GET /api/v1/server/status`: estado autenticado.
