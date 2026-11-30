@@ -9,7 +9,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS accounts (
     id TEXT PRIMARY KEY,
     username TEXT NOT NULL UNIQUE COLLATE NOCASE,
-    password_hash TEXT NOT NULL,
+    pin_hash TEXT NOT NULL,
     role TEXT NOT NULL CHECK (role IN ('owner', 'admin')),
     created_at TEXT NOT NULL
 );
@@ -20,6 +20,11 @@ CREATE TABLE IF NOT EXISTS sessions (
     expires_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_sessions_account_id ON sessions(account_id);
+CREATE TABLE IF NOT EXISTS login_attempts (
+    username TEXT PRIMARY KEY COLLATE NOCASE,
+    failed_attempts INTEGER NOT NULL DEFAULT 0,
+    locked_until TEXT
+);
 """
 
 
@@ -36,6 +41,13 @@ def connect(path: Path) -> sqlite3.Connection:
 def initialize(path: Path) -> None:
     connection = connect(path)
     try:
+        # Migrate databases created by the first Phase 1 build.
+        columns = {
+            row["name"]
+            for row in connection.execute("PRAGMA table_info(accounts)").fetchall()
+        }
+        if "password_hash" in columns and "pin_hash" not in columns:
+            connection.execute("ALTER TABLE accounts RENAME COLUMN password_hash TO pin_hash")
         connection.executescript(SCHEMA)
         connection.commit()
     finally:
