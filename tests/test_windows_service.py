@@ -11,14 +11,23 @@ from eshok_app_manager import api, config, windows_service
 from eshok_app_manager.config import Settings
 
 
-def test_service_reports_running_before_entering_uvicorn(tmp_path):
+def create_database_file(settings: Settings) -> Path:
+    database_path = settings.database_path
+    database_path.parent.mkdir(parents=True, exist_ok=True)
+    database_path.touch()
+    return database_path
+
+
+def test_service_reports_running_and_uses_persisted_database(tmp_path):
     service = object.__new__(windows_service.EShokAppManagerService)
     service.server = None
 
     settings = Settings(data_dir=tmp_path)
+    create_database_file(settings)
     lifecycle = Mock()
     report_status = Mock()
     fake_server = Mock()
+    create_app = Mock(return_value=object())
     lifecycle.attach_mock(report_status, "report_status")
     lifecycle.attach_mock(fake_server.run, "run_server")
     service.ReportServiceStatus = report_status
@@ -30,7 +39,7 @@ def test_service_reports_running_before_entering_uvicorn(tmp_path):
             "read_service_data_directory",
             return_value=settings.data_dir,
         ),
-        patch.object(api, "create_app", return_value=object()),
+        patch.object(api, "create_app", create_app),
         patch.object(windows_service.uvicorn, "Config", return_value=object()),
         patch.object(windows_service.uvicorn, "Server", return_value=fake_server),
         patch.object(windows_service.servicemanager, "LogInfoMsg"),
@@ -43,6 +52,48 @@ def test_service_reports_running_before_entering_uvicorn(tmp_path):
         call.run_server(),
     ]
     assert service.server is fake_server
+    create_app.assert_called_once()
+    assert create_app.call_args.args[0].database_path == settings.database_path
+
+
+def test_service_refuses_to_create_database_when_registry_path_is_missing(tmp_path):
+    service = object.__new__(windows_service.EShokAppManagerService)
+    service.server = None
+    settings = Settings(data_dir=tmp_path)
+
+    with (
+        patch.object(config.Settings, "from_env", return_value=settings),
+        patch.object(windows_service, "read_service_data_directory", return_value=None),
+        patch.object(api, "create_app") as create_app,
+        patch.object(windows_service.servicemanager, "LogErrorMsg"),
+    ):
+        with pytest.raises(RuntimeError, match="DataDirectory configurado"):
+            service.SvcDoRun()
+
+    create_app.assert_not_called()
+    assert not settings.database_path.exists()
+
+
+def test_service_refuses_to_create_missing_owner_database(tmp_path):
+    service = object.__new__(windows_service.EShokAppManagerService)
+    service.server = None
+    settings = Settings(data_dir=tmp_path)
+
+    with (
+        patch.object(config.Settings, "from_env", return_value=settings),
+        patch.object(
+            windows_service,
+            "read_service_data_directory",
+            return_value=settings.data_dir,
+        ),
+        patch.object(api, "create_app") as create_app,
+        patch.object(windows_service.servicemanager, "LogErrorMsg"),
+    ):
+        with pytest.raises(FileNotFoundError, match="no creará una base de datos"):
+            service.SvcDoRun()
+
+    create_app.assert_not_called()
+    assert not settings.database_path.exists()
 
 
 def test_prepare_service_host_copies_executable_and_matching_dlls(tmp_path, monkeypatch):
@@ -148,9 +199,11 @@ assert windows_service._DLL_DIRECTORY_HANDLES
     )
 
 
-
-def test_persist_service_data_directory_writes_resolved_path(tmp_path, monkeypatch):
+def test_persist_service_data_directory_writes_resolved_existing_path(
+    tmp_path, monkeypatch
+):
     settings = Settings(data_dir=tmp_path / "app-data")
+    database_path = create_database_file(settings)
     key = object()
     create_key = Mock(return_value=key)
     set_value = Mock()
@@ -178,6 +231,20 @@ def test_persist_service_data_directory_writes_resolved_path(tmp_path, monkeypat
         str(settings.data_dir.resolve()),
     )
     close_key.assert_called_once_with(key)
+    assert database_path.is_file()
+
+
+def test_persist_service_data_directory_rejects_missing_database(tmp_path, monkeypatch):
+    settings = Settings(data_dir=tmp_path / "app-data")
+    monkeypatch.setenv("ESHOK_APP_MANAGER_DATA", str(settings.data_dir))
+    monkeypatch.setattr(config.Settings, "from_env", Mock(return_value=settings))
+    create_key = Mock()
+    monkeypatch.setattr(windows_service.winreg, "CreateKeyEx", create_key)
+
+    with pytest.raises(ValueError, match="No existe la base de datos esperada"):
+        windows_service.persist_service_data_directory()
+
+    create_key.assert_not_called()
 
 
 def test_read_service_data_directory_uses_persisted_absolute_path(
@@ -233,11 +300,11 @@ def test_read_service_data_directory_rejects_relative_registry_value(
         windows_service.read_service_data_directory()
 
 
-
 def test_persist_service_data_directory_preserves_existing_path_on_update(
     tmp_path, monkeypatch
 ):
-    existing = tmp_path / "existing-owner-data"
+    existing_settings = Settings(data_dir=tmp_path / "existing-owner-data")
+    create_database_file(existing_settings)
     fallback = tmp_path / "user-default"
     settings = Settings(data_dir=fallback)
     key = object()
@@ -248,7 +315,7 @@ def test_persist_service_data_directory_preserves_existing_path_on_update(
     monkeypatch.setattr(
         windows_service,
         "read_service_data_directory",
-        Mock(return_value=existing),
+        Mock(return_value=existing_settings.data_dir),
     )
     monkeypatch.setattr(
         windows_service.winreg,
@@ -260,8 +327,7 @@ def test_persist_service_data_directory_preserves_existing_path_on_update(
 
     windows_service.persist_service_data_directory()
 
-    assert set_value.call_args.args[-1] == str(existing.resolve())
-
+    assert set_value.call_args.args[-1] == str(existing_settings.data_dir.resolve())
 
 
 def test_persist_service_data_directory_requires_explicit_path_on_first_install(
@@ -281,3 +347,27 @@ def test_persist_service_data_directory_requires_explicit_path_on_first_install(
 
     with pytest.raises(ValueError, match="Define ESHOK_APP_MANAGER_DATA"):
         windows_service.persist_service_data_directory()
+
+
+def test_remove_service_data_directory_deletes_only_its_value(monkeypatch):
+    key = object()
+    monkeypatch.setattr(
+        windows_service.winreg,
+        "OpenKey",
+        Mock(return_value=key),
+    )
+    delete_value = Mock()
+    close_key = Mock()
+    delete_key = Mock()
+    monkeypatch.setattr(windows_service.winreg, "DeleteValue", delete_value)
+    monkeypatch.setattr(windows_service.winreg, "CloseKey", close_key)
+    monkeypatch.setattr(windows_service.winreg, "DeleteKey", delete_key)
+
+    windows_service.remove_service_data_directory()
+
+    delete_value.assert_called_once_with(key, windows_service.SERVICE_DATA_DIRECTORY_VALUE)
+    delete_key.assert_called_once_with(
+        windows_service.winreg.HKEY_LOCAL_MACHINE,
+        windows_service.SERVICE_PARAMETERS_KEY,
+    )
+    assert close_key.call_count == 1
