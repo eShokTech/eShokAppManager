@@ -25,6 +25,11 @@ def test_service_reports_running_before_entering_uvicorn(tmp_path):
 
     with (
         patch.object(config.Settings, "from_env", return_value=settings),
+        patch.object(
+            windows_service,
+            "read_service_data_directory",
+            return_value=settings.data_dir,
+        ),
         patch.object(api, "create_app", return_value=object()),
         patch.object(windows_service.uvicorn, "Config", return_value=object()),
         patch.object(windows_service.uvicorn, "Server", return_value=fake_server),
@@ -141,3 +146,90 @@ assert windows_service._DLL_DIRECTORY_HANDLES
         f"stdout:\n{result.stdout}\n"
         f"stderr:\n{result.stderr}"
     )
+
+
+
+def test_persist_service_data_directory_writes_resolved_path(tmp_path, monkeypatch):
+    settings = Settings(data_dir=tmp_path / "app-data")
+    key = object()
+    create_key = Mock(return_value=key)
+    set_value = Mock()
+    close_key = Mock()
+
+    monkeypatch.setattr(config.Settings, "from_env", Mock(return_value=settings))
+    monkeypatch.setattr(windows_service.winreg, "CreateKeyEx", create_key)
+    monkeypatch.setattr(windows_service.winreg, "SetValueEx", set_value)
+    monkeypatch.setattr(windows_service.winreg, "CloseKey", close_key)
+
+    windows_service.persist_service_data_directory(("--startup", "auto"))
+
+    create_key.assert_called_once_with(
+        windows_service.winreg.HKEY_LOCAL_MACHINE,
+        windows_service.SERVICE_PARAMETERS_KEY,
+        0,
+        windows_service.winreg.KEY_SET_VALUE,
+    )
+    set_value.assert_called_once_with(
+        key,
+        windows_service.SERVICE_DATA_DIRECTORY_VALUE,
+        0,
+        windows_service.winreg.REG_SZ,
+        str(settings.data_dir.resolve()),
+    )
+    close_key.assert_called_once_with(key)
+
+
+def test_read_service_data_directory_uses_persisted_absolute_path(
+    tmp_path, monkeypatch
+):
+    key = object()
+    stored = tmp_path / "owner-data"
+    close_key = Mock()
+
+    monkeypatch.setattr(
+        windows_service.winreg,
+        "OpenKey",
+        Mock(return_value=key),
+    )
+    monkeypatch.setattr(
+        windows_service.winreg,
+        "QueryValueEx",
+        Mock(return_value=(str(stored), windows_service.winreg.REG_SZ)),
+    )
+    monkeypatch.setattr(windows_service.winreg, "CloseKey", close_key)
+
+    assert windows_service.read_service_data_directory(tmp_path / "fallback") == stored
+    close_key.assert_called_once_with(key)
+
+
+def test_read_service_data_directory_falls_back_when_not_configured(
+    tmp_path, monkeypatch
+):
+    fallback = tmp_path / "fallback"
+    monkeypatch.setattr(
+        windows_service.winreg,
+        "OpenKey",
+        Mock(side_effect=FileNotFoundError),
+    )
+
+    assert windows_service.read_service_data_directory(fallback) == fallback
+
+
+def test_read_service_data_directory_rejects_relative_registry_value(
+    tmp_path, monkeypatch
+):
+    key = object()
+    monkeypatch.setattr(
+        windows_service.winreg,
+        "OpenKey",
+        Mock(return_value=key),
+    )
+    monkeypatch.setattr(
+        windows_service.winreg,
+        "QueryValueEx",
+        Mock(return_value=("relative\\path", windows_service.winreg.REG_SZ)),
+    )
+    monkeypatch.setattr(windows_service.winreg, "CloseKey", Mock())
+
+    with pytest.raises(RuntimeError, match="ruta absoluta"):
+        windows_service.read_service_data_directory(tmp_path / "fallback")
