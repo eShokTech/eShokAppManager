@@ -60,7 +60,7 @@ eshok-manager-desktop
 La consola inicia/detiene el servidor en modo desarrollo. Para instalar el servicio Windows desde una terminal elevada, define primero la carpeta de datos que ya inicializaste y coloca las opciones antes del comando:
 
 ```powershell
-$env:ESHOK_APP_MANAGER_DATA = "C:\\ProgramData\\eShok\\AppManager"
+$env:ESHOK_APP_MANAGER_DATA = "C:\ProgramData\eShok\AppManager"
 eshok-manager-service --startup auto install
 eshok-manager-service start
 ```
@@ -70,7 +70,7 @@ Al instalar o actualizar el servicio, eShok App Manager guarda la carpeta de dat
 Para actualizar la configuración del servicio después de un cambio:
 
 ```powershell
-$env:ESHOK_APP_MANAGER_DATA = "C:\\ProgramData\\eShok\\AppManager"
+$env:ESHOK_APP_MANAGER_DATA = "C:\ProgramData\eShok\AppManager"
 eshok-manager-service --startup auto update
 ```
 
