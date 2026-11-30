@@ -6,7 +6,7 @@
 
 - Clave privada de firma Ed25519.
 - Base SQLite, copias de seguridad y tickets.
-- Cuentas, contraseñas, MFA y sesiones.
+- Cuentas, PIN de acceso, MFA y sesiones.
 - Licencias, activaciones y revocaciones.
 - Credenciales de dispositivos vinculados.
 - Comandos remotos, eventos y diagnósticos.
@@ -23,13 +23,15 @@
 ## 3. Controles obligatorios
 
 ### Cuenta y acceso
-- Contraseñas Argon2id.
-- MFA TOTP para administradores.
+- PIN numérico de seis dígitos, almacenado con hash Argon2id.
+- Bloqueo temporal de 15 minutos tras cinco intentos fallidos consecutivos por usuario.
+- Recuperación del PIN exclusivamente desde la PC servidor, mediante comando local ejecutado como administrador de Windows.
+- El restablecimiento del PIN revoca todas las sesiones activas y no elimina datos.
+- MFA TOTP para administradores antes de habilitar acceso remoto.
 - Tokens aleatorios, expirables y revocables.
 - Roles de mínimo privilegio.
 - Emparejamiento móvil con código de un solo uso y confirmación en PC.
 - Rate limiting y bloqueo temporal progresivo.
-- Auditoría de acciones sensibles.
 
 ### Licencias
 - Firma Ed25519.
@@ -84,7 +86,7 @@
 |---|---|
 | PC apagada | Indicar servicio no disponible; no prometer administración remota |
 | CGNAT o NAT restrictivo | Diagnóstico de conectividad; no prometer acceso remoto sin ruta pública |
-| Robo de cuenta | MFA, rate limit, sesiones revocables |
+| Robo de cuenta | MFA, rate limit, bloqueo temporal y recuperación local |
 | Robo de clave privada | Permisos NTFS, cifrado de respaldo, rotación |
 | Falsificación de licencia | Verificación Ed25519 |
 | Repetición de comandos | Nonce, expiración e idempotencia |
