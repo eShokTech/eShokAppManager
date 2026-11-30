@@ -4,7 +4,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from eshok_app_manager.api import create_app, create_owner
-from eshok_app_manager.config import Settings
+from eshok_app_manager.config import Settings, is_loopback_host
 from eshok_app_manager.security import hash_password
 
 
@@ -63,3 +63,36 @@ def test_owner_can_only_be_created_once(tmp_path: Path):
     create_owner(db, "owner", hash_password("correct horse battery"))
     with pytest.raises(RuntimeError):
         create_owner(db, "second", hash_password("another strong password"))
+
+
+def test_owner_persists_after_app_recreation(tmp_path: Path):
+    settings = Settings(data_dir=tmp_path)
+    create_owner(settings.database_path, "owner", hash_password("correct horse battery"))
+    with TestClient(create_app(settings)) as first_client:
+        login = first_client.post(
+            "/api/v1/auth/session",
+            json={"username": "owner", "password": "correct horse battery"},
+        )
+        assert login.status_code == 200
+    with TestClient(create_app(settings)) as second_client:
+        response = second_client.post(
+            "/api/v1/auth/session",
+            json={"username": "owner", "password": "correct horse battery"},
+        )
+        assert response.status_code == 200
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "::1", "localhost"])
+def test_loopback_hosts_are_allowed(host: str):
+    assert is_loopback_host(host)
+
+
+@pytest.mark.parametrize("host", ["0.0.0.0", "192.168.1.10", "example.com"])
+def test_non_loopback_hosts_are_rejected(host: str):
+    assert not is_loopback_host(host)
+
+
+def test_password_hash_is_not_plaintext():
+    hashed = hash_password("correct horse battery")
+    assert hashed != "correct horse battery"
+    assert hashed.startswith("$argon2")
