@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib
 import os
 import shutil
 import sys
@@ -44,14 +45,12 @@ def configure_service_dll_search_path() -> None:
 # native extensions (argon2-cffi / cffi).
 configure_service_dll_search_path()
 
-import servicemanager
-import uvicorn
-import win32event
-import win32service
-import win32serviceutil
-
-from .api import create_app
-from .config import Settings
+# Import PyWin32 dynamically only after the DLL search directories are active.
+servicemanager = importlib.import_module("servicemanager")
+uvicorn = importlib.import_module("uvicorn")
+win32event = importlib.import_module("win32event")
+win32service = importlib.import_module("win32service")
+win32serviceutil = importlib.import_module("win32serviceutil")
 
 
 def prepare_service_host() -> None:
@@ -128,6 +127,9 @@ class EShokAppManagerService(win32serviceutil.ServiceFramework):
 
     def SvcDoRun(self):
         try:
+            from .api import create_app
+            from .config import Settings
+
             settings = Settings.from_env()
             config = uvicorn.Config(
                 create_app(settings),
@@ -137,8 +139,6 @@ class EShokAppManagerService(win32serviceutil.ServiceFramework):
             )
             self.server = uvicorn.Server(config)
 
-            # The Service Control Manager waits for this status before considering
-            # the service started. Without it, Windows eventually times out.
             self.ReportServiceStatus(win32service.SERVICE_RUNNING)
             servicemanager.LogInfoMsg("eShok App Manager: servicio iniciado")
             self.server.run()
