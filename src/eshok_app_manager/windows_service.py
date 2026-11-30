@@ -297,6 +297,15 @@ class EShokAppManagerService(win32serviceutil.ServiceFramework):
                 # Event Log through servicemanager above.
                 log_config=None,
                 access_log=False,
+                # Uvicorn's default Windows factory explicitly creates a
+                # ProactorEventLoop, which calls set_wakeup_fd from the SCM
+                # service thread and fails. Select the socket-capable selector
+                # loop directly; this service does not spawn subprocesses.
+                loop=(
+                    "asyncio:SelectorEventLoop"
+                    if sys.platform == "win32"
+                    else "auto"
+                ),
             )
             self.server = uvicorn.Server(config)
 

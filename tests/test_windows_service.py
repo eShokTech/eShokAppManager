@@ -1,3 +1,4 @@
+import asyncio
 import os
 import subprocess
 import sys
@@ -66,6 +67,20 @@ def test_service_reports_running_and_uses_persisted_database(tmp_path):
     config_builder.assert_called_once()
     assert config_builder.call_args.kwargs["log_config"] is None
     assert config_builder.call_args.kwargs["access_log"] is False
+    expected_loop = (
+        "asyncio:SelectorEventLoop" if windows_service.sys.platform == "win32" else "auto"
+    )
+    assert config_builder.call_args.kwargs["loop"] == expected_loop
+
+
+def test_uvicorn_resolves_selector_event_loop_factory():
+    config = windows_service.uvicorn.Config(
+        app=lambda scope, receive, send: None,
+        loop="asyncio:SelectorEventLoop",
+        log_config=None,
+    )
+
+    assert config.get_loop_factory() is asyncio.SelectorEventLoop
 
 
 def test_service_refuses_to_create_database_when_registry_path_is_missing(tmp_path):
