@@ -54,18 +54,16 @@ def main() -> None:
         initialize(settings.database_path)
         print(f"Base inicializada: {settings.database_path}")
     elif args.command == "create-owner":
-        pin = read_new_pin()
         try:
-            pin_hash = hash_pin(pin)
+            pin_hash = hash_pin(read_new_pin())
         except ValueError as exc:
             parser.error(str(exc))
         create_owner(settings.database_path, args.username, pin_hash)
         print("Cuenta propietaria creada.")
     elif args.command == "reset-owner-pin":
         require_local_administrator()
-        pin = read_new_pin()
         try:
-            pin_hash = hash_pin(pin)
+            pin_hash = hash_pin(read_new_pin())
         except ValueError as exc:
             parser.error(str(exc))
         reset_owner_pin(settings.database_path, args.username, pin_hash)
