@@ -180,7 +180,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
 
     @app.get("/api/v1/server/status")
-    def server_status(account: dict[str, Any] = Depends(current_account)) -> dict[str, Any]:
+    def server_status(account: dict[str, Any] = Depends(current_account)) -> dict[str, Any]:  # noqa: B008
         with database(config.database_path) as connection:
             account_count = connection.execute(
                 "SELECT COUNT(*) FROM accounts"
