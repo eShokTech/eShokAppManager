@@ -3,7 +3,7 @@ from __future__ import annotations
 import io
 import json
 from typing import Self
-from unittest.mock import patch
+from unittest.mock import Mock
 from urllib.error import HTTPError, URLError
 
 import pytest
@@ -25,6 +25,19 @@ class FakeResponse:
 
     def read(self) -> bytes:
         return self.raw
+
+
+def mocked_client(
+    response: FakeResponse | None = None,
+    error: Exception | None = None,
+) -> tuple[AppManagerClient, Mock]:
+    client = AppManagerClient("http://127.0.0.1:8787")
+    client._opener = Mock()
+    if error is not None:
+        client._opener.open.side_effect = error
+    else:
+        client._opener.open.return_value = response or FakeResponse()
+    return client, client._opener.open
 
 
 def test_client_refuses_non_loopback_or_non_http_urls() -> None:
@@ -59,6 +72,17 @@ def test_client_rejects_invalid_timeout() -> None:
         AppManagerClient("http://127.0.0.1:8787", timeout=0)
 
 
+def test_client_bypasses_system_proxy_settings() -> None:
+    client = AppManagerClient("http://127.0.0.1:8787")
+    proxy_handlers = [
+        handler
+        for handler in client._opener.handlers
+        if handler.__class__.__name__ == "ProxyHandler"
+    ]
+    assert len(proxy_handlers) == 1
+    assert proxy_handlers[0].proxies == {}
+
+
 def test_login_posts_credentials_and_returns_session() -> None:
     response = FakeResponse(
         {
@@ -67,11 +91,8 @@ def test_login_posts_credentials_and_returns_session() -> None:
             "account": {"username": "admin", "role": "owner"},
         }
     )
-    with patch(
-        "eshok_app_manager.client.urlopen",
-        return_value=response,
-    ) as open_url:
-        session = AppManagerClient("http://127.0.0.1:8787").login("admin", "001234")
+    client, open_url = mocked_client(response)
+    session = client.login("admin", "001234")
 
     request = open_url.call_args.args[0]
     assert request.get_method() == "POST"
@@ -84,12 +105,10 @@ def test_login_posts_credentials_and_returns_session() -> None:
 
 
 def test_authorized_status_request_sends_bearer_token() -> None:
-    response = FakeResponse({"status": "running", "database": "connected"})
-    with patch(
-        "eshok_app_manager.client.urlopen",
-        return_value=response,
-    ) as open_url:
-        status = AppManagerClient("http://127.0.0.1:8787").server_status("secret-token")
+    client, open_url = mocked_client(
+        FakeResponse({"status": "running", "database": "connected"})
+    )
+    status = client.server_status("secret-token")
 
     request = open_url.call_args.args[0]
     assert request.get_method() == "GET"
@@ -99,11 +118,8 @@ def test_authorized_status_request_sends_bearer_token() -> None:
 
 
 def test_logout_accepts_empty_no_content_response() -> None:
-    with patch(
-        "eshok_app_manager.client.urlopen",
-        return_value=FakeResponse(),
-    ) as open_url:
-        AppManagerClient("http://127.0.0.1:8787").logout("secret-token")
+    client, open_url = mocked_client()
+    client.logout("secret-token")
 
     request = open_url.call_args.args[0]
     assert request.get_method() == "DELETE"
@@ -118,24 +134,17 @@ def test_http_error_preserves_status_and_safe_api_detail() -> None:
         hdrs=None,
         fp=io.BytesIO(b'{"detail":"Credenciales incorrectas"}'),
     )
-    with (
-        patch("eshok_app_manager.client.urlopen", side_effect=error),
-        pytest.raises(APIError, match="Credenciales incorrectas") as captured,
-    ):
-        AppManagerClient("http://127.0.0.1:8787").login("admin", "000000")
+    client, _open_url = mocked_client(error=error)
+    with pytest.raises(APIError, match="Credenciales incorrectas") as captured:
+        client.login("admin", "000000")
 
     assert captured.value.status_code == 401
 
 
 def test_connection_error_becomes_user_friendly_api_error() -> None:
-    with (
-        patch(
-            "eshok_app_manager.client.urlopen",
-            side_effect=URLError("connection refused"),
-        ),
-        pytest.raises(APIError, match="servicio local") as captured,
-    ):
-        AppManagerClient("http://127.0.0.1:8787").health()
+    client, _open_url = mocked_client(error=URLError("connection refused"))
+    with pytest.raises(APIError, match="servicio local") as captured:
+        client.health()
 
     assert captured.value.status_code is None
 
@@ -145,22 +154,12 @@ def test_invalid_json_response_is_rejected() -> None:
         def __init__(self) -> None:
             self.raw = b"not-json"
 
-    with (
-        patch(
-            "eshok_app_manager.client.urlopen",
-            return_value=InvalidResponse(),
-        ),
-        pytest.raises(APIError, match="respuesta no válida"),
-    ):
-        AppManagerClient("http://127.0.0.1:8787").health()
+    client, _open_url = mocked_client(InvalidResponse())
+    with pytest.raises(APIError, match="respuesta no válida"):
+        client.health()
 
 
 def test_login_rejects_incomplete_session_response() -> None:
-    with (
-        patch(
-            "eshok_app_manager.client.urlopen",
-            return_value=FakeResponse({"access_token": "token"}),
-        ),
-        pytest.raises(APIError, match="incompleta"),
-    ):
-        AppManagerClient("http://127.0.0.1:8787").login("admin", "123456")
+    client, _open_url = mocked_client(FakeResponse({"access_token": "token"}))
+    with pytest.raises(APIError, match="incompleta"):
+        client.login("admin", "123456")
