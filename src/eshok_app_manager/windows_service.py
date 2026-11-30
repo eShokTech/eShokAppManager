@@ -4,8 +4,8 @@ import importlib
 import os
 import shutil
 import sys
+import sysconfig
 from pathlib import Path
-
 
 _DLL_DIRECTORY_HANDLES: list[object] = []
 
@@ -23,12 +23,20 @@ def configure_service_dll_search_path() -> None:
 
     venv = Path(sys.prefix)
     base = Path(sys.base_prefix)
+    scripts = Path(sys.executable).resolve().parent
+    purelib = Path(sysconfig.get_path("purelib"))
+    platlib = Path(sysconfig.get_path("platlib"))
     candidates = (
+        scripts,
         venv / "Scripts",
         base,
         base / "DLLs",
-        venv / "Lib" / "site-packages",
-        venv / "Lib" / "site-packages" / "pywin32_system32",
+        purelib,
+        platlib,
+        purelib / "pywin32_system32",
+        platlib / "pywin32_system32",
+        purelib / "_argon2_cffi_bindings",
+        platlib / "_argon2_cffi_bindings",
     )
     seen: set[str] = set()
     for directory in candidates:
