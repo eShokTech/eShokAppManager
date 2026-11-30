@@ -88,6 +88,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=401, detail="Credenciales incorrectas")
         now = utc_now()
         now_iso = iso(now)
+        retry_after: int | None = None
+        invalid_credentials = False
+        response: dict[str, Any] | None = None
+
         with database(config.database_path) as connection:
             connection.execute("BEGIN IMMEDIATE")
             attempts = connection.execute(
@@ -99,140 +103,65 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 locked_until = datetime.fromisoformat(attempts["locked_until"])
                 if locked_until > now:
                     retry_after = max(1, int((locked_until - now).total_seconds()))
-                    raise HTTPException(
-                        status_code=429,
-                        detail="Acceso temporalmente bloqueado. Intenta más tarde.",
-                        headers={"Retry-After": str(retry_after)},
+
+            if retry_after is None:
+                account = connection.execute(
+                    "SELECT id, username, pin_hash, role FROM accounts "
+                    "WHERE username = ? COLLATE NOCASE",
+                    (username,),
+                ).fetchone()
+                if account is None or not verify_pin(account["pin_hash"], payload.pin):
+                    previous = attempts["failed_attempts"] if attempts else 0
+                    failures = previous + 1
+                    locked_until_value = (
+                        iso(now + timedelta(minutes=LOGIN_LOCKOUT_MINUTES))
+                        if failures >= MAX_LOGIN_ATTEMPTS
+                        else None
                     )
+                    connection.execute(
+                        """INSERT INTO login_attempts(username, failed_attempts, locked_until)
+                           VALUES (?, ?, ?)
+                           ON CONFLICT(username) DO UPDATE SET
+                               failed_attempts = excluded.failed_attempts,
+                               locked_until = excluded.locked_until""",
+                        (username, failures, locked_until_value),
+                    )
+                    invalid_credentials = True
+                else:
+                    connection.execute(
+                        "DELETE FROM login_attempts WHERE username = ? COLLATE NOCASE",
+                        (username,),
+                    )
+                    token = issue_token()
+                    expires = now + timedelta(hours=config.token_ttl_hours)
+                    connection.execute(
+                        "INSERT INTO sessions(token_hash, account_id, created_at, expires_at) "
+                        "VALUES (?, ?, ?, ?)",
+                        (hash_token(token), account["id"], now_iso, iso(expires)),
+                    )
+                    response = {
+                        "access_token": token,
+                        "token_type": "bearer",
+                        "expires_at": iso(expires),
+                        "account": {
+                            "id": account["id"],
+                            "username": account["username"],
+                            "role": account["role"],
+                        },
+                    }
 
-            account = connection.execute(
-                "SELECT id, username, pin_hash, role FROM accounts "
-                "WHERE username = ? COLLATE NOCASE",
-                (username,),
-            ).fetchone()
-            if account is None or not verify_pin(account["pin_hash"], payload.pin):
-                previous = attempts["failed_attempts"] if attempts else 0
-                failures = previous + 1
-                locked_until = (
-                    iso(now + timedelta(minutes=LOGIN_LOCKOUT_MINUTES))
-                    if failures >= MAX_LOGIN_ATTEMPTS
-                    else None
-                )
-                connection.execute(
-                    """INSERT INTO login_attempts(username, failed_attempts, locked_until)
-                       VALUES (?, ?, ?)
-                       ON CONFLICT(username) DO UPDATE SET
-                           failed_attempts = excluded.failed_attempts,
-                           locked_until = excluded.locked_until""",
-                    (username, failures, locked_until),
-                )
-                raise HTTPException(
-                    status_code=status.HTTP_401_UNAUTHORIZED,
-                    detail="Credenciales incorrectas",
-                )
-
-            connection.execute(
-                "DELETE FROM login_attempts WHERE username = ? COLLATE NOCASE",
-                (username,),
+        if retry_after is not None:
+            raise HTTPException(
+                status_code=429,
+                detail="Acceso temporalmente bloqueado. Intenta más tarde.",
+                headers={"Retry-After": str(retry_after)},
             )
-            token = issue_token()
-            expires = now + timedelta(hours=config.token_ttl_hours)
-            connection.execute(
-                "INSERT INTO sessions(token_hash, account_id, created_at, expires_at) "
-                "VALUES (?, ?, ?, ?)",
-                (hash_token(token), account["id"], now_iso, iso(expires)),
+        if invalid_credentials:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Credenciales incorrectas",
             )
-        return {
-            "access_token": token,
-            "token_type": "bearer",
-            "expires_at": iso(expires),
-            "account": {
-                "id": account["id"],
-                "username": account["username"],
-                "role": account["role"],
-            },
-        }
-
-    @app.get("/api/v1/auth/me", response_model=AccountView)
-    def me(account: dict[str, Any] = Depends(current_account)) -> dict[str, Any]:  # noqa: B008
-        return account
-
-    @app.delete("/api/v1/auth/session", status_code=status.HTTP_204_NO_CONTENT)
-    def logout(
-        authorization: Annotated[str | None, Header()] = None,
-        account: dict[str, Any] = Depends(current_account),  # noqa: B008
-    ) -> None:
-        token = authorization.removeprefix("Bearer ").strip()
-        with database(config.database_path) as connection:
-            connection.execute(
-                "DELETE FROM sessions WHERE token_hash = ?", (hash_token(token),)
-            )
-
-    @app.get("/api/v1/server/status")
-    def server_status(account: dict[str, Any] = Depends(current_account)) -> dict[str, Any]:
-        with database(config.database_path) as connection:
-            account_count = connection.execute(
-                "SELECT COUNT(*) FROM accounts"
-            ).fetchone()[0]
-            session_count = connection.execute(
-                "SELECT COUNT(*) FROM sessions WHERE expires_at > ?",
-                (iso(utc_now()),),
-            ).fetchone()[0]
-        return {
-            "service": "eShok App Manager",
-            "version": __version__,
-            "status": "running",
-            "database": "connected",
-            "accounts": account_count,
-            "active_sessions": session_count,
-            "server_time": iso(utc_now()),
-            "authenticated_as": account["username"],
-        }
-
-    return app
+        assert response is not None
+        return response
 
 
-def create_owner(path: Path, username: str, pin_hash: str) -> None:
-    normalized_username = username.strip()
-    if not normalized_username:
-        raise ValueError("El nombre de usuario no puede estar vacío.")
-    initialize(path)
-    with database(path) as connection:
-        connection.execute("BEGIN IMMEDIATE")
-        count = connection.execute("SELECT COUNT(*) FROM accounts").fetchone()[0]
-        if count:
-            raise RuntimeError(
-                "Ya existe una cuenta. El alta inicial solo se permite en una base vacía."
-            )
-        connection.execute(
-            "INSERT INTO accounts(id, username, pin_hash, role, created_at) "
-            "VALUES (?, ?, ?, ?, ?)",
-            (
-                str(uuid.uuid4()),
-                normalized_username,
-                pin_hash,
-                "owner",
-                iso(utc_now()),
-            ),
-        )
-
-
-def reset_owner_pin(path: Path, username: str, pin_hash: str) -> None:
-    normalized_username = username.strip()
-    if not normalized_username:
-        raise ValueError("El nombre de usuario no puede estar vacío.")
-    initialize(path)
-    with database(path) as connection:
-        connection.execute("BEGIN IMMEDIATE")
-        owner = connection.execute(
-            "SELECT id FROM accounts WHERE username = ? COLLATE NOCASE AND role = 'owner'",
-            (normalized_username,),
-        ).fetchone()
-        if owner is None:
-            raise RuntimeError("No se encontró una cuenta propietaria con ese usuario.")
-        connection.execute(
-            "UPDATE accounts SET pin_hash = ? WHERE id = ?",
-            (pin_hash, owner["id"]),
-        )
-        connection.execute("DELETE FROM sessions")
-        connection.execute("DELETE FROM login_attempts")
