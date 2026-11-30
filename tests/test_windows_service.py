@@ -2,8 +2,8 @@ import asyncio
 import os
 import signal
 import subprocess
-import threading
 import sys
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
@@ -121,6 +121,22 @@ def test_service_refuses_to_create_missing_owner_database(tmp_path):
 
     create_app.assert_not_called()
     assert not settings.database_path.exists()
+
+
+def test_service_stop_uses_scm_event_to_stop_uvicorn():
+    service = object.__new__(windows_service.EShokAppManagerService)
+    service.server = SimpleNamespace(should_exit=False)
+    service.stop_event = object()
+
+    with (
+        patch.object(service, "ReportServiceStatus") as report_status,
+        patch.object(windows_service.win32event, "SetEvent") as set_event,
+    ):
+        service.SvcStop()
+
+    assert service.server.should_exit is True
+    report_status.assert_called_once_with(windows_service.win32service.SERVICE_STOP_PENDING)
+    set_event.assert_called_once_with(service.stop_event)
 
 
 def test_service_uvicorn_server_skips_process_signal_registration_in_worker_thread(
