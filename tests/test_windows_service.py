@@ -1,7 +1,13 @@
+import os
+import subprocess
+import sys
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
-from eshok_app_manager import windows_service
+import pytest
+
+from eshok_app_manager import api, config, windows_service
 from eshok_app_manager.config import Settings
 
 
@@ -18,8 +24,8 @@ def test_service_reports_running_before_entering_uvicorn(tmp_path):
     service.ReportServiceStatus = report_status
 
     with (
-        patch.object(windows_service.Settings, "from_env", return_value=settings),
-        patch.object(windows_service, "create_app", return_value=object()),
+        patch.object(config.Settings, "from_env", return_value=settings),
+        patch.object(api, "create_app", return_value=object()),
         patch.object(windows_service.uvicorn, "Config", return_value=object()),
         patch.object(windows_service.uvicorn, "Server", return_value=fake_server),
         patch.object(windows_service.servicemanager, "LogInfoMsg"),
@@ -63,3 +69,75 @@ def test_prepare_service_host_copies_executable_and_matching_dlls(tmp_path, monk
     assert (scripts / "pythonservice.exe").read_bytes() == b"service-host"
     assert (scripts / "pywintypes312.dll").read_bytes() == b"pywintypes"
     assert (scripts / "python312.dll").read_bytes() == b"python-runtime"
+
+
+def test_configure_service_dll_search_path_adds_existing_native_directories(
+    tmp_path, monkeypatch
+):
+    venv = tmp_path / ".venv"
+    base = tmp_path / "Python312"
+    scripts = venv / "Scripts"
+    purelib = venv / "Lib" / "site-packages"
+    candidates = [
+        scripts,
+        base,
+        base / "DLLs",
+        purelib,
+        purelib / "pywin32_system32",
+        purelib / "_argon2_cffi_bindings",
+    ]
+    for path in candidates:
+        path.mkdir(parents=True, exist_ok=True)
+
+    added = []
+    fake_handles = [object() for _ in candidates]
+    monkeypatch.setattr(windows_service, "_DLL_DIRECTORY_HANDLES", [])
+    monkeypatch.setattr(windows_service.sys, "platform", "win32")
+    monkeypatch.setattr(windows_service.sys, "prefix", str(venv))
+    monkeypatch.setattr(windows_service.sys, "base_prefix", str(base))
+    monkeypatch.setattr(windows_service.sys, "executable", str(scripts / "python.exe"))
+    monkeypatch.setattr(
+        windows_service.sysconfig,
+        "get_path",
+        lambda key: str(purelib) if key in {"purelib", "platlib"} else None,
+    )
+    monkeypatch.setattr(
+        windows_service.os,
+        "add_dll_directory",
+        lambda path: added.append(path) or fake_handles[len(added) - 1],
+    )
+
+    windows_service.configure_service_dll_search_path()
+
+    assert len(added) == len(candidates)
+    assert len(windows_service._DLL_DIRECTORY_HANDLES) == len(candidates)
+
+
+def test_service_module_loads_argon2_without_user_path_on_windows():
+    if sys.platform != "win32":
+        pytest.skip("Windows DLL loader behavior is Windows-specific")
+
+    code = """
+from eshok_app_manager import windows_service
+from argon2 import PasswordHasher
+hasher = PasswordHasher(time_cost=1, memory_cost=1024, parallelism=1)
+encoded = hasher.hash("service-dll-smoke-test")
+assert hasher.verify(encoded, "service-dll-smoke-test")
+assert windows_service._DLL_DIRECTORY_HANDLES
+"""
+    environment = os.environ.copy()
+    system_root = environment.get("SystemRoot", r"C:\Windows")
+    environment["PATH"] = str(Path(system_root) / "System32")
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        env=environment,
+        timeout=45,
+        check=False,
+    )
+    assert result.returncode == 0, (
+        f"Service native DLL smoke test failed.\n"
+        f"stdout:\n{result.stdout}\n"
+        f"stderr:\n{result.stderr}"
+    )

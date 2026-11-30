@@ -1,26 +1,73 @@
 from __future__ import annotations
 
+import importlib
+import os
 import shutil
 import sys
+import sysconfig
 from pathlib import Path
 
-import servicemanager
-import uvicorn
-import win32event
-import win32service
-import win32serviceutil
+_DLL_DIRECTORY_HANDLES: list[object] = []
 
-from .api import create_app
-from .config import Settings
+
+def configure_service_dll_search_path() -> None:
+    """Expose Python/pywin32 native DLL folders to embedded service Python.
+
+    Python 3.8+ does not use arbitrary PATH entries when resolving dependent
+    DLLs for extension modules. A Windows service also runs with the machine
+    PATH rather than the interactive user's PATH. Keep AddDllDirectory handles
+    alive for the entire process, before importing native extensions.
+    """
+    if sys.platform != "win32":
+        return
+
+    venv = Path(sys.prefix)
+    base = Path(sys.base_prefix)
+    scripts = Path(sys.executable).resolve().parent
+    purelib = Path(sysconfig.get_path("purelib"))
+    platlib = Path(sysconfig.get_path("platlib"))
+    candidates = (
+        scripts,
+        venv / "Scripts",
+        base,
+        base / "DLLs",
+        purelib,
+        platlib,
+        purelib / "pywin32_system32",
+        platlib / "pywin32_system32",
+        purelib / "_argon2_cffi_bindings",
+        platlib / "_argon2_cffi_bindings",
+    )
+    seen: set[str] = set()
+    for directory in candidates:
+        if not directory.is_dir():
+            continue
+        normalized = os.path.normcase(str(directory.resolve()))
+        if normalized in seen:
+            continue
+        seen.add(normalized)
+        _DLL_DIRECTORY_HANDLES.append(os.add_dll_directory(str(directory)))
+
+
+# Must run before importing pywin32 modules or application modules that load
+# native extensions (argon2-cffi / cffi).
+configure_service_dll_search_path()
+
+# Import PyWin32 dynamically only after the DLL search directories are active.
+servicemanager = importlib.import_module("servicemanager")
+uvicorn = importlib.import_module("uvicorn")
+win32event = importlib.import_module("win32event")
+win32service = importlib.import_module("win32service")
+win32serviceutil = importlib.import_module("win32serviceutil")
 
 
 def prepare_service_host() -> None:
     """Keep the PyWin32 host and its dependent DLLs inside the active venv.
 
     PyWin32's default installer moves pythonservice.exe to sys.exec_prefix.
-    In a venv that places the embedded interpreter beside pyvenv.cfg instead
-    of under Scripts, so CPython resolves the wrong sys.prefix and cannot
-    import servicemanager. Keeping the host under Scripts matches python.exe.
+    In a venv that places the embedded host beside pyvenv.cfg instead of under
+    Scripts, so CPython resolves the wrong sys.prefix. Keeping the host under
+    Scripts matches python.exe and lets CPython detect the venv.
     """
     if sys.prefix == sys.base_prefix:
         return
@@ -88,6 +135,9 @@ class EShokAppManagerService(win32serviceutil.ServiceFramework):
 
     def SvcDoRun(self):
         try:
+            from .api import create_app
+            from .config import Settings
+
             settings = Settings.from_env()
             config = uvicorn.Config(
                 create_app(settings),
@@ -97,8 +147,6 @@ class EShokAppManagerService(win32serviceutil.ServiceFramework):
             )
             self.server = uvicorn.Server(config)
 
-            # The Service Control Manager waits for this status before considering
-            # the service started. Without it, Windows eventually times out.
             self.ReportServiceStatus(win32service.SERVICE_RUNNING)
             servicemanager.LogInfoMsg("eShok App Manager: servicio iniciado")
             self.server.run()
