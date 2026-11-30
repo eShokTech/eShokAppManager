@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import io
 import json
-from urllib.error import HTTPError, URLError
+from typing import Self
 from unittest.mock import patch
+from urllib.error import HTTPError, URLError
 
 import pytest
 
@@ -16,7 +17,7 @@ class FakeResponse:
             json.dumps(payload).encode("utf-8") if payload is not None else b""
         )
 
-    def __enter__(self) -> FakeResponse:
+    def __enter__(self) -> Self:
         return self
 
     def __exit__(self, *_args: object) -> None:
