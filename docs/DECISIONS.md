@@ -1,39 +1,49 @@
 # Registro de decisiones técnicas
 
-Este documento separa decisiones de alcance ya acordadas de propuestas técnicas que requieren validación.
+**Criterio rector:** todo el sistema central debe ejecutarse en la PC existente y el coste adicional obligatorio debe ser $0.
 
-## Acordado por alcance
+## Decisiones aprobadas
 
 | ID | Decisión | Estado |
 |---|---|---|
-| SCOPE-01 | El producto tiene cinco pilares: escritorio, móvil, licencias, seguridad/detección y soporte | Acordado |
-| SCOPE-02 | No agregar ideas o módulos extra por ahora | Acordado |
-| SCOPE-03 | Unificar licencias para los productos eShok | Acordado |
-| SCOPE-04 | Administrar desde el móvil incluso estando lejos de la PC | Acordado |
+| SCOPE-01 | Mantener únicamente los cinco pilares aprobados | Aprobado |
+| SCOPE-02 | No agregar módulos extra | Aprobado |
+| ARCH-01 | La PC Windows aloja API, autoridad de licencias, datos, eventos y soporte | Aprobado |
+| ARCH-02 | No usar VPS, backend cloud ni base de datos alojada | Aprobado |
+| ARCH-03 | El servicio Windows permanece separado de la interfaz de escritorio | Aprobado |
+| ARCH-04 | La aplicación móvil se conecta directamente a la PC | Aprobado |
+| ARCH-05 | Si la PC está apagada o desconectada, las funciones centrales no están disponibles | Aprobado |
+| STACK-01 | FastAPI para API/servicio | Aprobado |
+| STACK-02 | PySide6 para consola de escritorio | Aprobado |
+| STACK-03 | Flutter para Android | Aprobado |
+| DATA-01 | SQLite local con WAL, migraciones y backups | Aprobado |
+| LIC-01 | Ed25519 para firma de licencias | Aprobado |
+| AUTH-01 | Argon2id, TOTP, roles y tokens revocables | Aprobado |
+| NET-01 | HTTPS remoto y acceso LAN directo | Aprobado |
+| NET-02 | STUN/P2P solo como mejor esfuerzo; no TURN de pago ni relay externo | Aprobado |
+| OFFLINE-01 | Gracia offline inicial de 7 días, configurable por producto | Aprobado |
+| COST-01 | Sin costes obligatorios de hosting, APIs o software | Aprobado |
 
-## Propuestas técnicas
+## Condiciones y límites aceptados
 
-| ID | Propuesta | Motivo | Estado |
-|---|---|---|---|
-| ARCH-01 | Servicio central independiente de la PC | Mantener administración remota y licencias disponibles con la PC apagada | Pendiente de aprobación |
-| ARCH-02 | PC como servicio Windows + interfaz separada | Aislar operación de fondo de la UI | Pendiente |
-| ARCH-03 | API central HTTPS y WebSocket | API y eventos en tiempo real | Pendiente |
-| ARCH-04 | Flutter para móvil | Reutilizar experiencia y base técnica existente | Pendiente |
-| ARCH-05 | FastAPI para backend | Reutilizar experiencia técnica existente | Pendiente |
-| NET-01 | WebRTC con STUN y TURN de respaldo | Conectividad entre redes con NAT restrictivo | Pendiente |
-| LIC-01 | Ed25519 para firma de licencias | Firma asimétrica verificable por clientes | Pendiente |
-| DATA-01 | PostgreSQL para datos centrales | Persistencia relacional transaccional | Pendiente |
+1. Acceso remoto requiere PC encendida, servicio activo e internet.
+2. Fuera de la LAN, la PC necesita IPv4 pública con port forwarding o IPv6 pública enrutable.
+3. Si el ISP usa CGNAT y no ofrece IPv6 ni IP pública gratuita, no se puede garantizar acceso remoto sin un relay externo.
+4. STUN no atraviesa todos los tipos de NAT; sin TURN no existe relay de respaldo.
+5. Let's Encrypt y DNS dinámico gratuito pueden utilizarse si cumplen las condiciones técnicas y del proveedor; no se presupone que sean infalibles ni que un dominio propio sea gratuito.
+6. El coste $0 cubre software e infraestructura adicional obligatoria, no electricidad, internet ni hardware ya existente.
+7. La revocación de una licencia no llega a un cliente offline hasta que vuelva a sincronizar.
 
-## Decisiones que deben cerrarse antes de Fase 1
+## Decisiones de implementación derivadas
 
-1. **Infraestructura central:** VPS propio, proveedor cloud administrado o servidor dedicado.
-2. **Disponibilidad remota:** confirmar que el servicio central seguirá operativo independientemente de la PC del administrador.
-3. **Política offline:** duración de gracia por producto/tipo de licencia.
-4. **Identidad administrativa:** cuentas individuales, MFA y roles.
-5. **Licenciamiento:** modelo de activación por usuario, dispositivo o combinación según producto.
-6. **TURN:** proveedor inicial y límites de transferencia.
-7. **Retención:** cuánto tiempo conservar auditoría, eventos y tickets.
+- El servicio Windows será el proceso servidor.
+- La interfaz de escritorio y el móvil consumirán la misma API.
+- SQLite será la fuente única de verdad.
+- Las claves privadas de firma no salen de la PC.
+- El móvil se vincula con un código temporal confirmado desde la PC.
+- No se expondrá el archivo SQLite ni un shell remoto.
+- Se realizarán copias de seguridad locales y se probará su restauración.
 
-## Regla de cambio
+## Criterio para cambiar decisiones
 
-Toda decisión aprobada se registra aquí con fecha, contexto, alternativas consideradas y consecuencias. No se implementará una propuesta como si ya estuviera aprobada.
+Solo se cambia una decisión si aparece una limitación técnica demostrada, una vulnerabilidad o una necesidad funcional dentro de los cinco pilares. Cualquier cambio que introduzca coste debe requerir aprobación expresa del propietario.
