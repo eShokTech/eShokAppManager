@@ -1,27 +1,42 @@
 # eShok App Manager
 
-Plataforma central del ecosistema eShok. Su alcance inicial se limita a cinco pilares: aplicación de escritorio, aplicación móvil, sistema de licencias, seguridad/detección y centro de soporte.
+Plataforma central del ecosistema eShok, alojada íntegramente en la PC del administrador.
 
-## Estado
+## Alcance
 
-Fase 0: arquitectura y contratos técnicos. Todavía no hay servicios de producción ni licencias operativas.
+1. Aplicación de escritorio y servicio Windows.
+2. Aplicación móvil para administración remota.
+3. Sistema centralizado de licencias.
+4. Seguridad y detección de manipulaciones/fallos.
+5. Centro de soporte.
+
+No se agregarán módulos fuera de estos cinco pilares.
+
+## Restricción económica y operativa
+
+- Coste obligatorio adicional: $0.
+- Sin VPS, backend cloud, base de datos alojada ni relay TURN de pago.
+- API, base de datos, autoridad de licencias, soporte y registros viven en la PC.
+- La PC debe estar encendida y conectada para prestar los servicios centrales.
+- El acceso remoto desde otra red depende de una ruta entrante pública; CGNAT puede impedirlo.
+
+## Stack aprobado
+
+- Python + FastAPI.
+- Servicio Windows separado de la interfaz.
+- PySide6 para escritorio.
+- Flutter para Android.
+- SQLite local con WAL.
+- Ed25519 para firma de licencias.
+- HTTPS y WebSocket autenticados.
 
 ## Documentación
 
-- [Arquitectura general](docs/PHASE-0-ARCHITECTURE.md)
-- [Contratos e integración](docs/PROTOCOL-CONTRACTS.md)
-- [Modelo de seguridad](docs/SECURITY-MODEL.md)
-- [Decisiones técnicas](docs/DECISIONS.md)
+- [Arquitectura](docs/PHASE-0-ARCHITECTURE.md)
+- [Contratos API](docs/PROTOCOL-CONTRACTS.md)
+- [Seguridad](docs/SECURITY-MODEL.md)
+- [Decisiones](docs/DECISIONS.md)
 
-## Principios
+## Estado
 
-- Una autoridad central de licencias para todos los productos eShok.
-- La PC es un nodo/puerta de enlace, no el único punto de disponibilidad remota.
-- El móvil administra mediante el servicio central y permisos explícitos.
-- Ninguna clave privada de firma se distribuye a clientes.
-- Ninguna función remota se expone sin autenticación, autorización y auditoría.
-- No se incorporan módulos fuera de los cinco pilares acordados.
-
-## Estado de implementación
-
-Esta fase documenta el diseño. Las decisiones marcadas como propuestas deberán validarse antes de iniciar la implementación.
+Fase 0: decisiones arquitectónicas y contratos documentados. La implementación aún no ha comenzado.
