@@ -8,7 +8,7 @@ from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
 
 _hasher = PasswordHasher()
-_PIN_PATTERN = re.compile(r"^\d{6}$")
+_PIN_PATTERN = re.compile(r"^[0-9]{6}$")
 
 
 def validate_pin(pin: str) -> None:
