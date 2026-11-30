@@ -1,107 +1,149 @@
 # Fase 0: arquitectura del sistema
 
 **Proyecto:** eShok App Manager  
-**Estado:** propuesta técnica para revisión  
-**Alcance:** exclusivamente los cinco pilares aprobados.
+**Estado:** decisiones base aprobadas para diseño  
+**Restricción principal:** todo el backend y los datos residen en la PC del administrador. Presupuesto de infraestructura: $0 MXN.  
+**Alcance:** exclusivamente los cinco pilares acordados.
 
-## 1. Propósito
+## 1. Decisión arquitectónica principal
 
-Centralizar conectividad, administración, licenciamiento, detección de integridad y soporte para las aplicaciones del ecosistema eShok. Cada producto se integra una vez con un contrato común y queda administrado desde la misma plataforma.
+La PC será el servidor central real. No habrá VPS, backend cloud, base de datos alojada, servicio SaaS obligatorio ni relay de pago. El servicio de Windows instalado en la PC alojará la API, la autoridad de licencias, la señalización, los registros y el centro de soporte.
 
-## 2. Componentes y responsabilidades
+La aplicación móvil será un cliente remoto. No almacenará la autoridad de licencias ni será un servidor. Cuando la PC esté apagada, sin internet o el servicio detenido, las funciones centrales no estarán disponibles. Esta es una consecuencia aceptada de mantener todo en la PC y no pagar infraestructura.
 
-### 2.1 Servicio central
+## 2. Componentes
 
-Servicio siempre disponible para las operaciones que no deben depender de que la PC del usuario esté encendida.
+### 2.1 PC: servidor central e interfaz
 
-Responsabilidades:
-- API HTTPS autenticada.
-- Identidad, sesiones, roles y permisos.
-- Autoridad de licencias y estado de revocación.
-- Señalización para establecer conexiones entre nodos.
-- Registro de eventos de seguridad y auditoría.
-- Recepción y seguimiento de tickets de soporte.
-- Enrutamiento de comandos autorizados hacia la PC cuando esté conectada.
+**Servicio Windows**
+- API local y remota basada en FastAPI.
+- Autoridad de licencias y firma Ed25519.
+- Base de datos SQLite en disco local.
+- Gestión de cuentas, roles, sesiones y dispositivos.
+- Señalización de conexiones.
+- Registro de auditoría y eventos de seguridad.
+- Tickets y diagnósticos de soporte.
+- Puente de integración con aplicaciones eShok.
+- Cola de comandos remotos tipados.
 
-No ejecutará comandos arbitrarios enviados por clientes. Cada operación tendrá un tipo permitido, validación de parámetros y autorización.
+**Interfaz de escritorio**
+- Consola de administración.
+- Estado del servidor y conectividad.
+- Gestión de licencias y activaciones.
+- Alertas, eventos y tickets.
+- Configuración y copias de seguridad de la base de datos.
 
-### 2.2 Aplicación de escritorio
+La interfaz no será el servidor. Cerrar la ventana no debe detener el servicio Windows.
 
-Se separa en dos procesos:
+### 2.2 Aplicación móvil
 
-- **Interfaz de administración:** configuración, estado, licencias, conexiones, alertas y tickets.
-- **Servicio Windows:** agente de fondo, conexión saliente autenticada al servicio central, gestión de componentes locales y puente con aplicaciones instaladas.
+Cliente Flutter para Android. Se conectará directamente a la API alojada en la PC. Permitirá las mismas operaciones administrativas autorizadas que correspondan a su rol, incluyendo licencias, estado del servidor, alertas y soporte.
 
-El servicio local escuchará únicamente en loopback o en interfaces expresamente habilitadas. No se abrirán puertos públicos por defecto ni se requerirá configurar port forwarding en el router.
+El acceso remoto exige que la PC esté encendida, conectada a internet y que el servicio esté funcionando. Para acceso fuera de la red local se necesitará una ruta entrante desde internet, normalmente mediante reenvío de puerto en el router o IPv6 público.
 
-### 2.3 Aplicación móvil
+### 2.3 Aplicaciones eShok integradas
 
-Cliente Flutter para administración remota. Se autentica con el servicio central y solicita operaciones según el rol del usuario. Para controlar la PC, el backend entrega la solicitud al agente de esa PC si está conectada. La app móvil no tendrá secretos de firma de licencias.
+Cada producto incorpora un adaptador versionado para:
+- Identidad de producto e instalación.
+- Activación y validación de licencia.
+- Verificación local de firmas con clave pública.
+- Reporte de errores e integridad.
+- Creación de tickets con consentimiento.
+- Comunicación autorizada con otros componentes eShok.
 
-### 2.4 Aplicaciones eShok integradas
+## 3. Conectividad local y remota
 
-Cada aplicación incorporará un adaptador/SDK pequeño y versionado para:
-- Identificar producto, instalación y versión.
-- Solicitar o comprobar el estado de licencia.
-- Verificar firmas localmente con la clave pública.
-- Enviar eventos técnicos permitidos.
-- Crear solicitudes de soporte con consentimiento.
-- Establecer sesiones autorizadas cuando una función del producto lo requiera.
+### En la misma red
+La aplicación móvil descubre o configura la dirección LAN de la PC y se conecta a la API mediante HTTPS. La conexión local no requiere internet, aunque sí que ambos dispositivos estén en la misma red.
 
-## 3. Topología de comunicación
+### Desde otra red
+La PC debe ser alcanzable desde internet. La ruta recomendada sin coste de hosting es:
+1. Configurar reenvío de un único puerto HTTPS en el router hacia la PC.
+2. Usar IPv4 pública o IPv6 pública enrutable.
+3. Usar DNS dinámico gratuito si la IP cambia, sujeto a las condiciones del proveedor elegido.
+4. Instalar un certificado TLS válido gratuito, por ejemplo mediante Let's Encrypt, si se dispone de dominio/nombre y validación compatibles.
+5. Exigir autenticación fuerte, permisos mínimos y protección contra intentos repetidos.
 
-1. PC y móvil inician conexiones salientes TLS hacia el servicio central.
-2. El backend autentica cada dispositivo y valida permisos.
-3. Para una operación remota, el backend enruta una orden tipada al agente PC.
-4. Para tráfico directo entre aplicaciones/nodos, la señalización negocia WebRTC.
-5. STUN ayuda a descubrir rutas; TURN retransmite tráfico cuando la conexión P2P no es viable.
+No se habilitará acceso remoto si no se puede proteger con TLS y autenticación. Nunca se expondrá SQLite ni el puerto interno de administración directamente.
 
-**Límite técnico:** STUN no garantiza conectividad en todas las redes. Para cumplir el requisito de funcionamiento entre redes restrictivas se necesita TURN como respaldo. El uso de TURN puede generar coste de ancho de banda.
+### Limitación de NAT/CGNAT
+Si el proveedor de internet utiliza CGNAT y no ofrece IPv6 público ni una opción gratuita de IP pública, el acceso entrante desde otra red no se puede garantizar sin un relay o servidor externo. No se prometerá conectividad universal bajo el requisito de $0.
 
-## 4. Flujos principales
+WebRTC/STUN puede probar una conexión P2P directa entre pares, pero no resuelve todos los tipos de NAT. No se contratará TURN ni se dependerá de un relay de terceros. Cuando la ruta directa no sea posible, se mostrará claramente que el nodo no es alcanzable.
 
-### Administración remota
-Móvil → API central → autorización/auditoría → agente PC → operación permitida → resultado → móvil.
+## 4. Stack decidido
 
-### Licenciamiento
-Administrador autorizado → autoridad central → licencia firmada → aplicación cliente verifica firma → validación de estado y política de vigencia.
+| Área | Tecnología |
+|---|---|
+| Servicio/API | Python + FastAPI |
+| Servicio Windows | Python empaquetado/instalado como servicio |
+| Interfaz PC | PySide6 |
+| Aplicación móvil | Flutter |
+| Base de datos | SQLite con WAL y copias de seguridad |
+| Firma de licencias | Ed25519 |
+| Transporte API | HTTPS |
+| Eventos en vivo | WebSocket sobre conexión autenticada |
+| Conexión P2P opcional | WebRTC + STUN, sin promesa de éxito universal |
+| Pruebas | pytest y pruebas de integración |
 
-### Seguridad
-Agente/aplicación → evento estructurado → servicio central → correlación y evaluación → alerta administrativa. Una señal aislada no debe provocar un bloqueo automático irreversible.
-
-### Soporte
-Usuario autoriza el reporte → aplicación recopila diagnóstico permitido → backend crea ticket → administrador revisa y responde → cierre documentado.
+Se priorizan tecnologías gratuitas y de código abierto. No se requiere suscripción ni infraestructura de pago. Los costes de electricidad, internet, dominio opcional y hardware existente no son costes de software y no están incluidos en la garantía de $0.
 
 ## 5. Datos principales
 
-- **Account:** identidad de usuario.
-- **Role / Permission:** permisos asignables.
-- **Product:** producto eShok registrado.
-- **Installation:** instalación identificada de un producto.
-- **Device:** equipo que participa en la plataforma.
-- **License:** licencia, titular, producto, estado y política.
-- **LicenseActivation:** activaciones y dispositivos autorizados.
-- **Node:** agente PC o instancia conectada.
-- **ConnectionSession:** sesión de comunicación y su estado.
-- **SecurityEvent:** evento técnico o posible manipulación.
-- **SupportTicket:** reporte, estado, prioridad, mensajes y resolución.
-- **AuditEvent:** actor, acción, objetivo, fecha y resultado.
+- Account, Role, Permission.
+- Product, Installation, Device.
+- License, LicenseActivation.
+- ServerNode, ConnectionSession.
+- SecurityEvent, AuditEvent.
+- SupportTicket, SupportMessage, DiagnosticAttachment.
 
-## 6. Disponibilidad y desconexión
+SQLite será la fuente de verdad local. Se aplicarán transacciones, claves foráneas, migraciones versionadas y copias de seguridad verificables. No se permitirá acceso remoto directo al archivo de base de datos.
 
-- La administración central y la gestión de licencias deben seguir disponibles aunque la PC esté apagada.
-- Las acciones que requieren acceso a recursos locales quedan pendientes o muestran que el nodo está desconectado.
-- La validación offline tendrá una ventana de gracia configurable por política de licencia; su duración queda pendiente de decisión.
-- La pérdida de conexión no se interpretará automáticamente como manipulación.
+## 6. Flujos
 
-## 7. Límites de alcance
+### Administración remota
+Móvil → HTTPS → API en PC → autenticación y autorización → operación permitida → auditoría → respuesta móvil.
 
-Esta fase no incluye módulos comerciales, inventario, analítica empresarial, actualizador general, gestor de dispositivos independiente ni otros productos fuera de los cinco pilares. Los elementos técnicos internos necesarios para esos pilares sí están contemplados.
+### Licenciamiento
+Administrador en PC o móvil → autoridad local en PC → licencia firmada → aplicación cliente verifica Ed25519 → validación del estado cuando la PC esté disponible.
 
-## 8. Criterios de salida de Fase 0
+### Seguridad
+Aplicación/servicio → evento firmado o autenticado → motor local de evaluación → registro → alerta en PC y móvil cuando exista conexión.
 
-- Responsabilidades de PC, móvil y servicio central sin solapamientos ambiguos.
-- Flujos de autenticación, administración, licencias, seguridad y soporte documentados.
-- Contratos API versionados y política de errores definida.
-- Modelo de datos inicial y modelo de amenazas revisables.
-- Decisiones pendientes registradas antes de comenzar la Fase 1.
+### Soporte
+Usuario → ticket en API de la PC → registro local → revisión administrativa → respuesta y cierre.
+
+## 7. Disponibilidad y modo offline
+
+- La PC debe permanecer encendida para que la autoridad central y el acceso remoto estén disponibles.
+- En la LAN, el móvil puede conectarse sin depender de un proveedor cloud.
+- Fuera de la LAN, se requiere una ruta entrante viable.
+- Las aplicaciones podrán verificar offline una licencia firmada y un permiso de uso con expiración definida.
+- Decisión inicial: gracia offline de 7 días después de la última validación satisfactoria, configurable por producto. Las licencias de prueba o revocadas pueden tener reglas más estrictas.
+- Una revocación no llegará a un cliente desconectado hasta su siguiente sincronización; este límite se documentará al usuario.
+
+## 8. Seguridad
+
+- Clave privada Ed25519 solo en la PC servidor, protegida por permisos del sistema operativo y copia de seguridad cifrada controlada por el administrador.
+- Clave pública integrada en clientes.
+- Contraseñas con Argon2id; tokens aleatorios, expirables y revocables.
+- MFA TOTP para cuentas administrativas.
+- Rate limiting, bloqueo temporal progresivo y auditoría.
+- TLS obligatorio para conexiones remotas.
+- Comandos remotos tipados, con expiración y protección contra repetición. Nunca shell genérico.
+- Detección basada en múltiples señales; no bloquear permanentemente por un solo indicador.
+
+## 9. Cero costes: alcance real
+
+No se utilizarán VPS, servicios cloud de pago, bases de datos administradas, APIs de pago, TURN de pago ni licencias comerciales obligatorias. Se utilizarán software libre, servicios del propio sistema operativo y hardware/internet ya disponibles.
+
+El requisito de $0 significa cero coste adicional obligatorio de infraestructura y software. No elimina los límites del ISP, la necesidad de PC encendida ni los posibles costes opcionales de dominio o hardware.
+
+## 10. Criterios de salida de Fase 0
+
+- Arquitectura PC-céntrica documentada.
+- Stack y almacenamiento definidos.
+- Flujos LAN y acceso remoto documentados con sus límites.
+- Modelo de licencias, autenticación y soporte definido.
+- Decisiones y riesgos registrados.
+- Contratos API actualizados para servidor alojado en PC.
