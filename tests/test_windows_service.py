@@ -63,3 +63,38 @@ def test_prepare_service_host_copies_executable_and_matching_dlls(tmp_path, monk
     assert (scripts / "pythonservice.exe").read_bytes() == b"service-host"
     assert (scripts / "pywintypes312.dll").read_bytes() == b"pywintypes"
     assert (scripts / "python312.dll").read_bytes() == b"python-runtime"
+
+
+def test_configure_service_dll_search_path_adds_existing_native_directories(
+    tmp_path, monkeypatch
+):
+    venv = tmp_path / ".venv"
+    base = tmp_path / "Python312"
+    candidates = [
+        venv / "Scripts",
+        base,
+        base / "DLLs",
+        venv / "Lib" / "site-packages",
+        venv / "Lib" / "site-packages" / "pywin32_system32",
+    ]
+    for path in candidates:
+        path.mkdir(parents=True, exist_ok=True)
+
+    added = []
+    fake_handles = [object() for _ in candidates]
+    windows_service._DLL_DIRECTORY_HANDLES.clear()
+
+    monkeypatch.setattr(windows_service.sys, "platform", "win32")
+    monkeypatch.setattr(windows_service.sys, "prefix", str(venv))
+    monkeypatch.setattr(windows_service.sys, "base_prefix", str(base))
+    monkeypatch.setattr(
+        windows_service.os,
+        "add_dll_directory",
+        lambda path: added.append(path) or fake_handles[len(added) - 1],
+    )
+
+    windows_service.configure_service_dll_search_path()
+
+    assert len(added) == len(candidates)
+    assert len(windows_service._DLL_DIRECTORY_HANDLES) == len(candidates)
+    windows_service._DLL_DIRECTORY_HANDLES.clear()
