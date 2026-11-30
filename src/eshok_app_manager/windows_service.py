@@ -13,7 +13,7 @@ from .config import Settings
 
 _DLL_DIRECTORY_HANDLES: list[object] = []
 SERVICE_PARAMETERS_KEY = (
-    r"SYSTEM\\CurrentControlSet\\Services\\eShokAppManager\\Parameters"
+    r"SYSTEM\CurrentControlSet\Services\eShokAppManager\Parameters"
 )
 SERVICE_DATA_DIRECTORY_VALUE = "DataDirectory"
 
