@@ -380,7 +380,8 @@ class DesktopWindow(QMainWindow):
         if self.session is not None:
             self.stack.setCurrentWidget(self.dashboard_page)
             self.refresh_dashboard()
-            self.refresh_timer.start()
+            if self.session is not None:
+                self.refresh_timer.start()
 
     def refresh_dashboard(self) -> None:
         if self.session is None:
@@ -466,7 +467,7 @@ class DesktopWindow(QMainWindow):
         self.stack.setCurrentWidget(self.login_page)
         self.pin_input.setFocus()
 
-    def closeEvent(self, event) -> None:  # noqa: N802
+    def closeEvent(self, event) -> None
         token = self.session.access_token if self.session else None
         self.refresh_timer.stop()
         self.session = None
