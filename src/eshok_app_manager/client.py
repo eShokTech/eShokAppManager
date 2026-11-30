@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
-from urllib.request import Request, urlopen
+from urllib.request import ProxyHandler, Request, build_opener
 
 from .config import is_loopback_host
 
@@ -56,6 +56,8 @@ class AppManagerClient:
 
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
+        # PINs and session tokens must never be routed through a system proxy.
+        self._opener = build_opener(ProxyHandler({}))
 
     def _request(
         self,
@@ -80,7 +82,7 @@ class AppManagerClient:
             method=method,
         )
         try:
-            with urlopen(request, timeout=self.timeout) as response:
+            with self._opener.open(request, timeout=self.timeout) as response:
                 raw = response.read()
         except HTTPError as exc:
             raw = exc.read()
