@@ -121,7 +121,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.delete("/api/v1/auth/session", status_code=status.HTTP_204_NO_CONTENT)
     def logout(
         authorization: Annotated[str | None, Header()] = None,
-        account: AuthenticatedAccount = None,
+        account: AuthenticatedAccount,
     ) -> None:
         token = authorization.removeprefix("Bearer ").strip()
         with database(config.database_path) as connection:
