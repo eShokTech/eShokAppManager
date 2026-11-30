@@ -96,3 +96,40 @@ def test_configure_service_dll_search_path_adds_existing_native_directories(
 
     assert len(added) == len(candidates)
     assert len(windows_service._DLL_DIRECTORY_HANDLES) == len(candidates)
+
+
+
+def test_service_module_loads_argon2_without_user_path_on_windows(tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    import pytest
+
+    if sys.platform != "win32":
+        pytest.skip("Windows DLL loader behavior is Windows-specific")
+
+    code = """
+from eshok_app_manager import windows_service
+from argon2 import PasswordHasher
+hasher = PasswordHasher(time_cost=1, memory_cost=1024, parallelism=1)
+encoded = hasher.hash("service-dll-smoke-test")
+assert hasher.verify(encoded, "service-dll-smoke-test")
+assert windows_service._DLL_DIRECTORY_HANDLES
+"""
+    environment = os.environ.copy()
+    system_root = environment.get("SystemRoot", r"C:\\Windows")
+    environment["PATH"] = str(__import__("pathlib").Path(system_root) / "System32")
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        env=environment,
+        timeout=45,
+        check=False,
+    )
+    assert result.returncode == 0, (
+        f"Service native DLL smoke test failed.\n"
+        f"stdout:\n{result.stdout}\n"
+        f"stderr:\n{result.stderr}"
+    )
