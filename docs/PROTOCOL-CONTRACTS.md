@@ -1,19 +1,18 @@
 # Contratos de API e integración
 
-**Estado:** contrato inicial propuesto. No representa endpoints ya implementados.
+**Estado:** contrato inicial propuesto para API alojada en la PC. No representa endpoints ya implementados.
 
 ## 1. Convenciones
 
-- Base URL conceptual: `/api/v1`.
-- Transporte: HTTPS con TLS.
-- JSON UTF-8 para solicitudes y respuestas.
-- Identificadores opacos UUID.
-- Fechas en UTC, formato ISO 8601.
-- Toda operación administrativa requiere autenticación y permiso explícito.
-- Las rutas sensibles registran auditoría.
-- Cambios incompatibles requieren nueva versión mayor del contrato.
+- Base URL LAN: `https://<pc-lan-host>:<port>/api/v1`.
+- Base URL remota: nombre DNS o dirección pública de la PC, siempre HTTPS.
+- JSON UTF-8, UUID y fechas UTC ISO 8601.
+- El servidor PC es la única autoridad de datos y licencias.
+- La API no se conecta a un backend cloud.
+- No se publica ni comparte el archivo SQLite.
+- Toda operación administrativa requiere autenticación, permiso y auditoría.
 
-## 2. Identidad y sesión
+## 2. Sesión y seguridad
 
 | Método | Ruta | Propósito |
 |---|---|---|
@@ -21,73 +20,76 @@
 | POST | `/auth/refresh` | Renovar sesión |
 | DELETE | `/auth/session` | Cerrar sesión |
 | GET | `/auth/me` | Consultar identidad y permisos |
+| POST | `/auth/mfa/verify` | Verificar segundo factor |
 
-Se recomienda MFA para cuentas administrativas. Los tokens deben tener duración limitada y revocación de sesiones.
+Contraseñas con Argon2id, MFA TOTP para administradores y tokens aleatorios de duración limitada. La API aplica rate limiting y revocación de sesiones.
 
-## 3. Registro de productos, instalaciones y nodos
+## 3. Estado del servidor y dispositivos
 
 | Método | Ruta | Propósito |
 |---|---|---|
-| POST | `/products` | Registrar producto, solo rol autorizado |
-| GET | `/products` | Consultar productos |
-| POST | `/installations/register` | Registrar instalación |
-| POST | `/nodes/register` | Registrar agente PC |
-| POST | `/nodes/heartbeat` | Informar estado del agente |
-| GET | `/nodes/{node_id}` | Consultar estado autorizado |
+| GET | `/server/status` | Estado del servicio PC |
+| GET | `/server/network` | Estado LAN/remoto conocido |
+| POST | `/installations/register` | Registrar instalación eShok |
+| POST | `/devices/pair` | Vincular móvil/dispositivo mediante código de un solo uso |
+| GET | `/devices` | Consultar dispositivos autorizados |
+| DELETE | `/devices/{device_id}` | Revocar dispositivo |
 
-Una instalación no debe confiar en un identificador enviado por el cliente como prueba suficiente de identidad. El registro debe emitir credenciales propias y revocables.
+El emparejamiento inicial requiere confirmación física desde la consola PC o un secreto de un solo uso mostrado allí.
 
 ## 4. Administración remota
 
 | Método | Ruta | Propósito |
 |---|---|---|
-| POST | `/nodes/{node_id}/commands` | Crear comando tipado |
-| GET | `/nodes/{node_id}/commands/{command_id}` | Consultar resultado |
+| POST | `/commands` | Crear comando tipado |
+| GET | `/commands/{command_id}` | Consultar resultado |
 
-El comando contiene: identificador, tipo permitido, parámetros validados, actor, destino, expiración, nonce y correlación. El agente rechaza órdenes expiradas, repetidas, no autorizadas o de tipo desconocido. No se admite shell remoto genérico.
+Cada comando contiene actor, tipo permitido, parámetros validados, expiración, nonce e identificador de correlación. No se permite shell remoto genérico.
 
 ## 5. Licencias
 
 | Método | Ruta | Propósito |
 |---|---|---|
-| POST | `/licenses` | Emitir licencia firmada |
+| POST | `/licenses` | Emitir licencia |
+| GET | `/licenses` | Listar licencias |
 | GET | `/licenses/{license_id}` | Consultar licencia |
 | POST | `/licenses/{license_id}/activate` | Activar |
-| POST | `/licenses/{license_id}/validate` | Validar estado |
+| POST | `/licenses/{license_id}/validate` | Validar |
 | POST | `/licenses/{license_id}/renew` | Renovar |
 | POST | `/licenses/{license_id}/revoke` | Revocar |
 
-El documento firmado debe incluir como mínimo: identificador, producto, titular o cuenta, política de activación, permisos/entitlements, fecha de emisión, inicio, expiración y versión del esquema. La firma Ed25519 se verifica en el cliente con clave pública. La clave privada permanece en la autoridad protegida.
+La PC firma documentos de licencia con Ed25519. El cliente verifica con clave pública. El documento incluye identificador, producto, titular, activaciones permitidas, permisos, emisión, inicio, expiración y versión de esquema. El cliente puede verificar offline la firma y la vigencia; la revocación se conoce al sincronizar con la PC.
 
-La respuesta de validación debe distinguir: válida, vencida, revocada, activación no autorizada, producto incorrecto y servicio temporalmente no disponible.
-
-## 6. Señalización de conexión
+## 6. Conexiones
 
 | Método | Ruta | Propósito |
 |---|---|---|
+| POST | `/connections/pairing` | Crear emparejamiento temporal |
 | POST | `/connections/sessions` | Solicitar sesión |
 | POST | `/connections/sessions/{id}/signal` | Intercambiar señalización |
 | DELETE | `/connections/sessions/{id}` | Cerrar sesión |
 
-La señalización no sustituye el cifrado de extremo a extremo de la sesión. Las credenciales TURN, cuando se utilicen, serán temporales y limitadas.
+La PC actúa como señalizador cuando está en línea. STUN puede facilitar P2P, pero no garantiza conexión bajo todos los NAT. No existe relay TURN contratado ni se garantiza acceso remoto bajo CGNAT sin ruta pública alternativa.
 
 ## 7. Seguridad y soporte
 
 | Método | Ruta | Propósito |
 |---|---|---|
 | POST | `/security/events` | Reportar evento |
-| GET | `/security/events` | Consultar eventos autorizados |
+| GET | `/security/events` | Consultar eventos |
 | POST | `/support/tickets` | Crear ticket |
-| GET | `/support/tickets` | Listar tickets autorizados |
+| GET | `/support/tickets` | Listar tickets |
 | GET | `/support/tickets/{id}` | Consultar ticket |
 | POST | `/support/tickets/{id}/messages` | Agregar mensaje |
 | PATCH | `/support/tickets/{id}` | Actualizar estado/prioridad |
 
-Los archivos de diagnóstico requieren consentimiento, límites de tamaño, validación de tipo y redacción de secretos.
+Diagnósticos con consentimiento, redacción de secretos, límites de tamaño y almacenamiento local en la PC.
 
-## 8. Formato de error
+## 8. WebSocket
 
-Formato uniforme propuesto:
+Ruta conceptual: `/api/v1/events`. Requiere token válido y autorización por canal. Eventos: server.status, device.status, license.changed, security.alert, support.ticket.updated y command.result.
+
+## 9. Formato de error
 
 ```json
 {
@@ -100,8 +102,4 @@ Formato uniforme propuesto:
 }
 ```
 
-No incluir secretos, tokens, rutas privadas ni trazas internas en errores entregados al cliente.
-
-## 9. Eventos
-
-Eventos de nodo, licencia, conexión, seguridad y soporte usarán un sobre común: `event_id`, `event_type`, `schema_version`, `occurred_at`, `actor_id`, `resource_id`, `correlation_id` y `payload`. El backend validará esquema, tamaño y autorización antes de aceptar el evento.
+No incluir tokens, secretos, rutas privadas ni trazas internas.
