@@ -1,8 +1,48 @@
 from __future__ import annotations
 
+import os
 import shutil
 import sys
 from pathlib import Path
+
+
+_DLL_DIRECTORY_HANDLES: list[object] = []
+
+
+def configure_service_dll_search_path() -> None:
+    """Expose Python/pywin32 native DLL folders to embedded service Python.
+
+    Python 3.8+ does not use arbitrary PATH entries when resolving dependent
+    DLLs for extension modules. A Windows service also runs with the machine
+    PATH rather than the interactive user's PATH. Keep AddDllDirectory handles
+    alive for the entire process, before importing native extensions.
+    """
+    if sys.platform != "win32":
+        return
+
+    venv = Path(sys.prefix)
+    base = Path(sys.base_prefix)
+    candidates = (
+        venv / "Scripts",
+        base,
+        base / "DLLs",
+        venv / "Lib" / "site-packages",
+        venv / "Lib" / "site-packages" / "pywin32_system32",
+    )
+    seen: set[str] = set()
+    for directory in candidates:
+        if not directory.is_dir():
+            continue
+        normalized = os.path.normcase(str(directory.resolve()))
+        if normalized in seen:
+            continue
+        seen.add(normalized)
+        _DLL_DIRECTORY_HANDLES.append(os.add_dll_directory(str(directory)))
+
+
+# Must run before importing pywin32 modules or application modules that load
+# native extensions (argon2-cffi / cffi).
+configure_service_dll_search_path()
 
 import servicemanager
 import uvicorn
@@ -18,9 +58,9 @@ def prepare_service_host() -> None:
     """Keep the PyWin32 host and its dependent DLLs inside the active venv.
 
     PyWin32's default installer moves pythonservice.exe to sys.exec_prefix.
-    In a venv that places the embedded interpreter beside pyvenv.cfg instead
-    of under Scripts, so CPython resolves the wrong sys.prefix and cannot
-    import servicemanager. Keeping the host under Scripts matches python.exe.
+    In a venv that places the embedded host beside pyvenv.cfg instead of under
+    Scripts, so CPython resolves the wrong sys.prefix. Keeping the host under
+    Scripts matches python.exe and lets CPython detect the venv.
     """
     if sys.prefix == sys.base_prefix:
         return
