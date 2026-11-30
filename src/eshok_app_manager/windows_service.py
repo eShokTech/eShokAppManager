@@ -268,6 +268,13 @@ class EShokAppManagerService(win32serviceutil.ServiceFramework):
                 host=settings.host,
                 port=settings.port,
                 log_level="info",
+                # A Windows service has no interactive console. Uvicorn's
+                # default dictConfig formatter assumes console-capable streams
+                # and can fail before the server starts under the SCM.
+                # Service lifecycle and failures are reported to the Windows
+                # Event Log through servicemanager above.
+                log_config=None,
+                access_log=False,
             )
             self.server = uvicorn.Server(config)
 
