@@ -35,8 +35,12 @@ def connect(path: Path) -> sqlite3.Connection:
 
 
 def initialize(path: Path) -> None:
-    with connect(path) as connection:
+    connection = connect(path)
+    try:
         connection.executescript(SCHEMA)
+        connection.commit()
+    finally:
+        connection.close()
 
 
 @contextmanager
