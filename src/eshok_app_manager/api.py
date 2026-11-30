@@ -78,8 +78,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
         return dict(row)
 
-    AuthenticatedAccount = Annotated[dict[str, Any], Depends(current_account)]
-
     @app.post("/api/v1/auth/session")
     def login(payload: LoginRequest) -> dict[str, Any]:
         with database(config.database_path) as connection:
@@ -115,13 +113,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         }
 
     @app.get("/api/v1/auth/me", response_model=AccountView)
-    def me(account: AuthenticatedAccount) -> dict[str, Any]:
+    def me(account: dict[str, Any] = Depends(current_account)) -> dict[str, Any]:  # noqa: B008
         return account
 
     @app.delete("/api/v1/auth/session", status_code=status.HTTP_204_NO_CONTENT)
     def logout(
         authorization: Annotated[str | None, Header()] = None,
-        account: AuthenticatedAccount,
+        account: dict[str, Any] = Depends(current_account),  # noqa: B008
     ) -> None:
         token = authorization.removeprefix("Bearer ").strip()
         with database(config.database_path) as connection:
@@ -130,7 +128,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
 
     @app.get("/api/v1/server/status")
-    def server_status(account: AuthenticatedAccount) -> dict[str, Any]:
+    def server_status(account: dict[str, Any] = Depends(current_account)) -> dict[str, Any]:  # noqa: B008
         with database(config.database_path) as connection:
             account_count = connection.execute(
                 "SELECT COUNT(*) FROM accounts"
