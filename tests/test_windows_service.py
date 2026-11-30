@@ -82,8 +82,7 @@ def test_configure_service_dll_search_path_adds_existing_native_directories(
 
     added = []
     fake_handles = [object() for _ in candidates]
-    windows_service._DLL_DIRECTORY_HANDLES.clear()
-
+    monkeypatch.setattr(windows_service, "_DLL_DIRECTORY_HANDLES", [])
     monkeypatch.setattr(windows_service.sys, "platform", "win32")
     monkeypatch.setattr(windows_service.sys, "prefix", str(venv))
     monkeypatch.setattr(windows_service.sys, "base_prefix", str(base))
@@ -97,4 +96,3 @@ def test_configure_service_dll_search_path_adds_existing_native_directories(
 
     assert len(added) == len(candidates)
     assert len(windows_service._DLL_DIRECTORY_HANDLES) == len(candidates)
-    windows_service._DLL_DIRECTORY_HANDLES.clear()
