@@ -1,7 +1,7 @@
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
-from eshok_app_manager import windows_service
+from eshok_app_manager import api, config, windows_service
 from eshok_app_manager.config import Settings
 
 
@@ -18,8 +18,8 @@ def test_service_reports_running_before_entering_uvicorn(tmp_path):
     service.ReportServiceStatus = report_status
 
     with (
-        patch.object(windows_service.Settings, "from_env", return_value=settings),
-        patch.object(windows_service, "create_app", return_value=object()),
+        patch.object(config.Settings, "from_env", return_value=settings),
+        patch.object(api, "create_app", return_value=object()),
         patch.object(windows_service.uvicorn, "Config", return_value=object()),
         patch.object(windows_service.uvicorn, "Server", return_value=fake_server),
         patch.object(windows_service.servicemanager, "LogInfoMsg"),
