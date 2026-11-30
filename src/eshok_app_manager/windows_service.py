@@ -139,6 +139,13 @@ def persist_service_data_directory(*_options: object) -> None:
                 "para fijar la carpeta de datos."
             )
     data_dir = selected_data_dir.resolve()
+    database_path = data_dir / "data" / "app-manager.sqlite3"
+    if not database_path.is_file():
+        raise ValueError(
+            f"No existe la base de datos esperada: {database_path}. "
+            "Ejecuta eshok-manager init-db con esta carpeta de datos antes "
+            "de instalar o actualizar el servicio."
+        )
     key = winreg.CreateKeyEx(
         winreg.HKEY_LOCAL_MACHINE,
         SERVICE_PARAMETERS_KEY,
@@ -250,6 +257,12 @@ class EShokAppManagerService(win32serviceutil.ServiceFramework):
                     "con ESHOK_APP_MANAGER_DATA definido."
                 )
             settings = replace(settings, data_dir=service_data_dir)
+            if not settings.database_path.is_file():
+                raise FileNotFoundError(
+                    f"No existe la base de datos del propietario: "
+                    f"{settings.database_path}. El servicio no creará una "
+                    "base de datos alternativa."
+                )
             config = uvicorn.Config(
                 create_app(settings),
                 host=settings.host,
@@ -285,7 +298,7 @@ def main():
         EShokAppManagerService,
         customOptionHandler=persist_service_data_directory,
     )
-    if command == "remove":
+    if command == "remove" and result == 0:
         remove_service_data_directory()
     return result
 
