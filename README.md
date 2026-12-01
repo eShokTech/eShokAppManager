@@ -215,3 +215,35 @@ python -m ruff check src tests
 - [Contratos API](docs/PROTOCOL-CONTRACTS.md)
 - [Seguridad](docs/SECURITY-MODEL.md)
 - [Decisiones](docs/DECISIONS.md)
+
+
+## Actualizaciones privadas de eShokFix Mobile
+
+App Manager sirve el manifiesto y el APK firmado desde su API local. El código fuente y las publicaciones de `eShokTech/eShokFixMobile` permanecen privados; el teléfono no recibe ni almacena credenciales de GitHub.
+
+Para habilitar la descarga, configura una vez en Windows un token fine-grained de GitHub limitado al repositorio `eShokTech/eShokFixMobile`, con permiso **Contents: Read-only**. No uses un token con permisos de escritura ni un token personal clásico con acceso amplio.
+
+En PowerShell como Administrador, guarda el token como variable de entorno de máquina y reinicia el servicio para que lo herede:
+
+```powershell
+$secure = Read-Host "GitHub read-only token for eShokFixMobile" -AsSecureString
+$ptr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
+try {
+    $token = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($ptr)
+    [Environment]::SetEnvironmentVariable("ESHOK_APP_MANAGER_GITHUB_TOKEN", $token, "Machine")
+} finally {
+    [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($ptr)
+    Remove-Variable token -ErrorAction SilentlyContinue
+    Remove-Variable secure -ErrorAction SilentlyContinue
+}
+Restart-Service -Name "eShokAppManager"
+```
+
+El token se mantiene en la PC y solo permite leer contenido/releases de ese repositorio. No lo pegues en eShokFix Mobile, en el código fuente ni en GitHub Actions logs. Para retirarlo, elimina la variable de entorno de máquina y reinicia el servicio.
+
+Con el servicio activo y el teléfono conectado mediante el lanzador USB (que aplica `adb reverse tcp:8787 tcp:8787`), eShokFix Mobile consulta:
+
+- `GET /api/v1/apps/eshokfix/updates/latest`
+- `GET /api/v1/apps/eshokfix/updates/latest/apk`
+
+La API local valida la etiqueta de release, el nombre del APK y su tamaño antes de ofrecerlo. El teléfono verifica de nuevo el tamaño y la cabecera ZIP antes de abrir el instalador de Android. La API continúa limitada a loopback; no se abre ningún puerto en el firewall ni se expone el servicio a Internet.

@@ -29,6 +29,7 @@ class Settings:
     host: str = "127.0.0.1"
     port: int = 8787
     token_ttl_hours: int = 12
+    github_token: str | None = None
 
     @property
     def database_path(self) -> Path:
@@ -40,6 +41,7 @@ class Settings:
         host = os.environ.get("ESHOK_APP_MANAGER_HOST", "127.0.0.1")
         port = int(os.environ.get("ESHOK_APP_MANAGER_PORT", "8787"))
         ttl = int(os.environ.get("ESHOK_APP_MANAGER_TOKEN_TTL_HOURS", "12"))
+        github_token = os.environ.get("ESHOK_APP_MANAGER_GITHUB_TOKEN", "").strip() or None
         if not is_loopback_host(host):
             raise ValueError(
                 "Fase 1 solo permite escucha local (localhost/loopback). "
@@ -54,4 +56,5 @@ class Settings:
             host=host,
             port=port,
             token_ttl_hours=ttl,
+            github_token=github_token,
         )
