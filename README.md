@@ -5,7 +5,8 @@ Plataforma central del ecosistema eShok, alojada íntegramente en la PC del admi
 ## Estado
 
 - Fase 0: arquitectura y decisiones aprobadas.
-- Fase 1: API local, SQLite, autenticación por PIN, consola de escritorio y host de servicio Windows.
+- Fase 1: API local, SQLite, autenticación por PIN y servicio Windows.
+- Fase 2: consola de escritorio conectada al servicio Windows existente.
 
 ## Requisitos
 
@@ -37,27 +38,9 @@ El sistema pedirá el nuevo PIN dos veces. La recuperación solo funciona localm
 
 Si actualizas desde la primera compilación de Fase 1 y ya habías creado una cuenta con contraseña, deberás ejecutar esta recuperación una vez para establecer tu nuevo PIN de seis dígitos. La migración conserva la cuenta y sus datos, pero no puede convertir una contraseña antigua en un PIN porque el hash no permite recuperar el texto original.
 
-## Ejecutar para desarrollo
+## Servicio Windows
 
-```powershell
-eshok-manager run
-```
-
-API local por defecto: `http://127.0.0.1:8787`.
-
-Comprobar salud:
-
-```powershell
-Invoke-RestMethod http://127.0.0.1:8787/healthz
-```
-
-Consola gráfica:
-
-```powershell
-eshok-manager-desktop
-```
-
-La consola inicia/detiene el servidor en modo desarrollo. Para instalar el servicio Windows desde una terminal elevada, define primero la carpeta de datos que ya inicializaste y coloca las opciones antes del comando:
+Define primero la carpeta de datos que ya inicializaste y ejecuta la instalación desde una terminal elevada:
 
 ```powershell
 $env:ESHOK_APP_MANAGER_DATA = "C:\ProgramData\eShok\AppManager"
@@ -83,15 +66,36 @@ eshok-manager-service remove
 
 El servicio utiliza la carpeta de datos guardada durante la instalación/actualización. Cerrar la consola gráfica no detiene el servicio Windows.
 
+## Consola de escritorio
+
+Con el servicio Windows iniciado, abre una terminal en el entorno virtual y ejecuta:
+
+```powershell
+eshok-manager-desktop
+```
+
+La consola se conecta al servicio existente en `http://127.0.0.1:8787`. Permite iniciar sesión con el usuario y PIN del propietario y consultar el estado del servicio, la base SQLite, las cuentas registradas y las sesiones activas. La sesión se mantiene únicamente en memoria y se revoca al cerrar sesión.
+
+**Importante:** la consola gráfica ya no inicia una segunda instancia de Uvicorn ni administra un servidor de desarrollo propio. El servicio Windows es el único servidor permanente. Si el servicio está detenido, inicia el servicio antes de abrir la consola.
+
+Para desarrollo sin instalar el servicio, puedes iniciar la API en una terminal:
+
+```powershell
+eshok-manager run
+```
+
+En otra terminal, ejecuta `eshok-manager-desktop`. Ambos procesos deben usar el mismo entorno y configuración local.
+
 ## Configuración
 
 Variables opcionales:
+
 - `ESHOK_APP_MANAGER_DATA`: carpeta de datos.
 - `ESHOK_APP_MANAGER_HOST`: host de escucha, por defecto `127.0.0.1`.
 - `ESHOK_APP_MANAGER_PORT`: puerto, por defecto `8787`.
 - `ESHOK_APP_MANAGER_TOKEN_TTL_HOURS`: vigencia de sesión, por defecto 12 horas.
 
-**Seguridad:** no cambiar el host a `0.0.0.0` ni abrir firewall para LAN/Internet en esta versión. El acceso remoto se habilitará después de implementar TLS, MFA y endurecimiento de red. Tras cinco intentos de PIN incorrectos para una cuenta, el acceso se bloquea durante 15 minutos.
+**Seguridad:** la consola de esta fase solo acepta HTTP en una dirección loopback (`localhost`, `127.0.0.1` o `::1`). La API rechaza hosts no locales. No cambiar el host a `0.0.0.0` ni abrir firewall para LAN/Internet en esta versión. El acceso remoto se habilitará después de implementar TLS, MFA y endurecimiento de red. Tras cinco intentos de PIN incorrectos para una cuenta, el acceso se bloquea durante 15 minutos.
 
 ## API inicial
 
