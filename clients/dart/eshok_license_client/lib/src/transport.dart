@@ -17,7 +17,11 @@ class IoLicenseTransport implements LicenseTransport {
        _timeout = timeout,
        _httpClient = httpClient ?? HttpClient() {
     if (timeout <= Duration.zero) {
-      throw ArgumentError.value(timeout, 'timeout', 'Must be greater than zero.');
+      throw ArgumentError.value(
+        timeout,
+        'timeout',
+        'Must be greater than zero.',
+      );
     }
   }
 
@@ -103,9 +107,7 @@ class IoLicenseTransport implements LicenseTransport {
           'The license server returned an invalid response.',
         );
       }
-      return decoded.map(
-        (key, value) => MapEntry(key.toString(), value),
-      );
+      return decoded.map((key, value) => MapEntry(key.toString(), value));
     } on LicenseClientException {
       rethrow;
     } on TimeoutException {

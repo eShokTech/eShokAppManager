@@ -55,8 +55,5 @@ abstract interface class LicenseKeyValueStore {
 /// Minimal transport contract so the licensing logic can be tested without
 /// opening network access or changing the App Manager's loopback-only API.
 abstract interface class LicenseTransport {
-  Future<Map<String, Object?>> post(
-    String path,
-    Map<String, Object?> payload,
-  );
+  Future<Map<String, Object?>> post(String path, Map<String, Object?> payload);
 }

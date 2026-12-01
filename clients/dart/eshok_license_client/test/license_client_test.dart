@@ -109,10 +109,7 @@ void main() {
     store = MemoryLicenseStore();
     transport = FakeLicenseTransport();
     currentTime = DateTime.utc(2026, 12, 1, 0, 1);
-    await store.write(
-      'eshok.license.installation_id.v1',
-      _installationId,
-    );
+    await store.write('eshok.license.installation_id.v1', _installationId);
     client = LicenseClient(
       baseUrl: 'http://127.0.0.1:8787',
       productCode: 'eshokfix',
@@ -127,51 +124,57 @@ void main() {
     client.close();
   });
 
-  test('activates and verifies the exact Python Ed25519 document contract', () async {
-    final result = await client.activate(
-      licenseId: _licenseId,
-      activationCode: _activationCode,
-      deviceLabel: 'Android de pruebas',
-    );
+  test(
+    'activates and verifies the exact Python Ed25519 document contract',
+    () async {
+      final result = await client.activate(
+        licenseId: _licenseId,
+        activationCode: _activationCode,
+        deviceLabel: 'Android de pruebas',
+      );
 
-    expect(result.status, LicenseStatus.active);
-    expect(result.canUse, isTrue);
-    expect(result.subject, 'Técnico Pérez');
-    expect(result.permissions, ['use', 'updates']);
-    expect(result.offlineValidUntil, DateTime.utc(2026, 12, 8));
+      expect(result.status, LicenseStatus.active);
+      expect(result.canUse, isTrue);
+      expect(result.subject, 'Técnico Pérez');
+      expect(result.permissions, ['use', 'updates']);
+      expect(result.offlineValidUntil, DateTime.utc(2026, 12, 8));
 
-    final request = transport.requests.single;
-    expect(request.$1, '/api/v1/licenses/$_licenseId/activate');
-    expect(request.$2['activation_code'], _activationCode);
-    expect(request.$2['installation_id'], _installationId);
+      final request = transport.requests.single;
+      expect(request.$1, '/api/v1/licenses/$_licenseId/activate');
+      expect(request.$2['activation_code'], _activationCode);
+      expect(request.$2['installation_id'], _installationId);
 
-    final saved = store.values.values.join('\n');
-    expect(saved, contains(_activationToken));
-    expect(saved, isNot(contains(_activationCode)));
-  });
+      final saved = store.values.values.join('\n');
+      expect(saved, contains(_activationToken));
+      expect(saved, isNot(contains(_activationCode)));
+    },
+  );
 
-  test('keeps one stable installation ID and completes online validation', () async {
-    final firstId = await client.getOrCreateInstallationId();
-    final secondId = await client.getOrCreateInstallationId();
-    expect(firstId, _installationId);
-    expect(secondId, firstId);
+  test(
+    'keeps one stable installation ID and completes online validation',
+    () async {
+      final firstId = await client.getOrCreateInstallationId();
+      final secondId = await client.getOrCreateInstallationId();
+      expect(firstId, _installationId);
+      expect(secondId, firstId);
 
-    await client.activate(
-      licenseId: _licenseId,
-      activationCode: _activationCode,
-    );
-    final online = await client.validateOnline();
-    expect(online.status, LicenseStatus.active);
-    expect(transport.requests.last.$1, '/api/v1/licenses/$_licenseId/validate');
-    expect(
-      transport.requests.last.$2['activation_token'],
-      _activationToken,
-    );
+      await client.activate(
+        licenseId: _licenseId,
+        activationCode: _activationCode,
+      );
+      final online = await client.validateOnline();
+      expect(online.status, LicenseStatus.active);
+      expect(
+        transport.requests.last.$1,
+        '/api/v1/licenses/$_licenseId/validate',
+      );
+      expect(transport.requests.last.$2['activation_token'], _activationToken);
 
-    final offline = await client.checkLocal();
-    expect(offline.status, LicenseStatus.active);
-    expect(offline.canUse, isTrue);
-  });
+      final offline = await client.checkLocal();
+      expect(offline.status, LicenseStatus.active);
+      expect(offline.canUse, isTrue);
+    },
+  );
 
   test('allows offline use only until the signed grace deadline', () async {
     await client.activate(
@@ -186,20 +189,23 @@ void main() {
     expect(result.canUse, isFalse);
   });
 
-  test('rejects a local clock rollback after a later successful check', () async {
-    await client.activate(
-      licenseId: _licenseId,
-      activationCode: _activationCode,
-    );
+  test(
+    'rejects a local clock rollback after a later successful check',
+    () async {
+      await client.activate(
+        licenseId: _licenseId,
+        activationCode: _activationCode,
+      );
 
-    currentTime = DateTime.utc(2026, 12, 1, 12);
-    expect((await client.checkLocal()).status, LicenseStatus.active);
+      currentTime = DateTime.utc(2026, 12, 1, 12);
+      expect((await client.checkLocal()).status, LicenseStatus.active);
 
-    currentTime = DateTime.utc(2026, 12, 1, 11);
-    final result = await client.checkLocal();
-    expect(result.status, LicenseStatus.clockRollback);
-    expect(result.canUse, isFalse);
-  });
+      currentTime = DateTime.utc(2026, 12, 1, 11);
+      final result = await client.checkLocal();
+      expect(result.status, LicenseStatus.clockRollback);
+      expect(result.canUse, isFalse);
+    },
+  );
 
   test('fails closed if the cached signed license is modified', () async {
     await client.activate(
@@ -209,8 +215,7 @@ void main() {
 
     const stateKey = 'eshok.license.state.v1';
     final decoded = jsonDecode(store.values[stateKey]!) as Map<String, dynamic>;
-    final document =
-        decoded['license_document'] as Map<String, dynamic>;
+    final document = decoded['license_document'] as Map<String, dynamic>;
     document['subject'] = 'Titular manipulado';
     store.values[stateKey] = jsonEncode(decoded);
 
@@ -219,31 +224,31 @@ void main() {
     expect(result.canUse, isFalse);
   });
 
-  test('rejects a server that presents a key other than the pinned key', () async {
-    client.close();
-    client = LicenseClient(
-      baseUrl: 'http://127.0.0.1:8787',
-      productCode: 'eshokfix',
-      trustedPublicKey: base64.encode(List<int>.filled(32, 0)),
-      store: store,
-      transport: transport,
-      clock: () => currentTime,
-    );
+  test(
+    'rejects a server that presents a key other than the pinned key',
+    () async {
+      client.close();
+      client = LicenseClient(
+        baseUrl: 'http://127.0.0.1:8787',
+        productCode: 'eshokfix',
+        trustedPublicKey: base64.encode(List<int>.filled(32, 0)),
+        store: store,
+        transport: transport,
+        clock: () => currentTime,
+      );
 
-    await expectLater(
-      client.activate(
-        licenseId: _licenseId,
-        activationCode: _activationCode,
-      ),
-      throwsA(
-        isA<LicenseClientException>().having(
-          (error) => error.code,
-          'code',
-          'UNTRUSTED_SIGNING_KEY',
+      await expectLater(
+        client.activate(licenseId: _licenseId, activationCode: _activationCode),
+        throwsA(
+          isA<LicenseClientException>().having(
+            (error) => error.code,
+            'code',
+            'UNTRUSTED_SIGNING_KEY',
+          ),
         ),
-      ),
-    );
-  });
+      );
+    },
+  );
 
   test('refuses remote HTTP and accepts HTTPS or loopback HTTP', () {
     expect(
@@ -290,10 +295,7 @@ void main() {
     );
 
     await expectLater(
-      client.activate(
-        licenseId: _licenseId,
-        activationCode: _activationCode,
-      ),
+      client.activate(licenseId: _licenseId, activationCode: _activationCode),
       throwsA(
         isA<LicenseClientException>().having(
           (error) => error.code,

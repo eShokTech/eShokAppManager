@@ -24,7 +24,11 @@ class LicenseClient {
        clockSkewTolerance = clockSkewTolerance,
        requiredPermissions = Set.unmodifiable(requiredPermissions) {
     if (this.productCode.isEmpty) {
-      throw ArgumentError.value(productCode, 'productCode', 'Must not be empty.');
+      throw ArgumentError.value(
+        productCode,
+        'productCode',
+        'Must not be empty.',
+      );
     }
     if (clockSkewTolerance.isNegative) {
       throw ArgumentError.value(
@@ -36,7 +40,9 @@ class LicenseClient {
     try {
       _trustedPublicKeyBytes = base64.decode(trustedPublicKey);
     } on FormatException {
-      throw ArgumentError('The trusted Ed25519 public key is not valid Base64.');
+      throw ArgumentError(
+        'The trusted Ed25519 public key is not valid Base64.',
+      );
     }
     if (_trustedPublicKeyBytes.length != 32) {
       throw ArgumentError('The trusted Ed25519 public key must be 32 bytes.');
@@ -136,7 +142,10 @@ class LicenseClient {
       'validation_receipt': artifacts.receipt,
       'receipt_signature': artifacts.receiptSignature,
       'server_status': 'active',
-      'last_seen_utc': _laterOf(now, artifacts.serverValidatedAt).toIso8601String(),
+      'last_seen_utc': _laterOf(
+        now,
+        artifacts.serverValidatedAt,
+      ).toIso8601String(),
     };
     await _saveState(state);
     return _resultFromArtifacts(
@@ -165,7 +174,9 @@ class LicenseClient {
       final artifacts = await _verifyCachedState(state);
       final installationId = await getOrCreateInstallationId();
       if (state['installation_id'] != installationId) {
-        return _invalidResult('The license belongs to a different installation.');
+        return _invalidResult(
+          'The license belongs to a different installation.',
+        );
       }
 
       final serverStatus = _statusFromServer(state['server_status']);
@@ -173,7 +184,8 @@ class LicenseClient {
         return _resultFromArtifacts(
           serverStatus,
           artifacts,
-          message: 'The server last reported the license as ${serverStatus.name}.',
+          message:
+              'The server last reported the license as ${serverStatus.name}.',
         );
       }
 
@@ -183,7 +195,8 @@ class LicenseClient {
         return _resultFromArtifacts(
           LicenseStatus.clockRollback,
           artifacts,
-          message: 'The device clock moved backwards. Correct the device date and time.',
+          message:
+              'The device clock moved backwards. Correct the device date and time.',
         );
       }
 
@@ -211,7 +224,8 @@ class LicenseClient {
         return _resultFromArtifacts(
           LicenseStatus.offlineExpired,
           artifacts,
-          message: 'The offline grace period has ended. Connect to validate again.',
+          message:
+              'The offline grace period has ended. Connect to validate again.',
         );
       }
 
@@ -317,8 +331,12 @@ class LicenseClient {
       ..['validation_receipt'] = artifacts.receipt
       ..['receipt_signature'] = artifacts.receiptSignature
       ..['server_status'] = 'active'
-      ..['last_server_check_utc'] = artifacts.serverValidatedAt.toIso8601String()
-      ..['last_seen_utc'] = _laterOf(now, artifacts.serverValidatedAt).toIso8601String();
+      ..['last_server_check_utc'] = artifacts.serverValidatedAt
+          .toIso8601String()
+      ..['last_seen_utc'] = _laterOf(
+        now,
+        artifacts.serverValidatedAt,
+      ).toIso8601String();
     await _saveState(state);
 
     return _resultFromArtifacts(
@@ -505,7 +523,10 @@ class LicenseClient {
       );
     }
 
-    final validatedAt = _parseTimestamp(receipt['validated_at'], 'validated_at');
+    final validatedAt = _parseTimestamp(
+      receipt['validated_at'],
+      'validated_at',
+    );
     final offlineValidUntil = _parseTimestamp(
       receipt['offline_valid_until'],
       'offline_valid_until',
@@ -553,10 +574,7 @@ class LicenseClient {
         _trustedPublicKeyBytes,
         type: KeyPairType.ed25519,
       );
-      final signature = Signature(
-        signatureBytes,
-        publicKey: publicKey,
-      );
+      final signature = Signature(signatureBytes, publicKey: publicKey);
       return await Ed25519().verify(
         utf8.encode(canonicalLicenseJson(document)),
         signature: signature,
@@ -576,10 +594,7 @@ class LicenseClient {
         .join();
   }
 
-  void _ensureServerClockIsPlausible(
-    DateTime serverTime,
-    DateTime localTime,
-  ) {
+  void _ensureServerClockIsPlausible(DateTime serverTime, DateTime localTime) {
     final difference = serverTime.difference(localTime).inMicroseconds.abs();
     if (difference > clockSkewTolerance.inMicroseconds) {
       throw const LicenseClientException(
@@ -666,8 +681,10 @@ class LicenseClient {
 
   static DateTime _parseTimestamp(Object? value, String field) {
     if (value is! String ||
-        !RegExp(r'(?:Z|[+-][0-9]{2}:[0-9]{2})$', caseSensitive: false)
-            .hasMatch(value)) {
+        !RegExp(
+          r'(?:Z|[+-][0-9]{2}:[0-9]{2})$',
+          caseSensitive: false,
+        ).hasMatch(value)) {
       throw LicenseClientException(
         'INVALID_TIMESTAMP',
         'The signed document has an invalid $field timestamp.',
@@ -704,7 +721,9 @@ class LicenseClient {
     final bytes = List<int>.generate(16, (_) => random.nextInt(256));
     bytes[6] = (bytes[6] & 0x0f) | 0x40;
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
-    final hex = bytes.map((byte) => byte.toRadixString(16).padLeft(2, '0')).join();
+    final hex = bytes
+        .map((byte) => byte.toRadixString(16).padLeft(2, '0'))
+        .join();
     return '${hex.substring(0, 8)}-${hex.substring(8, 12)}-'
         '${hex.substring(12, 16)}-${hex.substring(16, 20)}-'
         '${hex.substring(20)}';
