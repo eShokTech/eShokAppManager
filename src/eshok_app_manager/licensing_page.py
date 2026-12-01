@@ -229,10 +229,10 @@ class LicenseManagerPage(QWidget):
         self.activation_code_input = QLineEdit()
         self.activation_code_input.setReadOnly(True)
         self.activation_code_input.setCursorPosition(0)
-        copy_button = QPushButton("Copiar código")
+        copy_button = QPushButton("Copiar clave")
         copy_button.setObjectName("primaryButton")
         copy_button.clicked.connect(self.copy_activation_code)
-        hide_code_button = QPushButton("Ocultar código")
+        hide_code_button = QPushButton("Ocultar clave")
         hide_code_button.clicked.connect(self.hide_activation_code)
         activation_row.addWidget(self.activation_code_input, 1)
         activation_row.addWidget(copy_button)
@@ -690,7 +690,7 @@ class LicenseManagerPage(QWidget):
             self.activation_copy_status.clear()
             self.activation_panel.show()
             self._set_feedback(
-                "Licencia emitida. Copia y resguarda el código antes de ocultarlo."
+                "Licencia emitida. Copia y resguarda la clave antes de ocultarla."
             )
         else:
             self._set_feedback(
@@ -702,10 +702,10 @@ class LicenseManagerPage(QWidget):
     def copy_activation_code(self) -> None:
         code = self.activation_code_input.text()
         if not code:
-            self._set_feedback("No hay un código de activación visible.", error=True)
+            self._set_feedback("No hay una clave de licencia visible.", error=True)
             return
         QApplication.clipboard().setText(code)
-        self.activation_copy_status.setText("Código copiado al portapapeles.")
+        self.activation_copy_status.setText("Clave copiada al portapapeles.")
 
     def hide_activation_code(self) -> None:
         self.activation_code_input.clear()
