@@ -46,9 +46,20 @@ class LicenseCreateRequest(BaseModel):
 
 
 class LicenseActivationRequest(BaseModel):
-    activation_code: str = Field(min_length=20, max_length=128)
+    activation_code: str = Field(min_length=16, max_length=128)
     installation_id: str = Field(min_length=1, max_length=128)
     device_label: str | None = Field(default=None, max_length=120)
+
+
+class LicenseKeyActivationRequest(BaseModel):
+    product_code: str = Field(min_length=2, max_length=64)
+    license_key: str = Field(min_length=16, max_length=64)
+    installation_id: str = Field(min_length=1, max_length=128)
+    device_label: str | None = Field(default=None, max_length=120)
+
+
+class LicenseChallengeRequest(BaseModel):
+    nonce: str = Field(min_length=32, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")
 
 
 class LicenseValidationRequest(BaseModel):
@@ -265,6 +276,13 @@ def create_app(
         except LicenseAuthorityError as exc:
             raise authority_error(exc) from exc
 
+    @app.post("/api/v1/licensing/challenge")
+    def licensing_challenge(payload: LicenseChallengeRequest) -> dict[str, Any]:
+        try:
+            return app.state.license_authority.sign_server_challenge(payload.nonce)
+        except LicenseAuthorityError as exc:
+            raise authority_error(exc) from exc
+
     @app.get("/api/v1/products")
     def products(
         account: dict[str, Any] = Depends(administrator),  # noqa: B008
@@ -328,6 +346,21 @@ def create_app(
         except LicenseAuthorityError as exc:
             raise authority_error(exc) from exc
 
+    @app.post("/api/v1/licenses/activate")
+    def activate_with_license_key(
+        payload: LicenseKeyActivationRequest,
+    ) -> dict[str, Any]:
+        """Activate using the customer-facing key; UUIDs stay internal."""
+        try:
+            return app.state.license_authority.activate_by_license_key(
+                payload.product_code,
+                payload.license_key,
+                payload.installation_id,
+                payload.device_label,
+            )
+        except LicenseAuthorityError as exc:
+            raise authority_error(exc) from exc
+
     @app.post("/api/v1/licenses/{license_id}/activate")
     def activate_license(
         license_id: str,
@@ -352,6 +385,19 @@ def create_app(
             return app.state.license_authority.validate_activation(
                 license_id,
                 payload.activation_token,
+            )
+        except LicenseAuthorityError as exc:
+            raise authority_error(exc) from exc
+
+    @app.post("/api/v1/licenses/{license_id}/reissue-key")
+    def reissue_license_key(
+        license_id: str,
+        account: dict[str, Any] = Depends(administrator),  # noqa: B008
+    ) -> dict[str, Any]:
+        try:
+            return app.state.license_authority.reissue_license_key(
+                license_id,
+                account["username"],
             )
         except LicenseAuthorityError as exc:
             raise authority_error(exc) from exc

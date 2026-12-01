@@ -237,6 +237,15 @@ class AppManagerClient:
         )
         return self._expect_object(result, "detalle de licencia")
 
+    def reissue_license_key(self, token: str, license_id: str) -> dict[str, Any]:
+        result = self._request(
+            "POST",
+            f"/api/v1/licenses/{quote(license_id, safe='')}/reissue-key",
+            payload={},
+            token=token,
+        )
+        return self._expect_object(result, "nueva clave de licencia")
+
     def renew_license(
         self,
         token: str,

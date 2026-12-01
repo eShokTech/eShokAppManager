@@ -92,6 +92,21 @@ adb devices
 adb reverse tcp:8787 tcp:8787
 ~~~
 
+## Prueba de licencias desde redes distintas
+
+El servicio administrativo principal sigue ligado a `127.0.0.1:8787`. Para probar desde un teléfono conectado a otra Wi-Fi o a datos móviles, no cambies el host de escucha ni abras puertos en el router.
+
+1. Instala Cloudflare Tunnel en Windows si no está instalado: `winget install --id Cloudflare.cloudflared -e`.
+2. Inicia el servicio y la consola normalmente con `INICIAR_ESHOK.bat`.
+3. Ejecuta `INICIAR_ESHOK_RED_REMOTA.bat`.
+4. El lanzador inicia un gateway secundario en `127.0.0.1:8788` y abre un Quick Tunnel HTTPS temporal.
+5. Copia la URL `https://....trycloudflare.com` que aparece en la consola y guárdala desde eShokFix Mobile > Licenciamiento > Conexión del servidor. La app comprobará un desafío firmado Ed25519 antes de aceptar ese servidor.
+6. Mantén abierta la ventana del túnel mientras pruebas. Cierra con Ctrl+C para apagarlo.
+
+**Superficie publicada:** el gateway remoto solo expone salud, clave pública, desafío firmado, activación por clave comercial y validación por token. No publica inicio de sesión administrativo, productos, emisión, renovación, revocación, ni la consola. La API administrativa continúa en el puerto local 8787.
+
+**Solo para desarrollo y pruebas:** Quick Tunnels generan un nombre aleatorio temporal; cualquiera que conozca esa URL puede alcanzar los endpoints públicos de licencias mientras el túnel esté activo. No uses esta modalidad como endpoint comercial permanente ni publiques la URL. El proceso deja de funcionar al cerrar la ventana. No se modifican el firewall, NAT ni el host local del servicio.
+
 ## Consola de escritorio
 
 Con el servicio Windows iniciado, abre una terminal en el entorno virtual y ejecuta:
@@ -130,9 +145,11 @@ Authorization: Bearer <sesion-administradora>
 }
 ~~~
 
-Emite una licencia con POST /api/v1/licenses. El servidor devuelve un documento firmado y un código de activación de alta entropía. El código se muestra únicamente en la respuesta de emisión; la base de datos solo conserva su hash. Entrégalo al cliente por un canal privado. El código puede autorizar las activaciones permitidas por el límite de esa licencia.
+Emite una licencia con POST /api/v1/licenses. El servidor devuelve un documento firmado y una **clave comercial de 16 caracteres**, presentada como `XXXX-XXXX-XXXX-XXXX`. Usa el alfabeto Base32 `23456789ABCDEFGHJKLMNPQRSTUVWXYZ` (80 bits aleatorios, sin I/O ni 0/1 ambiguos). La clave se muestra una sola vez y la base de datos solo conserva su hash. Entrégala al cliente por un canal privado.
 
-La aplicación cliente activa con POST /api/v1/licenses/{license_id}/activate, enviando el código y un identificador estable de instalación. Recibe un token de activación y un documento firmado. Para validar posteriormente usa POST /api/v1/licenses/{license_id}/validate con el token de activación. Las rutas administrativas requieren sesión; activación y validación requieren el secreto correspondiente.
+El cliente activa sin conocer el UUID mediante POST /api/v1/licenses/activate, enviando `product_code`, `license_key` e identificador estable de instalación. La autoridad resuelve internamente el UUID y devuelve el token, el documento firmado y el comprobante de validación. Para validar posteriormente se usa POST /api/v1/licenses/{license_id}/validate con el token de activación; ese UUID queda en el almacenamiento seguro del cliente y nunca se pide al usuario. La ruta anterior por UUID se conserva temporalmente para compatibilidad con SDKs y claves `EAM1-` ya emitidas.
+
+Si una clave se expuso o debe entregarse de nuevo, la consola permite **Nueva clave** sobre una licencia existente. POST /api/v1/licenses/{license_id}/reissue-key rota el hash y muestra una clave nueva una sola vez. La clave anterior deja de autorizar nuevas activaciones, pero los dispositivos ya activados conservan sus tokens y siguen validando. Esto permite migrar licencias antiguas sin modificar sus UUID, documentos firmados, activaciones ni vencimientos.
 
 La respuesta de activación/validación incluye un comprobante firmado que fija el momento de la última conexión y el límite de gracia offline. El cliente puede verificar el documento de licencia y el comprobante con Ed25519 sin conocer la clave privada. El valor inicial de gracia offline es de 7 días y se configura por producto entre 0 y 30 días.
 
@@ -143,6 +160,7 @@ Administración:
 - GET /api/v1/licenses/{license_id}.
 - POST /api/v1/licenses/{license_id}/renew.
 - POST /api/v1/licenses/{license_id}/revoke.
+- POST /api/v1/licenses/{license_id}/reissue-key (rotación de clave comercial de un solo uso).
 
 La revocación se aplica al siguiente contacto online del cliente. Ningún sistema offline puede conocer una revocación que todavía no ha sincronizado. Si se pierde la clave privada registrada, el servicio se niega a crear otra automáticamente para evitar romper silenciosamente las firmas existentes.
 
@@ -172,6 +190,9 @@ Variables opcionales:
 - ESHOK_APP_MANAGER_TOKEN_TTL_HOURS: vigencia de sesión, por defecto 12 horas.
 
 **Seguridad:** la consola de esta fase solo acepta HTTP en una dirección loopback (localhost, 127.0.0.1 o ::1). La API rechaza hosts no locales. No cambiar el host a 0.0.0.0 ni abrir firewall para LAN/Internet en esta versión. El acceso remoto se habilitará después de implementar TLS, MFA y endurecimiento de red. Tras cinco intentos de PIN incorrectos para una cuenta, el acceso se bloquea durante 15 minutos.
+
+- POST /api/v1/licensing/challenge: demuestra posesión de la clave privada de firma para verificar la identidad del servidor.
+- POST /api/v1/licenses/activate: activa mediante clave comercial y código de producto, sin UUID en la interfaz.
 
 ## API inicial
 
