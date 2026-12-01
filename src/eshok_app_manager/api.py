@@ -6,9 +6,11 @@ from pathlib import Path
 from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, Header, HTTPException, status
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from . import __version__
+from .app_updates import AppUpdateError, download_latest_mobile_apk, latest_mobile_release
 from .config import Settings
 from .database import database, initialize
 from .key_store import Ed25519KeyStore
@@ -104,6 +106,37 @@ def create_app(
     @app.get("/healthz")
     def health() -> dict[str, str]:
         return {"status": "ok", "service": "eshok-app-manager"}
+
+    @app.get("/api/v1/apps/eshokfix/updates/latest")
+    def latest_eshokfix_update() -> dict[str, Any]:
+        if not config.github_token:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Falta configurar el acceso de solo lectura a las publicaciones privadas.",
+            )
+        try:
+            return latest_mobile_release(config.github_token)
+        except AppUpdateError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    @app.get("/api/v1/apps/eshokfix/updates/latest/apk")
+    def download_eshokfix_update() -> FileResponse:
+        if not config.github_token:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Falta configurar el acceso de solo lectura a las publicaciones privadas.",
+            )
+        apk_path = config.data_dir / "updates" / "eShokFix-Mobile-release.apk"
+        try:
+            download_latest_mobile_apk(config.github_token, apk_path)
+        except AppUpdateError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        return FileResponse(
+            apk_path,
+            media_type="application/vnd.android.package-archive",
+            filename="eShokFix-Mobile-release.apk",
+            headers={"Cache-Control": "no-store"},
+        )
 
     def current_account(
         authorization: Annotated[str | None, Header()] = None,
