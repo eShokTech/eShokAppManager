@@ -477,6 +477,12 @@ class LicenseAuthority:
         device_label: str | None,
     ) -> dict[str, Any]:
         """Resolve a human-facing key to its internal UUID and activate it."""
+        if product_code.strip().lower() == "eshokfix":
+            raise LicenseAuthorityError(
+                409,
+                "ENTERPRISE_ACTIVATION_REQUIRED",
+                "eShokFix debe activarse mediante el flujo empresarial de App Manager.",
+            )
         hashes = activation_code_hashes(license_key)
         if not hashes:
             raise LicenseAuthorityError(
@@ -572,6 +578,12 @@ class LicenseAuthority:
             ).fetchone()
             if row is None:
                 raise LicenseAuthorityError(404, "LICENSE_NOT_FOUND", "No se encontró la licencia.")
+            if row["product_code"].strip().lower() == "eshokfix":
+                raise LicenseAuthorityError(
+                    409,
+                    "ENTERPRISE_ACTIVATION_REQUIRED",
+                    "eShokFix debe activarse mediante el flujo empresarial de App Manager.",
+                )
             if not any(
                 hmac.compare_digest(row["license_code_hash"], candidate_hash)
                 for candidate_hash in candidate_hashes
