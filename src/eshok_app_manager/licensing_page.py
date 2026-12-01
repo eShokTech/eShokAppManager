@@ -244,9 +244,17 @@ class LicenseManagerPage(QWidget):
         self.activation_panel.hide()
         layout.addWidget(self.activation_panel)
 
-        self.license_table = QTableWidget(0, 6)
+        self.license_table = QTableWidget(0, 7)
         self.license_table.setHorizontalHeaderLabels(
-            ["Producto", "Titular", "Estado", "Activaciones", "Emitida", "Vencimiento"]
+            [
+                "Producto",
+                "Titular",
+                "Estado",
+                "Activaciones",
+                "Emitida",
+                "Vencimiento",
+                "ID de licencia (UUID)",
+            ]
         )
         self.license_table.setSelectionBehavior(
             QTableWidget.SelectionBehavior.SelectRows
@@ -490,11 +498,14 @@ class LicenseManagerPage(QWidget):
                 ),
                 _format_datetime(license_data.get("issued_at")),
                 _format_datetime(license_data.get("expires_at")),
+                str(license_data.get("id") or "—"),
             )
             for column, value in enumerate(values):
                 item = QTableWidgetItem(value)
                 if column == 0:
                     item.setData(Qt.ItemDataRole.UserRole, license_data.get("id"))
+                if column == 6:
+                    item.setToolTip(value)
                 self.license_table.setItem(row, column, item)
             if license_data.get("id") == selected_id:
                 self.license_table.selectRow(row)
