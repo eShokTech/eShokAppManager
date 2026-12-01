@@ -263,6 +263,80 @@ void main() {
     secure.close();
   });
 
+  test('rejects invalid activation input before making a network request', () async {
+    await expectLater(
+      client.activate(
+        licenseId: _licenseId,
+        activationCode: 'too-short',
+      ),
+      throwsA(
+        isA<LicenseClientException>().having(
+          (error) => error.code,
+          'code',
+          'INVALID_ACTIVATION_INPUT',
+        ),
+      ),
+    );
+    expect(transport.requests, isEmpty);
+  });
+
+  test('rejects an invalid validation receipt signature', () async {
+    transport.activation = _activationResponse()
+      ..['receipt_signature'] = 'not-a-valid-ed25519-signature';
+
+    await expectLater(
+      client.activate(
+        licenseId: _licenseId,
+        activationCode: _activationCode,
+      ),
+      throwsA(
+        isA<LicenseClientException>().having(
+          (error) => error.code,
+          'code',
+          'INVALID_RECEIPT_SIGNATURE',
+        ),
+      ),
+    );
+  });
+
+  test('rejects a device clock outside the server tolerance', () async {
+    currentTime = DateTime.utc(2026, 12, 1, 0, 20);
+
+    await expectLater(
+      client.activate(
+        licenseId: _licenseId,
+        activationCode: _activationCode,
+      ),
+      throwsA(
+        isA<LicenseClientException>().having(
+          (error) => error.code,
+          'code',
+          'CLOCK_SKEW',
+        ),
+      ),
+    );
+  });
+
+  test('reports license expiration from the signed document offline', () async {
+    await client.activate(
+      licenseId: _licenseId,
+      activationCode: _activationCode,
+    );
+
+    currentTime = DateTime.utc(2028, 1, 1);
+    final result = await client.checkLocal();
+
+    expect(result.status, LicenseStatus.expired);
+    expect(result.canUse, isFalse);
+  });
+
+  test('refuses cleartext transport to a non-loopback host', () {
+    expect(
+      () => IoLicenseTransport('http://192.168.1.20:8787'),
+      throwsArgumentError,
+    );
+  });
+
   test('persists server revocation and denies later offline checks', () async {
     await client.activate(
       licenseId: _licenseId,
