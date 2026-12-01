@@ -106,10 +106,11 @@ def test_expired_session_returns_to_login_without_restarting_refresh_timer(
     window.close()
 
 
-def test_license_details_show_and_copy_license_id(
+def test_license_details_show_and_copy_license_id_for_existing_licenses(
     qapp: QApplication,
 ) -> None:
-    license_id = "3471f739-d47d-4ad4-b9e3-6ccb5740a7c5"
+    new_license_id = "a3d9035e-6c7d-4e8a-a8b7-f7a6e3e6d001"
+    existing_license_id = "3471f739-d47d-4ad4-b9e3-6ccb5740a7c5"
     client = Mock()
     client.list_products.return_value = [
         {
@@ -121,28 +122,39 @@ def test_license_details_show_and_copy_license_id(
     ]
     client.list_licenses.return_value = [
         {
-            "id": license_id,
+            "id": new_license_id,
             "product_code": "eshokfix",
             "product_name": "eShokFix",
-            "subject": "Prueba SDK Fase 5",
+            "subject": "Licencia nueva",
             "status": "active",
             "active_activations": 0,
             "max_activations": 1,
+            "issued_at": "2026-12-01T20:07:00+00:00",
+            "expires_at": None,
+        },
+        {
+            "id": existing_license_id,
+            "product_code": "eshokfix",
+            "product_name": "eShokFix",
+            "subject": "Licencia antigua",
+            "status": "active",
+            "active_activations": 1,
+            "max_activations": 1,
             "issued_at": "2026-11-30T20:07:00+00:00",
-            "expires_at": "2026-12-01T23:59:59+00:00",
-        }
+            "expires_at": "2027-12-01T23:59:59+00:00",
+        },
     ]
     client.get_license.return_value = {
-        "id": license_id,
+        "id": existing_license_id,
         "product_code": "eshokfix",
         "product_name": "eShokFix",
-        "subject": "Prueba SDK Fase 5",
+        "subject": "Licencia antigua",
         "status": "active",
-        "active_activations": 0,
+        "active_activations": 1,
         "max_activations": 1,
         "issued_at": "2026-11-30T20:07:00+00:00",
         "not_before": "2026-11-30T20:07:00+00:00",
-        "expires_at": "2026-12-01T23:59:59+00:00",
+        "expires_at": "2027-12-01T23:59:59+00:00",
         "license_document": {"permissions": ["use"]},
         "key_id": "3f2e657a6554c522",
         "revocation_reason": None,
@@ -150,17 +162,23 @@ def test_license_details_show_and_copy_license_id(
 
     page = LicenseManagerPage(client, "session-token", lambda: None)
     try:
-        page.license_table.selectRow(0)
+        # The API returns IDs for all rows, including licenses issued before
+        # this UI enhancement. They must render without changing stored data.
+        assert page.license_table.rowCount() == 2
+        assert page.license_table.item(0, 6).text() == new_license_id
+        assert page.license_table.item(1, 6).text() == existing_license_id
+        assert page.license_table.item(1, 6).toolTip() == existing_license_id
+
+        page.license_table.selectRow(1)
         page.show_license_details()
 
-        assert page.detail_labels["license_id"].text() == license_id
+        assert page.detail_labels["license_id"].text() == existing_license_id
         assert not page.details_panel.isHidden()
         assert page.copy_license_id_button.isEnabled()
 
         page.copy_license_id_button.click()
 
-        assert QApplication.clipboard().text() == license_id
+        assert QApplication.clipboard().text() == existing_license_id
         assert page.feedback_label.text() == "ID de licencia copiado al portapapeles."
     finally:
         page.close()
-
