@@ -18,7 +18,10 @@
 | STACK-03 | Flutter para Android | Aprobado |
 | DATA-01 | SQLite local con WAL, migraciones y backups | Aprobado |
 | LIC-01 | Ed25519 para firma de licencias | Aprobado |
-| AUTH-01 | Argon2id, TOTP, roles y tokens revocables | Aprobado |
+| LIC-02 | Clave privada cifrada con DPAPI en la PC y restringida por ACL NTFS | Aprobado |
+| LIC-03 | Documentos y comprobantes offline firmados; clientes verifican con clave pública | Aprobado |
+| LIC-04 | Código y token de activación se almacenan únicamente por hash | Aprobado |
+| AUTH-01 | Argon2id, TOTP antes de acceso remoto, roles y tokens revocables | Aprobado |
 | NET-01 | HTTPS remoto y acceso LAN directo | Aprobado |
 | NET-02 | STUN/P2P solo como mejor esfuerzo; no TURN de pago ni relay externo | Aprobado |
 | OFFLINE-01 | Gracia offline inicial de 7 días, configurable por producto | Aprobado |
@@ -30,9 +33,10 @@
 2. Fuera de la LAN, la PC necesita IPv4 pública con port forwarding o IPv6 pública enrutable.
 3. Si el ISP usa CGNAT y no ofrece IPv6 ni IP pública gratuita, no se puede garantizar acceso remoto sin un relay externo.
 4. STUN no atraviesa todos los tipos de NAT; sin TURN no existe relay de respaldo.
-5. Let's Encrypt y DNS dinámico gratuito pueden utilizarse si cumplen las condiciones técnicas y del proveedor; no se presupone que sean infalibles ni que un dominio propio sea gratuito.
+5. Let's Encrypt y DNS dinámico gratuito pueden utilizarse si cumplen las condiciones técnicas y del proveedor.
 6. El coste $0 cubre software e infraestructura adicional obligatoria, no electricidad, internet ni hardware ya existente.
 7. La revocación de una licencia no llega a un cliente offline hasta que vuelva a sincronizar.
+8. Una clave privada perdida requiere recuperación controlada; nunca se sustituye automáticamente.
 
 ## Decisiones de implementación derivadas
 
@@ -40,7 +44,9 @@
 - La interfaz de escritorio y el móvil consumirán la misma API.
 - SQLite será la fuente única de verdad.
 - Las claves privadas de firma no salen de la PC.
-- El móvil se vincula con un código temporal confirmado desde la PC.
+- La clave privada Ed25519 se protege con DPAPI de máquina y ACL NTFS.
+- Los documentos de licencia y comprobantes de validación usan JSON canónico firmado.
+- El código de activación se revela solo en la respuesta de emisión; se almacena por hash y autoriza únicamente las plazas permitidas.
 - No se expondrá el archivo SQLite ni un shell remoto.
 - Se realizarán copias de seguridad locales y se probará su restauración.
 

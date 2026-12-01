@@ -1,0 +1,715 @@
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import json
+import secrets
+import sqlite3
+import uuid
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+from .database import database
+from .key_store import Ed25519KeyStore, SigningKeyPair
+
+
+class LicenseAuthorityError(RuntimeError):
+    def __init__(self, status_code: int, code: str, message: str) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.code = code
+        self.message = message
+
+
+def utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+def iso(value: datetime) -> str:
+    if value.tzinfo is None or value.utcoffset() is None:
+        raise ValueError("Las fechas deben incluir zona horaria.")
+    return value.astimezone(UTC).isoformat()
+
+
+def canonical_document(document: dict[str, Any]) -> bytes:
+    return json.dumps(
+        document,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+
+
+def verify_signed_document(
+    document: dict[str, Any],
+    signature: str,
+    public_key: str,
+) -> bool:
+    """Verify any version-1 Ed25519-signed document with its public key."""
+    if not isinstance(document, dict):
+        return False
+    try:
+        public_bytes = base64.b64decode(public_key, validate=True)
+        signature_bytes = base64.b64decode(signature, validate=True)
+        if len(public_bytes) != 32 or len(signature_bytes) != 64:
+            return False
+        expected_key_id = hashlib.sha256(public_bytes).hexdigest()[:16]
+        if document.get("key_id") != expected_key_id or document.get("schema_version") != 1:
+            return False
+        Ed25519PublicKey.from_public_bytes(public_bytes).verify(
+            signature_bytes,
+            canonical_document(document),
+        )
+        return True
+    except (ValueError, TypeError, InvalidSignature):
+        return False
+
+
+def verify_license_document(
+    document: dict[str, Any],
+    signature: str,
+    public_key: str,
+) -> bool:
+    """Verify an offline license document using only its public Ed25519 key."""
+    required_fields = {
+        "license_id",
+        "product_code",
+        "subject",
+        "permissions",
+        "max_activations",
+        "issued_at",
+        "not_before",
+        "offline_grace_days",
+    }
+    return required_fields.issubset(document) and verify_signed_document(
+        document,
+        signature,
+        public_key,
+    )
+
+
+class LicenseAuthority:
+    """Local SQLite-backed license issuer and Ed25519 signing authority."""
+
+    def __init__(self, database_path: Path, key_store: Ed25519KeyStore) -> None:
+        self.database_path = database_path
+        self.key_store = key_store
+
+    def _key_pair(self) -> SigningKeyPair:
+        with database(self.database_path) as connection:
+            known_keys = connection.execute(
+                "SELECT key_id FROM license_signing_keys"
+            ).fetchall()
+
+        if not self.key_store.exists and known_keys:
+            raise LicenseAuthorityError(
+                503,
+                "SIGNING_KEY_MISSING",
+                "La clave privada registrada no está disponible. "
+                "No se creará una clave sustituta automáticamente.",
+            )
+
+        try:
+            pair = self.key_store.load_or_create()
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise LicenseAuthorityError(
+                503,
+                "SIGNING_KEY_UNAVAILABLE",
+                "No fue posible abrir la clave privada de firma.",
+            ) from exc
+
+        public_b64 = base64.b64encode(pair.public_key).decode("ascii")
+        with database(self.database_path) as connection:
+            existing = connection.execute(
+                "SELECT public_key FROM license_signing_keys WHERE key_id = ?",
+                (pair.key_id,),
+            ).fetchone()
+            if existing is not None:
+                if not hmac.compare_digest(existing["public_key"], public_b64):
+                    raise LicenseAuthorityError(
+                        503,
+                        "SIGNING_KEY_MISMATCH",
+                        "La clave privada no coincide con la clave pública registrada.",
+                    )
+            elif known_keys:
+                raise LicenseAuthorityError(
+                    503,
+                    "SIGNING_KEY_MISMATCH",
+                    "La clave privada actual no coincide con el historial de firma. "
+                    "Se requiere recuperación controlada.",
+                )
+            else:
+                connection.execute(
+                    """INSERT INTO license_signing_keys(key_id, public_key, created_at)
+                       VALUES (?, ?, ?)""",
+                    (pair.key_id, public_b64, iso(utc_now())),
+                )
+        return pair
+
+    def public_key(self) -> dict[str, str]:
+        pair = self._key_pair()
+        return {
+            "algorithm": "Ed25519",
+            "key_id": pair.key_id,
+            "public_key": base64.b64encode(pair.public_key).decode("ascii"),
+        }
+
+    @staticmethod
+    def _validation_receipt(
+        pair: SigningKeyPair,
+        license_id: str,
+        activation_id: str,
+        installation_id: str,
+        validated_at: datetime,
+        offline_grace_days: int,
+    ) -> tuple[dict[str, Any], str]:
+        receipt = {
+            "schema_version": 1,
+            "document_type": "license_validation_receipt",
+            "license_id": license_id,
+            "activation_id": activation_id,
+            "installation_id": installation_id,
+            "validated_at": iso(validated_at),
+            "offline_valid_until": iso(
+                validated_at + timedelta(days=offline_grace_days)
+            ),
+            "key_id": pair.key_id,
+        }
+        signature = base64.b64encode(
+            pair.private_key.sign(canonical_document(receipt))
+        ).decode("ascii")
+        return receipt, signature
+
+    def create_product(
+        self,
+        code: str,
+        name: str,
+        offline_grace_days: int,
+        actor: str,
+    ) -> dict[str, Any]:
+        normalized_code = code.strip().lower()
+        normalized_name = name.strip()
+        if not normalized_code or not normalized_name:
+            raise ValueError("El código y el nombre del producto son obligatorios.")
+        product_id = str(uuid.uuid4())
+        now = iso(utc_now())
+        try:
+            with database(self.database_path) as connection:
+                connection.execute(
+                    """INSERT INTO products(
+                           id, code, name, status, offline_grace_days, created_at, updated_at
+                       ) VALUES (?, ?, ?, 'active', ?, ?, ?)""",
+                    (
+                        product_id,
+                        normalized_code,
+                        normalized_name,
+                        offline_grace_days,
+                        now,
+                        now,
+                    ),
+                )
+                self._event(
+                    connection,
+                    None,
+                    "product.created",
+                    actor,
+                    {"product_id": product_id, "product_code": normalized_code},
+                )
+        except sqlite3.IntegrityError as exc:
+            if "UNIQUE constraint failed: products.code" in str(exc):
+                raise LicenseAuthorityError(
+                    409,
+                    "PRODUCT_CODE_EXISTS",
+                    "Ya existe un producto con ese código.",
+                ) from exc
+            raise
+        return self.get_product(normalized_code)
+
+    def get_product(self, code: str) -> dict[str, Any]:
+        with database(self.database_path) as connection:
+            row = connection.execute(
+                """SELECT id, code, name, status, offline_grace_days, created_at, updated_at
+                   FROM products WHERE code = ? COLLATE NOCASE""",
+                (code,),
+            ).fetchone()
+        if row is None:
+            raise LicenseAuthorityError(404, "PRODUCT_NOT_FOUND", "No se encontró el producto.")
+        return dict(row)
+
+    def list_products(self) -> list[dict[str, Any]]:
+        with database(self.database_path) as connection:
+            rows = connection.execute(
+                """SELECT id, code, name, status, offline_grace_days, created_at, updated_at
+                   FROM products ORDER BY code COLLATE NOCASE"""
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def issue_license(
+        self,
+        product_code: str,
+        subject: str,
+        max_activations: int,
+        permissions: list[str],
+        not_before: datetime | None,
+        expires_at: datetime | None,
+        actor: str,
+    ) -> dict[str, Any]:
+        pair = self._key_pair()
+        now = utc_now()
+        start = not_before or now
+        start_iso = iso(start)
+        expires_iso = iso(expires_at) if expires_at else None
+        if expires_at is not None and expires_at.astimezone(UTC) <= start.astimezone(UTC):
+            raise ValueError("La expiración debe ser posterior al inicio de vigencia.")
+
+        normalized_subject = subject.strip()
+        normalized_permissions = sorted({permission.strip() for permission in permissions})
+        if not normalized_subject:
+            raise ValueError("El titular de la licencia es obligatorio.")
+        if not normalized_permissions or any(not item for item in normalized_permissions):
+            raise ValueError("La licencia debe incluir permisos válidos.")
+
+        license_id = str(uuid.uuid4())
+        activation_code = "EAM1-" + secrets.token_urlsafe(32)
+        code_hash = hashlib.sha256(activation_code.encode("utf-8")).hexdigest()
+        issued_at = iso(now)
+
+        with database(self.database_path) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            product = connection.execute(
+                """SELECT id, code, name, status, offline_grace_days
+                   FROM products WHERE code = ? COLLATE NOCASE""",
+                (product_code.strip(),),
+            ).fetchone()
+            if product is None:
+                raise LicenseAuthorityError(
+                    404,
+                    "PRODUCT_NOT_FOUND",
+                    "No se encontró el producto solicitado.",
+                )
+            if product["status"] != "active":
+                raise LicenseAuthorityError(
+                    409,
+                    "PRODUCT_DISABLED",
+                    "El producto está deshabilitado y no puede recibir licencias.",
+                )
+
+            document = {
+                "schema_version": 1,
+                "license_id": license_id,
+                "product_code": product["code"],
+                "product_name": product["name"],
+                "subject": normalized_subject,
+                "permissions": normalized_permissions,
+                "max_activations": max_activations,
+                "issued_at": issued_at,
+                "not_before": start_iso,
+                "expires_at": expires_iso,
+                "offline_grace_days": product["offline_grace_days"],
+                "key_id": pair.key_id,
+            }
+            signature = base64.b64encode(
+                pair.private_key.sign(canonical_document(document))
+            ).decode("ascii")
+            connection.execute(
+                """INSERT INTO licenses(
+                       id, product_id, license_code_hash, subject, max_activations,
+                       permissions_json, issued_at, not_before, expires_at,
+                       document_json, signature, key_id
+                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    license_id,
+                    product["id"],
+                    code_hash,
+                    normalized_subject,
+                    max_activations,
+                    json.dumps(normalized_permissions, ensure_ascii=False),
+                    issued_at,
+                    start_iso,
+                    expires_iso,
+                    canonical_document(document).decode("utf-8"),
+                    signature,
+                    pair.key_id,
+                ),
+            )
+            self._event(
+                connection,
+                license_id,
+                "license.issued",
+                actor,
+                {"product_code": product["code"], "max_activations": max_activations},
+            )
+
+        result = self.get_license(license_id)
+        result["activation_code"] = activation_code
+        return result
+
+    def list_licenses(self) -> list[dict[str, Any]]:
+        with database(self.database_path) as connection:
+            rows = connection.execute(
+                """SELECT l.id, l.subject, l.max_activations, l.issued_at,
+                          l.not_before, l.expires_at, l.revoked_at,
+                          p.code AS product_code, p.name AS product_name,
+                          p.status AS product_status,
+                          (SELECT COUNT(*) FROM license_activations a
+                           WHERE a.license_id = l.id AND a.deactivated_at IS NULL)
+                              AS active_activations
+                   FROM licenses l JOIN products p ON p.id = l.product_id
+                   ORDER BY l.issued_at DESC"""
+            ).fetchall()
+        return [self._license_summary(dict(row)) for row in rows]
+
+    def get_license(self, license_id: str) -> dict[str, Any]:
+        with database(self.database_path) as connection:
+            row = connection.execute(
+                """SELECT l.*, p.code AS product_code, p.name AS product_name,
+                          p.status AS product_status
+                   FROM licenses l JOIN products p ON p.id = l.product_id
+                   WHERE l.id = ?""",
+                (license_id,),
+            ).fetchone()
+            if row is None:
+                raise LicenseAuthorityError(404, "LICENSE_NOT_FOUND", "No se encontró la licencia.")
+            active_count = connection.execute(
+                """SELECT COUNT(*) FROM license_activations
+                   WHERE license_id = ? AND deactivated_at IS NULL""",
+                (license_id,),
+            ).fetchone()[0]
+        result = self._license_summary(dict(row))
+        result.update(
+            {
+                "license_document": json.loads(row["document_json"]),
+                "signature": row["signature"],
+                "key_id": row["key_id"],
+                "active_activations": active_count,
+                "revocation_reason": row["revocation_reason"],
+            }
+        )
+        return result
+
+    def activate(
+        self,
+        license_id: str,
+        activation_code: str,
+        installation_id: str,
+        device_label: str | None,
+    ) -> dict[str, Any]:
+        pair = self._key_pair()
+        validated_at = utc_now()
+        now = iso(validated_at)
+        normalized_code = activation_code.strip()
+        candidate_hash = hashlib.sha256(normalized_code.encode("utf-8")).hexdigest()
+
+        with database(self.database_path) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                """SELECT l.*, p.code AS product_code, p.name AS product_name,
+                          p.status AS product_status, p.offline_grace_days
+                   FROM licenses l JOIN products p ON p.id = l.product_id
+                   WHERE l.id = ?""",
+                (license_id,),
+            ).fetchone()
+            if row is None:
+                raise LicenseAuthorityError(404, "LICENSE_NOT_FOUND", "No se encontró la licencia.")
+            if not hmac.compare_digest(row["license_code_hash"], candidate_hash):
+                raise LicenseAuthorityError(
+                    401,
+                    "INVALID_ACTIVATION_CODE",
+                    "El código de activación no es válido.",
+                )
+            state = self._status(dict(row), row["product_status"], now)
+            if state != "active":
+                raise LicenseAuthorityError(
+                    409,
+                    f"LICENSE_{state.upper()}",
+                    f"La licencia no se puede activar porque su estado es {state}.",
+                )
+
+            existing = connection.execute(
+                """SELECT id FROM license_activations
+                   WHERE license_id = ? AND installation_id = ? AND deactivated_at IS NULL""",
+                (license_id, installation_id),
+            ).fetchone()
+            active_count = connection.execute(
+                """SELECT COUNT(*) FROM license_activations
+                   WHERE license_id = ? AND deactivated_at IS NULL""",
+                (license_id,),
+            ).fetchone()[0]
+            if existing is None and active_count >= row["max_activations"]:
+                raise LicenseAuthorityError(
+                    409,
+                    "ACTIVATION_LIMIT_REACHED",
+                    "La licencia alcanzó su límite de activaciones.",
+                )
+
+            activation_id = existing["id"] if existing else str(uuid.uuid4())
+            activation_token = secrets.token_urlsafe(48)
+            token_hash = hashlib.sha256(activation_token.encode("utf-8")).hexdigest()
+            label = (device_label or "").strip()[:120] or None
+            if existing:
+                connection.execute(
+                    """UPDATE license_activations
+                       SET token_hash = ?, device_label = ?, last_validated_at = ?
+                       WHERE id = ?""",
+                    (token_hash, label, now, activation_id),
+                )
+            else:
+                connection.execute(
+                    """INSERT INTO license_activations(
+                           id, license_id, installation_id, device_label,
+                           token_hash, activated_at, last_validated_at
+                       ) VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                    (
+                        activation_id,
+                        license_id,
+                        installation_id,
+                        label,
+                        token_hash,
+                        now,
+                        now,
+                    ),
+                )
+            self._event(
+                connection,
+                license_id,
+                "license.activated",
+                "integration",
+                {"activation_id": activation_id, "installation_id": installation_id},
+            )
+            document = json.loads(row["document_json"])
+            signature = row["signature"]
+
+        receipt, receipt_signature = self._validation_receipt(
+            pair,
+            license_id,
+            activation_id,
+            installation_id,
+            validated_at,
+            row["offline_grace_days"],
+        )
+        return {
+            "activation_id": activation_id,
+            "activation_token": activation_token,
+            "license_document": document,
+            "signature": signature,
+            "public_key": base64.b64encode(pair.public_key).decode("ascii"),
+            "validation_receipt": receipt,
+            "receipt_signature": receipt_signature,
+            "server_validated_at": now,
+            "offline_valid_until": receipt["offline_valid_until"],
+        }
+
+    def validate_activation(
+        self,
+        license_id: str,
+        activation_token: str,
+    ) -> dict[str, Any]:
+        pair = self._key_pair()
+        validated_at = utc_now()
+        now = iso(validated_at)
+        token_hash = hashlib.sha256(activation_token.strip().encode("utf-8")).hexdigest()
+        with database(self.database_path) as connection:
+            row = connection.execute(
+                """SELECT l.*, p.code AS product_code, p.name AS product_name,
+                          p.status AS product_status, p.offline_grace_days,
+                          a.id AS activation_id, a.installation_id
+                   FROM license_activations a
+                   JOIN licenses l ON l.id = a.license_id
+                   JOIN products p ON p.id = l.product_id
+                   WHERE l.id = ? AND a.token_hash = ? AND a.deactivated_at IS NULL""",
+                (license_id, token_hash),
+            ).fetchone()
+            if row is None:
+                raise LicenseAuthorityError(
+                    401,
+                    "INVALID_ACTIVATION",
+                    "La activación no existe o fue revocada.",
+                )
+
+            state = self._status(dict(row), row["product_status"], now)
+            if state != "active":
+                return {
+                    "valid": False,
+                    "status": state,
+                    "license_id": license_id,
+                    "server_validated_at": now,
+                }
+
+            connection.execute(
+                "UPDATE license_activations SET last_validated_at = ? WHERE id = ?",
+                (now, row["activation_id"]),
+            )
+            self._event(
+                connection,
+                license_id,
+                "license.validated",
+                "integration",
+                {"activation_id": row["activation_id"]},
+            )
+            document = json.loads(row["document_json"])
+
+        receipt, receipt_signature = self._validation_receipt(
+            pair,
+            license_id,
+            row["activation_id"],
+            row["installation_id"],
+            validated_at,
+            row["offline_grace_days"],
+        )
+        return {
+            "valid": True,
+            "status": "active",
+            "license_id": license_id,
+            "license_document": document,
+            "signature": row["signature"],
+            "public_key": base64.b64encode(pair.public_key).decode("ascii"),
+            "validation_receipt": receipt,
+            "receipt_signature": receipt_signature,
+            "server_validated_at": now,
+            "offline_valid_until": receipt["offline_valid_until"],
+        }
+
+    def revoke_license(self, license_id: str, reason: str, actor: str) -> dict[str, Any]:
+        normalized_reason = reason.strip()
+        if not normalized_reason:
+            raise ValueError("Debes indicar el motivo de revocación.")
+        now = iso(utc_now())
+        with database(self.database_path) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT revoked_at FROM licenses WHERE id = ?",
+                (license_id,),
+            ).fetchone()
+            if row is None:
+                raise LicenseAuthorityError(404, "LICENSE_NOT_FOUND", "No se encontró la licencia.")
+            if row["revoked_at"] is None:
+                connection.execute(
+                    """UPDATE licenses SET revoked_at = ?, revocation_reason = ?
+                       WHERE id = ?""",
+                    (now, normalized_reason[:500], license_id),
+                )
+                self._event(
+                    connection,
+                    license_id,
+                    "license.revoked",
+                    actor,
+                    {"reason": normalized_reason[:500]},
+                )
+        return self.get_license(license_id)
+
+    def renew_license(
+        self,
+        license_id: str,
+        expires_at: datetime,
+        actor: str,
+    ) -> dict[str, Any]:
+        pair = self._key_pair()
+        now_dt = utc_now()
+        now = iso(now_dt)
+        expires_iso = iso(expires_at)
+        with database(self.database_path) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT * FROM licenses WHERE id = ?",
+                (license_id,),
+            ).fetchone()
+            if row is None:
+                raise LicenseAuthorityError(404, "LICENSE_NOT_FOUND", "No se encontró la licencia.")
+            if row["revoked_at"] is not None:
+                raise LicenseAuthorityError(
+                    409,
+                    "LICENSE_REVOKED",
+                    "Una licencia revocada no se puede renovar.",
+                )
+            if expires_at.astimezone(UTC) <= now_dt:
+                raise ValueError("La nueva expiración debe estar en el futuro.")
+            if row["expires_at"]:
+                previous = datetime.fromisoformat(row["expires_at"])
+                if expires_at.astimezone(UTC) <= previous.astimezone(UTC):
+                    raise ValueError("La nueva expiración debe ser posterior a la vigente.")
+
+            document = json.loads(row["document_json"])
+            document["expires_at"] = expires_iso
+            document["renewed_at"] = now
+            signature = base64.b64encode(
+                pair.private_key.sign(canonical_document(document))
+            ).decode("ascii")
+            connection.execute(
+                """UPDATE licenses
+                   SET expires_at = ?, document_json = ?, signature = ?, key_id = ?
+                   WHERE id = ?""",
+                (
+                    expires_iso,
+                    canonical_document(document).decode("utf-8"),
+                    signature,
+                    pair.key_id,
+                    license_id,
+                ),
+            )
+            self._event(
+                connection,
+                license_id,
+                "license.renewed",
+                actor,
+                {"expires_at": expires_iso},
+            )
+        return self.get_license(license_id)
+
+    @staticmethod
+    def _status(row: dict[str, Any], product_status: str, now_iso: str) -> str:
+        if row.get("revoked_at"):
+            return "revoked"
+        if product_status != "active":
+            return "suspended"
+        now = datetime.fromisoformat(now_iso)
+        not_before = datetime.fromisoformat(row["not_before"])
+        if not_before > now:
+            return "pending"
+        if row["expires_at"] and datetime.fromisoformat(row["expires_at"]) <= now:
+            return "expired"
+        return "active"
+
+    @classmethod
+    def _license_summary(cls, row: dict[str, Any]) -> dict[str, Any]:
+        now = iso(utc_now())
+        status = cls._status(row, row.get("product_status", "active"), now)
+        return {
+            "id": row["id"],
+            "product_code": row["product_code"],
+            "product_name": row["product_name"],
+            "subject": row["subject"],
+            "max_activations": row["max_activations"],
+            "active_activations": row.get("active_activations", 0),
+            "issued_at": row["issued_at"],
+            "not_before": row["not_before"],
+            "expires_at": row["expires_at"],
+            "revoked_at": row.get("revoked_at"),
+            "status": status,
+        }
+
+    @staticmethod
+    def _event(
+        connection,
+        license_id: str | None,
+        event_type: str,
+        actor: str,
+        details: dict[str, Any],
+    ) -> None:
+        connection.execute(
+            """INSERT INTO license_events(
+                   id, license_id, event_type, actor, details_json, created_at
+               ) VALUES (?, ?, ?, ?, ?, ?)""",
+            (
+                str(uuid.uuid4()),
+                license_id,
+                event_type,
+                actor,
+                json.dumps(details, ensure_ascii=False, sort_keys=True),
+                iso(utc_now()),
+            ),
+        )

@@ -1,99 +1,96 @@
 # Modelo de seguridad inicial
 
-**Modelo:** servidor local alojado en PC Windows, sin backend cloud.
+**Modelo:** servidor local alojado en PC Windows, sin backend cloud. Los controles descritos como implementados reflejan Fases 1 a 3; las capacidades remotas permanecen deshabilitadas.
 
 ## 1. Activos
 
 - Clave privada de firma Ed25519.
 - Base SQLite, copias de seguridad y tickets.
-- Cuentas, PIN de acceso, MFA y sesiones.
-- Licencias, activaciones y revocaciones.
+- Cuentas, PIN de acceso y sesiones.
+- Códigos de activación, tokens de activación, licencias y revocaciones.
 - Credenciales de dispositivos vinculados.
 - Comandos remotos, eventos y diagnósticos.
 
 ## 2. Límites de confianza
 
 1. **PC servidor:** autoridad local de identidad, licencias, datos y auditoría.
-2. **Servicio Windows:** proceso privilegiado solo en lo necesario; API con permisos limitados.
+2. **Servicio Windows:** proceso servidor; ejecuta operaciones locales autorizadas.
 3. **Interfaz PC:** cliente local de la API, no autoridad independiente.
-4. **Móvil:** cliente remoto emparejado, no almacena claves privadas.
-5. **Aplicaciones eShok:** clientes que verifican firmas y se sincronizan con la PC.
-6. **Internet/LAN:** redes no confiables.
+4. **Móvil/aplicaciones eShok:** clientes que verifican firmas y se sincronizan con la PC.
+5. **Internet/LAN:** redes no confiables.
 
 ## 3. Controles obligatorios
 
 ### Cuenta y acceso
+
 - PIN numérico de seis dígitos, almacenado con hash Argon2id.
 - Bloqueo temporal de 15 minutos tras cinco intentos fallidos consecutivos por usuario.
 - Recuperación del PIN exclusivamente desde la PC servidor, mediante comando local ejecutado como administrador de Windows.
 - El restablecimiento del PIN revoca todas las sesiones activas y no elimina datos.
-- MFA TOTP para administradores antes de habilitar acceso remoto.
 - Tokens aleatorios, expirables y revocables.
-- Roles de mínimo privilegio.
-- Emparejamiento móvil con código de un solo uso y confirmación en PC.
+- Roles administrativos para operaciones de gestión.
 
 ### Licencias
-- Firma Ed25519.
-- Clave privada exclusivamente en la PC servidor.
-- Clave pública integrada en clientes.
-- Licencia con producto, identificador, titular, permisos, límites de activación y vigencia.
-- Validación online contra la PC y verificación criptográfica offline.
-- Gracia offline inicial de 7 días, ajustable por producto.
+
+- Firma Ed25519 mediante la clave privada de la PC.
+- Clave privada cifrada con Windows DPAPI en ámbito de máquina; nunca se almacena en SQLite ni se devuelve por API.
+- Archivo y carpeta de clave protegidos con ACL NTFS explícita para SYSTEM y Administradores.
+- Clave pública disponible para clientes; identificador derivado del hash SHA-256 de la clave pública.
+- Documento firmado con producto, titular, permisos, límite de activaciones y vigencia.
+- Código de activación aleatorio de alta entropía; la base conserva solamente SHA-256. Se revela solo al emitir y autoriza las activaciones permitidas.
+- Token de activación aleatorio; la base conserva solamente SHA-256. La reactivación de una instalación rota el token anterior.
+- Comprobante de validación firmado que ancla el tiempo del último contacto y el límite de gracia offline.
+- Gracia offline inicial de 7 días, configurable por producto entre 0 y 30.
 - Revocaciones se propagan cuando el cliente vuelve a sincronizar.
-- Copia de seguridad de la clave privada cifrada, con acceso controlado.
+- Si la clave privada registrada falta o no se puede descifrar, no se crea otra automáticamente.
 
 ### Red
-- HTTPS obligatorio en acceso remoto.
-- API vinculada a loopback/LAN según configuración.
+
+- API local ligada a loopback en esta versión.
+- HTTPS obligatorio antes de habilitar acceso remoto.
 - No exponer puertos de SQLite ni paneles internos.
-- Reenvío de un único puerto HTTPS en router cuando se habilite acceso remoto.
-- Firewall de Windows limitado a los perfiles/interfaz necesarios.
 - No confiar en STUN como garantía universal; sin TURN no hay fallback de relay.
-- No abrir acceso remoto si no se puede establecer TLS válido.
+- La activación usa un código secreto de alta entropía; la validación usa un token de activación separado.
 
 ### Servicio Windows
+
 - UI separada del servicio.
 - Cuenta de servicio con privilegios mínimos posibles.
-- Comandos remotos tipados, autorizados, con nonce y expiración.
+- Comandos remotos tipados, autorizados, con nonce y expiración (pendiente de implementación).
 - Nunca ejecutar shell genérico ni comandos recibidos sin lista permitida.
-- Secretos en almacenamiento protegido por Windows.
-- Logs sin contraseñas ni tokens.
+- Logs sin PIN, códigos de activación, tokens ni claves privadas.
 
 ### SQLite y respaldo
+
 - Base fuera de carpetas públicas.
 - Permisos NTFS restrictivos.
-- WAL, transacciones, migraciones y copias de seguridad.
+- WAL, transacciones, migraciones versionadas y copias de seguridad.
 - Restauración probada periódicamente.
-- Cifrado de respaldo con contraseña que no se guarda junto al archivo.
+- La base almacena hashes de secretos de activación, no sus valores en claro.
 
-### Detección
+### Detección y soporte
+
 - Verificar integridad, firmas y versiones.
 - Correlacionar múltiples indicadores.
 - Registrar evidencia y severidad.
 - No imponer bloqueo permanente por un solo indicador.
-- Permitir revisión manual y documentar falsos positivos.
-
-### Soporte
-- Consentimiento explícito para diagnósticos.
-- Redacción de datos sensibles.
-- Límites de tamaño y tipos permitidos.
-- Retención local y acceso por rol.
+- Diagnósticos con consentimiento, redacción de secretos y almacenamiento local.
 
 ## 4. Riesgos y mitigaciones
 
 | Riesgo | Mitigación |
 |---|---|
-| PC apagada | Indicar servicio no disponible; no prometer administración remota |
-| CGNAT o NAT restrictivo | Diagnóstico de conectividad; no prometer acceso remoto sin ruta pública |
-| Robo de cuenta | MFA, rate limit, bloqueo temporal y recuperación local |
-| Robo de clave privada | Permisos NTFS, cifrado de respaldo, rotación |
+| PC apagada | Indicar servicio no disponible |
+| CGNAT o NAT restrictivo | Diagnóstico; no prometer acceso remoto sin ruta pública |
+| Robo de cuenta | Bloqueo de PIN, MFA antes de acceso remoto y auditoría |
+| Robo de clave privada | DPAPI, ACL NTFS y copia de seguridad controlada |
 | Falsificación de licencia | Verificación Ed25519 |
-| Repetición de comandos | Nonce, expiración e idempotencia |
-| Agente comprometido | Credencial revocable y permisos mínimos |
-| Exposición de API | TLS, firewall, autenticación y auditoría |
+| Robo del código de activación | Código aleatorio y hash en DB |
+| Robo de token de activación | Token aleatorio, hash en DB y rotación al reactivar |
+| Revocación con cliente offline | Advertir que llega en la próxima sincronización |
 | Pérdida de datos | Copias locales y prueba de restauración |
 | Falso positivo | Evidencia múltiple y revisión antes de sanción |
 
 ## 5. Límites
 
-No existe protección absoluta contra manipulación en un equipo bajo control del usuario. La arquitectura busca proteger la autoridad, elevar el coste de ataque, detectar señales confiables y responder sin falsos positivos destructivos. La PC es un punto único de disponibilidad y debe protegerse y respaldarse.
+No existe protección absoluta contra manipulación en un equipo bajo control del usuario. DPAPI en ámbito de máquina no sustituye la protección física/administrativa del equipo; las ACL limitan el acceso ordinario local. Un cliente desconectado no puede conocer una revocación reciente. La exportación/recuperación de backup de la clave y la rotación coordinada son endurecimientos pendientes. La PC es un punto único de disponibilidad y debe protegerse y respaldarse.

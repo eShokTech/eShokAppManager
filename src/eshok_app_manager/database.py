@@ -3,6 +3,7 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 
 SCHEMA = """
@@ -25,6 +26,73 @@ CREATE TABLE IF NOT EXISTS login_attempts (
     failed_attempts INTEGER NOT NULL DEFAULT 0,
     locked_until TEXT
 );
+CREATE TABLE IF NOT EXISTS schema_migrations (
+    version INTEGER PRIMARY KEY,
+    applied_at TEXT NOT NULL
+);
+"""
+
+LICENSE_SCHEMA = """
+CREATE TABLE IF NOT EXISTS products (
+    id TEXT PRIMARY KEY,
+    code TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    name TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active'
+        CHECK (status IN ('active', 'disabled')),
+    offline_grace_days INTEGER NOT NULL DEFAULT 7
+        CHECK (offline_grace_days BETWEEN 0 AND 30),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS license_signing_keys (
+    key_id TEXT PRIMARY KEY,
+    public_key TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    retired_at TEXT
+);
+CREATE TABLE IF NOT EXISTS licenses (
+    id TEXT PRIMARY KEY,
+    product_id TEXT NOT NULL REFERENCES products(id) ON DELETE RESTRICT,
+    license_code_hash TEXT NOT NULL UNIQUE,
+    subject TEXT NOT NULL,
+    max_activations INTEGER NOT NULL CHECK (max_activations BETWEEN 1 AND 100),
+    permissions_json TEXT NOT NULL,
+    issued_at TEXT NOT NULL,
+    not_before TEXT NOT NULL,
+    expires_at TEXT,
+    revoked_at TEXT,
+    revocation_reason TEXT,
+    document_json TEXT NOT NULL,
+    signature TEXT NOT NULL,
+    key_id TEXT NOT NULL REFERENCES license_signing_keys(key_id) ON DELETE RESTRICT
+);
+CREATE INDEX IF NOT EXISTS idx_licenses_product_id ON licenses(product_id);
+CREATE INDEX IF NOT EXISTS idx_licenses_issued_at ON licenses(issued_at);
+CREATE TABLE IF NOT EXISTS license_activations (
+    id TEXT PRIMARY KEY,
+    license_id TEXT NOT NULL REFERENCES licenses(id) ON DELETE RESTRICT,
+    installation_id TEXT NOT NULL,
+    device_label TEXT,
+    token_hash TEXT NOT NULL UNIQUE,
+    activated_at TEXT NOT NULL,
+    last_validated_at TEXT NOT NULL,
+    deactivated_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_license_activations_license_id
+    ON license_activations(license_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_license_active_installation
+    ON license_activations(license_id, installation_id)
+    WHERE deactivated_at IS NULL;
+CREATE TABLE IF NOT EXISTS license_events (
+    id TEXT PRIMARY KEY,
+    license_id TEXT REFERENCES licenses(id) ON DELETE SET NULL,
+    event_type TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    details_json TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_license_events_license_id
+    ON license_events(license_id, created_at);
 """
 
 
@@ -35,6 +103,7 @@ def connect(path: Path) -> sqlite3.Connection:
     connection.execute("PRAGMA foreign_keys = ON")
     connection.execute("PRAGMA busy_timeout = 10000")
     connection.execute("PRAGMA journal_mode = WAL")
+    connection.execute("PRAGMA secure_delete = ON")
     return connection
 
 
@@ -48,7 +117,19 @@ def initialize(path: Path) -> None:
         }
         if "password_hash" in columns and "pin_hash" not in columns:
             connection.execute("ALTER TABLE accounts RENAME COLUMN password_hash TO pin_hash")
+
         connection.executescript(SCHEMA)
+        connection.executescript(LICENSE_SCHEMA)
+        applied_at = datetime.now(UTC).isoformat()
+        connection.execute(
+            "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (1, ?)",
+            (applied_at,),
+        )
+        connection.execute(
+            "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (2, ?)",
+            (applied_at,),
+        )
+        connection.execute("PRAGMA user_version = 2")
         connection.commit()
     finally:
         connection.close()
