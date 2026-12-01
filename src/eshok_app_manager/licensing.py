@@ -189,6 +189,30 @@ class LicenseAuthority:
             "public_key": base64.b64encode(pair.public_key).decode("ascii"),
         }
 
+    def sign_server_challenge(self, nonce: str) -> dict[str, Any]:
+        """Prove possession of the pinned signing key before a client sends a license key."""
+        normalized_nonce = nonce.strip()
+        if not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", normalized_nonce):
+            raise LicenseAuthorityError(
+                422, "INVALID_CHALLENGE", "El desafío del cliente no es válido."
+            )
+        pair = self._key_pair()
+        challenge = {
+            "schema_version": 1,
+            "document_type": "license_server_challenge",
+            "nonce": normalized_nonce,
+            "issued_at": iso(utc_now()),
+            "key_id": pair.key_id,
+        }
+        signature = base64.b64encode(
+            pair.private_key.sign(canonical_document(challenge))
+        ).decode("ascii")
+        return {
+            "challenge": challenge,
+            "signature": signature,
+            "public_key": base64.b64encode(pair.public_key).decode("ascii"),
+        }
+
     @staticmethod
     def _validation_receipt(
         pair: SigningKeyPair,
