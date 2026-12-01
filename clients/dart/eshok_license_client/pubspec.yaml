@@ -1,0 +1,14 @@
+name: eshok_license_client
+description: Reusable Ed25519 activation and offline-verification client for eShok products.
+version: 0.1.0
+publish_to: "none"
+
+environment:
+  sdk: ">=3.12.0 <4.0.0"
+
+dependencies:
+  cryptography: ^2.9.0
+
+dev_dependencies:
+  lints: ^6.0.0
+  test: ^1.26.3
