@@ -43,3 +43,9 @@ La API escucha actualmente en `127.0.0.1:8787`. El SDK rechaza HTTP remoto.
 No se debe modificar la configuración de red para permitir Android por Wi-Fi
 durante esta fase. La conectividad desde otro dispositivo requiere un trabajo
 posterior de TLS, autenticación y endurecimiento de red.
+## Estado de trabajo
+
+El paquete está separado del repositorio móvil y tiene una suite de pruebas local y un
+smoke test preparado para la autoridad real. La fase no se considera cerrada hasta
+que el CI de Dart y la prueba loopback contra una licencia temporal del App Manager
+hayan sido ejecutados y aprobados. No fusionar ni consumir el SDK desde eShokFix antes.
