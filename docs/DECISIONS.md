@@ -46,7 +46,7 @@
 - Las claves privadas de firma no salen de la PC.
 - La clave privada Ed25519 se protege con DPAPI de máquina y ACL NTFS.
 - Los documentos de licencia y comprobantes de validación usan JSON canónico firmado.
-- Los secretos de activación se emiten una sola vez y se almacenan por hash.
+- El código de activación se revela solo en la respuesta de emisión; se almacena por hash y autoriza únicamente las plazas permitidas.
 - No se expondrá el archivo SQLite ni un shell remoto.
 - Se realizarán copias de seguridad locales y se probará su restauración.
 
