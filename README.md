@@ -69,6 +69,28 @@ eshok-manager-service remove
 
 El servicio utiliza la carpeta de datos guardada durante la instalación/actualización. Cerrar la consola gráfica no detiene el servicio Windows.
 
+## Inicio diario con un clic
+
+Después de instalar el servicio Windows, el arranque diario se hace desde la carpeta del proyecto:
+
+1. Conecta el teléfono Android por USB, desbloquéalo y acepta la autorización de **Depuración USB** si aparece.
+2. Haz doble clic en `INICIAR_ESHOK.bat`, en la raíz del repositorio.
+3. El lanzador comprueba el servicio `eShokAppManager`, lo inicia si está detenido y deja su tipo de inicio en **Automático**. Windows solo solicitará elevación UAC cuando haga falta cambiar o iniciar el servicio.
+4. Comprueba `/healthz` en `127.0.0.1:8787`.
+5. Busca `adb.exe`, detecta los dispositivos Android autorizados y configura `adb reverse tcp:8787 tcp:8787` para cada dispositivo.
+6. Abre `eshok-manager-desktop` si todavía no está abierto.
+
+El servidor permanece como servicio de Windows aunque cierres la consola. Si el teléfono no estaba conectado o todavía no había autorizado la depuración, conecta/desbloquea el dispositivo y vuelve a hacer doble clic en el lanzador para aplicar el puente USB.
+
+El lanzador no crea otra base, no regenera claves, no modifica el firewall y no expone el servidor a la red. Los mensajes se guardan también en `%LOCALAPPDATA%\eShok\AppManager\launcher.log`.
+
+Para iniciar manualmente solo el puente USB, los comandos equivalentes son:
+
+~~~powershell
+adb devices
+adb reverse tcp:8787 tcp:8787
+~~~
+
 ## Consola de escritorio
 
 Con el servicio Windows iniciado, abre una terminal en el entorno virtual y ejecuta:
