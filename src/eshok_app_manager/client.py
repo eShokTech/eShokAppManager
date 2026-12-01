@@ -4,7 +4,7 @@ import json
 from dataclasses import dataclass
 from typing import Any
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 from urllib.request import ProxyHandler, Request, build_opener
 
 from .config import is_loopback_host
@@ -160,3 +160,107 @@ class AppManagerClient:
 
     def logout(self, token: str) -> None:
         self._request("DELETE", "/api/v1/auth/session", token=token)
+
+
+    @staticmethod
+    def _expect_object(result: Any, description: str) -> dict[str, Any]:
+        if not isinstance(result, dict):
+            raise APIError(f"El servicio devolvió {description} no válidos.")
+        return result
+
+    @staticmethod
+    def _expect_list(result: Any, description: str) -> list[dict[str, Any]]:
+        if not isinstance(result, list) or any(not isinstance(item, dict) for item in result):
+            raise APIError(f"El servicio devolvió una lista de {description} no válida.")
+        return result
+
+    def list_products(self, token: str) -> list[dict[str, Any]]:
+        result = self._request("GET", "/api/v1/products", token=token)
+        return self._expect_list(result, "productos")
+
+    def create_product(
+        self,
+        token: str,
+        code: str,
+        name: str,
+        offline_grace_days: int = 7,
+    ) -> dict[str, Any]:
+        result = self._request(
+            "POST",
+            "/api/v1/products",
+            payload={
+                "code": code,
+                "name": name,
+                "offline_grace_days": offline_grace_days,
+            },
+            token=token,
+        )
+        return self._expect_object(result, "producto")
+
+    def list_licenses(self, token: str) -> list[dict[str, Any]]:
+        result = self._request("GET", "/api/v1/licenses", token=token)
+        return self._expect_list(result, "licencias")
+
+    def create_license(
+        self,
+        token: str,
+        product_code: str,
+        subject: str,
+        max_activations: int = 1,
+        permissions: list[str] | None = None,
+        not_before: str | None = None,
+        expires_at: str | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "product_code": product_code,
+            "subject": subject,
+            "max_activations": max_activations,
+            "permissions": permissions if permissions is not None else ["use"],
+        }
+        if not_before is not None:
+            payload["not_before"] = not_before
+        if expires_at is not None:
+            payload["expires_at"] = expires_at
+        result = self._request(
+            "POST",
+            "/api/v1/licenses",
+            payload=payload,
+            token=token,
+        )
+        return self._expect_object(result, "licencia")
+
+    def get_license(self, token: str, license_id: str) -> dict[str, Any]:
+        result = self._request(
+            "GET",
+            f"/api/v1/licenses/{quote(license_id, safe='')}",
+            token=token,
+        )
+        return self._expect_object(result, "detalle de licencia")
+
+    def renew_license(
+        self,
+        token: str,
+        license_id: str,
+        expires_at: str,
+    ) -> dict[str, Any]:
+        result = self._request(
+            "POST",
+            f"/api/v1/licenses/{quote(license_id, safe='')}/renew",
+            payload={"expires_at": expires_at},
+            token=token,
+        )
+        return self._expect_object(result, "renovación de licencia")
+
+    def revoke_license(
+        self,
+        token: str,
+        license_id: str,
+        reason: str,
+    ) -> dict[str, Any]:
+        result = self._request(
+            "POST",
+            f"/api/v1/licenses/{quote(license_id, safe='')}/revoke",
+            payload={"reason": reason},
+            token=token,
+        )
+        return self._expect_object(result, "revocación de licencia")
