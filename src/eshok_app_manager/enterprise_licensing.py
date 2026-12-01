@@ -311,10 +311,12 @@ class EnterpriseLicenseService:
 
     def join_branch(self, invitation_code: str, installation_id: str,
                     device_label: str) -> dict[str, Any]:
-        normalized_code = "".join(invitation_code.upper().split())
-        normalized_code = normalized_code.replace("-", "")
-        if not normalized_code.startswith("INV") or len(normalized_code) != 23:
+        compact_code = "".join(invitation_code.upper().split()).replace("-", "")
+        if not compact_code.startswith("INV") or len(compact_code) != 23:
             raise LicenseAuthorityError(401, "INVALID_INVITATION", "El código de invitación no es válido.")
+        normalized_code = "INV-" + "-".join(
+            compact_code[index:index + 5] for index in range(3, 23, 5)
+        )
         now_dt = utc_now()
         now = iso(now_dt)
         token = secrets.token_urlsafe(48)
@@ -327,7 +329,7 @@ class EnterpriseLicenseService:
             connection.execute("BEGIN IMMEDIATE")
             invite = connection.execute(
                 """SELECT i.*, b.branch_code, b.name AS branch_name, b.role,
-                          b.status AS branch_status, l.subject, l.max_activations,
+                          b.status AS branch_status, l.subject, l.revoked_at AS license_revoked_at, l.max_activations,
                           l.branch_limit, l.devices_per_branch, l.revoked_at,
                           l.not_before, l.expires_at, p.status AS product_status,
                           p.offline_grace_days
@@ -336,13 +338,14 @@ class EnterpriseLicenseService:
                    JOIN licenses l ON l.id = i.license_id
                    JOIN products p ON p.id = l.product_id
                    WHERE i.token_hash = ?""",
-                (_token_hash(invitation_code.strip().upper()),),
+                (_token_hash(normalized_code),),
             ).fetchone()
             if invite is None or invite["used_at"] is not None or invite["revoked_at"] is not None:
                 raise LicenseAuthorityError(401, "INVALID_INVITATION", "La invitación ya fue utilizada, revocada o no existe.")
             if invite["expires_at"] <= now:
                 raise LicenseAuthorityError(410, "INVITATION_EXPIRED", "La invitación venció. Solicita una nueva.")
             license_row = dict(invite)
+            license_row["revoked_at"] = invite["license_revoked_at"]
             state = self.authority._status(license_row, invite["product_status"], now)
             if state != "active":
                 raise LicenseAuthorityError(403, f"LICENSE_{state.upper()}", "La licencia empresarial no está activa.")
@@ -405,7 +408,7 @@ class EnterpriseLicenseService:
             connection.execute("BEGIN IMMEDIATE")
             row = connection.execute(
                 """SELECT d.*, b.branch_code, b.name AS branch_name, b.role,
-                          b.status AS branch_status, l.subject, l.revoked_at,
+                          b.status AS branch_status, l.subject, l.revoked_at AS license_revoked_at,
                           l.not_before, l.expires_at, l.branch_limit, l.devices_per_branch,
                           p.status AS product_status, p.name AS product_name
                    FROM license_devices d
@@ -420,6 +423,7 @@ class EnterpriseLicenseService:
             if row["installation_id"] != installation_id:
                 raise LicenseAuthorityError(403, "INSTALLATION_MISMATCH", "La autorización pertenece a otro dispositivo.")
             license_row = dict(row)
+            license_row["revoked_at"] = row["license_revoked_at"]
             state = self.authority._status(license_row, row["product_status"], now)
             if state != "active" or row["branch_status"] != "active":
                 raise LicenseAuthorityError(403, "LICENSE_NOT_ACTIVE", "La licencia o sucursal ya no está activa.")
