@@ -415,7 +415,13 @@ def create_app(
     ) -> dict[str, Any]:
         try:
             details = app.state.license_authority.get_license(license_id)
-            details["enterprise_branches"] = app.state.enterprise_licenses.topology(license_id)
+            branches = app.state.enterprise_licenses.topology(license_id)
+            details["enterprise_branches"] = branches
+            details["active_branches"] = sum(1 for branch in branches if branch["status"] == "active")
+            details["active_devices"] = sum(
+                1 for branch in branches
+                for device in branch["devices"] if device["revoked_at"] is None
+            )
             return details
         except LicenseAuthorityError as exc:
             raise authority_error(exc) from exc
