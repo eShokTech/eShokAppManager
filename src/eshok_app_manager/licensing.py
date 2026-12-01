@@ -512,7 +512,10 @@ class LicenseAuthority:
                               AS active_activations,
                           (SELECT COUNT(*) FROM license_devices d
                            WHERE d.license_id = l.id AND d.revoked_at IS NULL)
-                              AS active_devices
+                              AS active_devices,
+                          (SELECT COUNT(*) FROM license_branches b
+                           WHERE b.license_id = l.id AND b.status = 'active')
+                              AS active_branches
                    FROM licenses l JOIN products p ON p.id = l.product_id
                    ORDER BY l.issued_at DESC"""
             ).fetchall()
@@ -844,6 +847,7 @@ class LicenseAuthority:
             "branch_limit": row.get("branch_limit", 1),
             "devices_per_branch": row.get("devices_per_branch", 1),
             "active_devices": row.get("active_devices", 0),
+            "active_branches": row.get("active_branches", 0),
             "active_activations": row.get("active_activations", 0),
             "issued_at": row["issued_at"],
             "not_before": row["not_before"],
