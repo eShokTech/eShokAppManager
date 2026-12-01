@@ -21,15 +21,14 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QSpinBox,
-    QTabWidget,
     QTableWidget,
     QTableWidgetItem,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
 
 from .client import APIError, AppManagerClient
-
 
 _STATUS_LABELS = {
     "active": "Activa",
