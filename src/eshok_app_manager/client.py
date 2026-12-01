@@ -210,12 +210,16 @@ class AppManagerClient:
         permissions: list[str] | None = None,
         not_before: str | None = None,
         expires_at: str | None = None,
+        branch_limit: int = 1,
+        devices_per_branch: int = 1,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "product_code": product_code,
             "subject": subject,
             "max_activations": max_activations,
             "permissions": permissions if permissions is not None else ["use"],
+            "branch_limit": branch_limit,
+            "devices_per_branch": devices_per_branch,
         }
         if not_before is not None:
             payload["not_before"] = not_before
