@@ -124,13 +124,15 @@ La revocación se aplica al siguiente contacto online del cliente. Ningún siste
 
 ## Administración visual de licencias (Fase 4)
 
-La consola de escritorio incluye el módulo **Productos y licencias**, disponible después de iniciar sesión como administrador. El módulo consume la API local existente; no inicia otro servidor ni requiere servicios cloud.
+La consola de escritorio incluye el módulo **Productos y licencias** dentro de la misma ventana principal. Al entrar, la navegación cambia de sección dentro de la ventana existente; no abre una ventana flotante ni inicia otro servidor. El módulo consume la API local existente y no requiere servicios cloud.
 
 Desde la pestaña **Productos** puedes registrar productos y configurar su gracia offline de 0 a 30 días. Desde **Licencias** puedes emitir y consultar licencias, revisar titular, estado, activaciones y vigencia, renovar o revocar una licencia.
 
-Al emitir una licencia, la consola muestra el código de activación devuelto por la autoridad local en una ventana independiente con opción de copiar. El código es un secreto de alta entropía: se revela únicamente en esa respuesta, no se guarda en la interfaz ni se vuelve a solicitar en las consultas posteriores. Cópialo y entrégalo al cliente por un canal privado; si cierras la ventana sin conservarlo, no puede recuperarse desde la lista.
+Al emitir una licencia, el código de activación se muestra dentro de la misma pantalla, con opción de copiarlo y ocultarlo. El código es un secreto de alta entropía: se revela únicamente en esa respuesta, no se guarda en la base de datos ni se vuelve a solicitar en las consultas posteriores. Cópialo y entrégalo al cliente por un canal privado; al ocultarlo o salir del módulo desaparece y no puede recuperarse desde la lista.
 
-La emisión permite elegir producto, titular, máximo de activaciones, permisos y vencimiento opcional. Las renovaciones generan un nuevo documento firmado. La revocación registra un motivo y se aplica a los clientes cuando vuelvan a validar online.
+La emisión, los detalles, la renovación y la captura del motivo de revocación se realizan mediante formularios integrados en la misma pantalla. No se usan ventanas emergentes para flujos de trabajo; los avisos y la confirmación de una revocación sí pueden presentarse como notificaciones. La emisión permite elegir producto, titular, máximo de activaciones, permisos y vencimiento opcional. Las renovaciones generan un nuevo documento firmado. La revocación registra un motivo y se aplica a los clientes cuando vuelvan a validar online.
+
+**Regla general de interfaz:** las nuevas funciones, formularios, detalles y herramientas se integran en la ventana y el flujo de trabajo existentes. No crear ventanas nuevas para módulos o formularios; reservar los diálogos únicamente para avisos, notificaciones y confirmaciones puntuales.
 
 ## Configuración
 
