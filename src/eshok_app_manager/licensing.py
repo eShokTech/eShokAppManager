@@ -462,7 +462,7 @@ class LicenseAuthority:
                 license_id,
                 "license.key_reissued",
                 actor,
-                {"format": "XXXX-XXXX-XXXX-XXXX"},
+                {"format": "ESHK-XXXX-XXXX-XXXX-XXXX"},
             )
         result = self.get_license(license_id)
         result["license_key"] = license_key
