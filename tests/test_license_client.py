@@ -4,8 +4,8 @@ from typing import Any
 
 import pytest
 
+from eshok_app_manager import licensing_dialog
 from eshok_app_manager.client import APIError, AppManagerClient
-import eshok_app_manager.licensing_dialog as licensing_dialog
 
 
 @pytest.fixture()
