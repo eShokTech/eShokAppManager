@@ -30,7 +30,6 @@ from PySide6.QtWidgets import (
 
 from .client import APIError, AppManagerClient
 
-
 _STATUS_LABELS = {
     "active": "Activa",
     "pending": "Pendiente",
