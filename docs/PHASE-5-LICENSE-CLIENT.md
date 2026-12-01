@@ -55,3 +55,41 @@ El paquete está separado del repositorio móvil y tiene una suite de pruebas lo
 smoke test preparado para la autoridad real. La fase no se considera cerrada hasta
 que el CI de Dart y la prueba loopback contra una licencia temporal del App Manager
 hayan sido ejecutados y aprobados. No fusionar ni consumir el SDK desde eShokFix antes.
+
+## Prueba real contra App Manager (30/11/2026)
+
+Ejecutada manualmente en la misma PC Windows donde corre la autoridad local,
+con Dart SDK 3.13.5 y el servicio en `127.0.0.1:8787`.
+
+Comprobaciones previas:
+
+- `dart pub get`: correcto.
+- `dart analyze`: `No issues found!`.
+- `dart test`: 13 pruebas aprobadas.
+
+Resultado de `dart run bin/license_smoke.dart` con una licencia temporal
+dedicada:
+
+- Activación: `active`.
+- Validación online: `active`.
+- Verificación del comprobante y caché offline: `active`.
+- El límite offline reportado por el comprobante firmado fue el 08/12/2026
+  02:14:31 UTC.
+
+La prueba usó el almacenamiento efímero en memoria que incluye el smoke test.
+Esto valida el ciclo de protocolo y la verificación criptográfica dentro del
+proceso, pero **no** demuestra persistencia segura entre reinicios. Tampoco
+convierte la clave consultada al endpoint local en una distribución de clave
+pública apta para producción: el pin de producción debe proceder de un registro
+de release confiable e independiente del canal de activación.
+
+Pendientes antes de cerrar la fase e integrar en eShokFix:
+
+1. Probar que una revocación en App Manager se detecta en la siguiente
+   validación online del SDK.
+2. Implementar y probar el almacenamiento seguro real en el host Flutter
+   (Android Keystore mediante un plugin mantenido, sin guardar tokens en
+   SQLite ni preferencias planas).
+3. Fijar la clave pública de producción desde el registro confiable de release.
+4. Integrar el paquete en eShokFix Mobile y validar el flujo completo dentro
+   de la aplicación.
