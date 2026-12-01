@@ -68,7 +68,7 @@ def test_latest_release_requires_token():
 
 
 def test_download_verifies_and_caches_apk(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    apk = b"PK\\x03\\x04" + b"x" * 2048
+    apk = b"PK" + b"x" * 2048
     payload = json.dumps(release_payload(apk)).encode()
     responses = iter((FakeResponse(payload), FakeResponse(apk)))
     monkeypatch.setattr(
