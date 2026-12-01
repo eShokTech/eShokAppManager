@@ -47,6 +47,7 @@ def test_latest_release_returns_mobile_update_metadata(monkeypatch: pytest.Monke
         "version": "0.0.1.008",
         "version_code": 422,
         "asset_size": len(apk),
+        "asset_api_url": "https://api.github.com/repos/eShokTech/eShokFixMobile/releases/assets/1",
         "download_url": "/api/v1/apps/eshokfix/updates/latest/apk",
     }
 
