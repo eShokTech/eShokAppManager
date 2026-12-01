@@ -282,6 +282,7 @@ class LicenseManagerPage(QWidget):
         self.detail_labels: dict[str, QLabel] = {}
         detail_grid = QGridLayout()
         detail_fields = (
+            ("license_id", "ID de licencia"),
             ("product", "Producto"),
             ("subject", "Titular"),
             ("status", "Estado"),
@@ -303,6 +304,13 @@ class LicenseManagerPage(QWidget):
             detail_grid.addWidget(label, row, column * 2 + 1)
             self.detail_labels[key] = label
         details_layout.addLayout(detail_grid)
+        self.copy_license_id_button = QPushButton("Copiar ID de licencia")
+        self.copy_license_id_button.setEnabled(False)
+        self.copy_license_id_button.clicked.connect(self.copy_license_id)
+        details_layout.addWidget(
+            self.copy_license_id_button,
+            alignment=Qt.AlignmentFlag.AlignRight,
+        )
         self.details_panel.hide()
         layout.addWidget(self.details_panel)
 
@@ -677,6 +685,7 @@ class LicenseManagerPage(QWidget):
             document = {}
         status = str(details.get("status", "unknown"))
         values = {
+            "license_id": str(details.get("id") or selected.get("id") or "—"),
             "product": (
                 f"{details.get('product_name', '—')} "
                 f"({details.get('product_code', '—')})"
@@ -698,10 +707,19 @@ class LicenseManagerPage(QWidget):
         }
         for key, value in values.items():
             self.detail_labels[key].setText(value)
+        self.copy_license_id_button.setEnabled(values["license_id"] != "—")
         self.details_panel.show()
         self.renew_panel.hide()
         self.revoke_panel.hide()
         self._set_feedback("Detalles de licencia cargados.")
+
+    def copy_license_id(self) -> None:
+        license_id = self.detail_labels["license_id"].text().strip()
+        if not license_id or license_id == "—":
+            self._set_feedback("No hay un ID de licencia disponible para copiar.", error=True)
+            return
+        QApplication.clipboard().setText(license_id)
+        self._set_feedback("ID de licencia copiado al portapapeles.")
 
     def show_renew_form(self) -> None:
         selected = self.selected_license()
