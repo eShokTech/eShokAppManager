@@ -404,6 +404,8 @@ class DesktopWindow(QMainWindow):
         self.stack.setCurrentWidget(self.license_page)
 
     def show_dashboard(self) -> None:
+        if self.license_page is not None:
+            self.license_page.hide_activation_code()
         self.stack.setCurrentWidget(self.dashboard_page)
 
     def refresh_dashboard(self) -> None:
