@@ -268,7 +268,7 @@ class LicenseAuthority:
             raise ValueError("La expiración debe ser posterior al inicio de vigencia.")
 
         normalized_subject = subject.strip()
-        normalized_permissions = sorted(set(permission.strip() for permission in permissions))
+        normalized_permissions = sorted({permission.strip() for permission in permissions})
         if not normalized_subject:
             raise ValueError("El titular de la licencia es obligatorio.")
         if not normalized_permissions or any(not item for item in normalized_permissions):
