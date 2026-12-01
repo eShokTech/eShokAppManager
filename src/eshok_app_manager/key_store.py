@@ -158,10 +158,11 @@ class Ed25519KeyStore:
                 sid,
             )
 
-        security_info = (
-            win32security.DACL_SECURITY_INFORMATION
-            | 0x80000000  # PROTECTED_DACL_SECURITY_INFORMATION
-        )
+        # pywin32 converts this argument through a signed C long. The
+        # PROTECTED_DACL_SECURITY_INFORMATION bit is the sign bit of a DWORD,
+        # so pass its equivalent signed 32-bit value rather than 0x80000000.
+        protected_dacl_flag = -0x80000000
+        security_info = win32security.DACL_SECURITY_INFORMATION | protected_dacl_flag
         win32security.SetNamedSecurityInfo(
             str(path),
             win32security.SE_FILE_OBJECT,
