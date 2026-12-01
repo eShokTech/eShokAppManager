@@ -277,3 +277,29 @@ class AppManagerClient:
             token=token,
         )
         return self._expect_object(result, "revocación de licencia")
+
+    def revoke_enterprise_branch(
+        self,
+        token: str,
+        license_id: str,
+        branch_id: str,
+    ) -> None:
+        self._request(
+            "POST",
+            f"/api/v1/licenses/{quote(license_id, safe='')}/branches/{quote(branch_id, safe='')}/revoke",
+            payload={},
+            token=token,
+        )
+
+    def revoke_enterprise_device(
+        self,
+        token: str,
+        license_id: str,
+        device_id: str,
+    ) -> None:
+        self._request(
+            "POST",
+            f"/api/v1/licenses/{quote(license_id, safe='')}/devices/{quote(device_id, safe='')}/revoke",
+            payload={},
+            token=token,
+        )
