@@ -110,7 +110,14 @@ def test_products_and_license_issuance_require_admin_authentication(licensing_cl
     assert issued["status"] == "active"
     assert issued["product_code"] == "eshokfix"
     assert issued["max_activations"] == 1
-    assert issued["activation_code"].startswith("EAM1-")
+    assert issued["license_key"] == issued["activation_code"]
+    key_groups = issued["license_key"].split("-")
+    assert len(key_groups) == 4
+    assert all(len(group) == 4 for group in key_groups)
+    assert all(
+        character in "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
+        for character in "".join(key_groups)
+    )
 
     listed = client.get("/api/v1/licenses", headers=headers)
     assert listed.status_code == 200
@@ -360,3 +367,84 @@ def test_license_list_and_details_keep_ids_for_existing_licenses(licensing_clien
     )
     assert older_details.status_code == 200
     assert older_details.json()["id"] == older_license["id"]
+
+
+
+def test_commercial_key_activates_without_exposing_or_entering_license_uuid(licensing_client):
+    client, headers, _key_store, _settings = licensing_client
+    create_product(client, headers)
+    issued = issue_license(client, headers, max_activations=2)
+    license_key = issued["license_key"]
+
+    activation = client.post(
+        "/api/v1/licenses/activate",
+        json={
+            "product_code": "eshokfix",
+            "license_key": license_key.lower().replace("-", " "),
+            "installation_id": "mobile-install-001",
+            "device_label": "eShokFix Mobile",
+        },
+    )
+    assert activation.status_code == 200, activation.text
+    payload = activation.json()
+    assert payload["license_id"] == issued["id"]
+    assert payload["license_document"]["license_id"] == issued["id"]
+    assert payload["activation_token"]
+
+    wrong_product = client.post(
+        "/api/v1/licenses/activate",
+        json={
+            "product_code": "another-product",
+            "license_key": license_key,
+            "installation_id": "mobile-install-002",
+        },
+    )
+    assert wrong_product.status_code == 401
+    assert wrong_product.json()["detail"]["code"] == "INVALID_LICENSE_KEY"
+
+
+def test_reissuing_commercial_key_invalidates_old_key_but_keeps_active_devices(licensing_client):
+    client, headers, _key_store, _settings = licensing_client
+    create_product(client, headers)
+    issued = issue_license(client, headers, max_activations=2)
+
+    first_activation = activate(client, issued, "install-existing")
+    assert first_activation.status_code == 200
+    existing_token = first_activation.json()["activation_token"]
+
+    reissued = client.post(
+        f"/api/v1/licenses/{issued['id']}/reissue-key",
+        headers=headers,
+        json={},
+    )
+    assert reissued.status_code == 200, reissued.text
+    new_key = reissued.json()["license_key"]
+    assert new_key != issued["license_key"]
+    assert reissued.json()["id"] == issued["id"]
+
+    old_key_attempt = client.post(
+        "/api/v1/licenses/activate",
+        json={
+            "product_code": "eshokfix",
+            "license_key": issued["license_key"],
+            "installation_id": "install-new-old-key",
+        },
+    )
+    assert old_key_attempt.status_code == 401
+
+    new_key_activation = client.post(
+        "/api/v1/licenses/activate",
+        json={
+            "product_code": "eshokfix",
+            "license_key": new_key,
+            "installation_id": "install-new-key",
+        },
+    )
+    assert new_key_activation.status_code == 200
+
+    existing_device_validation = client.post(
+        f"/api/v1/licenses/{issued['id']}/validate",
+        json={"activation_token": existing_token},
+    )
+    assert existing_device_validation.status_code == 200
+    assert existing_device_validation.json()["valid"] is True
