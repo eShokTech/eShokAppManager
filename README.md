@@ -15,13 +15,13 @@ Windows 10/11 de 64 bits y Python 3.11 o superior. La instalación de pywin32 se
 
 ## Instalar en Windows
 
-\`\`\`powershell
+~~~powershell
 py -3.12 -m venv .venv
-.\\.venv\\Scripts\\Activate.ps1
+.\.venv\Scripts\Activate.ps1
 python -m pip install -e ".[dev]"
 eshok-manager init-db
 eshok-manager create-owner --username admin
-\`\`\`
+~~~
 
 El PIN se solicita dos veces y debe contener exactamente 6 dígitos numéricos. Se almacena únicamente como hash Argon2id.
 
@@ -29,11 +29,11 @@ El PIN se solicita dos veces y debe contener exactamente 6 dígitos numéricos. 
 
 Si olvidas el PIN, abre PowerShell **como administrador** en la PC servidor, activa el entorno virtual y ejecuta:
 
-\`\`\`powershell
-cd C:\\eShokAppManager
-.\\.venv\\Scripts\\Activate.ps1
+~~~powershell
+cd C:\eShokAppManager
+.\.venv\Scripts\Activate.ps1
 eshok-manager reset-owner-pin --username admin
-\`\`\`
+~~~
 
 El sistema pedirá el nuevo PIN dos veces. La recuperación solo funciona localmente con permisos de administrador de Windows; no requiere Internet ni un servicio externo. Por seguridad, restablecer el PIN revoca todas las sesiones existentes. No borra la base de datos ni los datos del sistema.
 
@@ -43,27 +43,27 @@ Si actualizas desde la primera compilación de Fase 1 y ya habías creado una cu
 
 Define primero la carpeta de datos que ya inicializaste y ejecuta la instalación desde una terminal elevada:
 
-\`\`\`powershell
-$env:ESHOK_APP_MANAGER_DATA = "C:\\ProgramData\\eShok\\AppManager"
+~~~powershell
+$env:ESHOK_APP_MANAGER_DATA = "C:\ProgramData\eShok\AppManager"
 eshok-manager-service --startup auto install
 eshok-manager-service start
-\`\`\`
+~~~
 
 Al instalar o actualizar el servicio, eShok App Manager guarda la carpeta de datos seleccionada en la configuración propia del servicio de Windows. Así el proceso LocalSystem usa la misma base de datos aunque su entorno heredado no incluya cambios recientes de variables de máquina.
 
 Para actualizar la configuración del servicio después de un cambio:
 
-\`\`\`powershell
-$env:ESHOK_APP_MANAGER_DATA = "C:\\ProgramData\\eShok\\AppManager"
+~~~powershell
+$env:ESHOK_APP_MANAGER_DATA = "C:\ProgramData\eShok\AppManager"
 eshok-manager-service --startup auto update
-\`\`\`
+~~~
 
 Para detener o desinstalar:
 
-\`\`\`powershell
+~~~powershell
 eshok-manager-service stop
 eshok-manager-service remove
-\`\`\`
+~~~
 
 El servicio utiliza la carpeta de datos guardada durante la instalación/actualización. Cerrar la consola gráfica no detiene el servicio Windows.
 
@@ -71,29 +71,29 @@ El servicio utiliza la carpeta de datos guardada durante la instalación/actuali
 
 Con el servicio Windows iniciado, abre una terminal en el entorno virtual y ejecuta:
 
-\`\`\`powershell
+~~~powershell
 eshok-manager-desktop
-\`\`\`
+~~~
 
-La consola se conecta al servicio existente en \`http://127.0.0.1:8787\`. Permite iniciar sesión con el usuario y PIN del propietario y consultar el estado del servicio, la base SQLite, las cuentas registradas y las sesiones activas. La sesión se mantiene únicamente en memoria y se revoca al cerrar sesión.
+La consola se conecta al servicio existente en http://127.0.0.1:8787. Permite iniciar sesión con el usuario y PIN del propietario y consultar el estado del servicio, la base SQLite, las cuentas registradas y las sesiones activas. La sesión se mantiene únicamente en memoria y se revoca al cerrar sesión.
 
 **Importante:** la consola gráfica ya no inicia una segunda instancia de Uvicorn ni administra un servidor de desarrollo propio. El servicio Windows es el único servidor permanente. Si el servicio está detenido, inicia el servicio antes de abrir la consola.
 
 Para desarrollo sin instalar el servicio, puedes iniciar la API en una terminal:
 
-\`\`\`powershell
+~~~powershell
 eshok-manager run
-\`\`\`
+~~~
 
-En otra terminal, ejecuta \`eshok-manager-desktop\`. Ambos procesos deben usar el mismo entorno y configuración local.
+En otra terminal, ejecuta eshok-manager-desktop. Ambos procesos deben usar el mismo entorno y configuración local.
 
 ## Autoridad de licencias (Fase 3)
 
-La PC es la única autoridad que emite y firma licencias. La clave privada Ed25519 se cifra con Windows DPAPI en ámbito de máquina y su archivo/carpeta se protege mediante ACL NTFS para \`SYSTEM\` y Administradores. La clave privada no se guarda en SQLite ni se devuelve por la API. La clave pública se puede consultar en \`GET /api/v1/licensing/public-key\`.
+La PC es la única autoridad que emite y firma licencias. La clave privada Ed25519 se cifra con Windows DPAPI en ámbito de máquina y su archivo/carpeta se protege mediante ACL NTFS para SYSTEM y Administradores. La clave privada no se guarda en SQLite ni se devuelve por la API. La clave pública se puede consultar en GET /api/v1/licensing/public-key.
 
 Antes de emitir licencias, registra el producto desde una sesión administradora:
 
-\`\`\`http
+~~~http
 POST /api/v1/products
 Content-Type: application/json
 Authorization: Bearer <sesion-administradora>
@@ -103,20 +103,21 @@ Authorization: Bearer <sesion-administradora>
   "name": "eShokFix",
   "offline_grace_days": 7
 }
-\`\`\`
+~~~
 
-Emite una licencia con \`POST /api/v1/licenses\`. El servidor devuelve un documento firmado y un \`activation_code\` de alta entropía. Ese código se muestra una sola vez; la base de datos solo conserva su hash. Entrégalo al cliente por un canal privado.
+Emite una licencia con POST /api/v1/licenses. El servidor devuelve un documento firmado y un código de activación de alta entropía. El código se muestra únicamente en la respuesta de emisión; la base de datos solo conserva su hash. Entrégalo al cliente por un canal privado. El código puede autorizar las activaciones permitidas por el límite de esa licencia.
 
-La aplicación cliente activa con \`POST /api/v1/licenses/{license_id}/activate\`, enviando el código y un identificador estable de instalación. Recibe un token de activación y un documento firmado. Para validar posteriormente usa \`POST /api/v1/licenses/{license_id}/validate\` con el token de activación. Las rutas de administración requieren sesión; activación y validación requieren el secreto correspondiente.
+La aplicación cliente activa con POST /api/v1/licenses/{license_id}/activate, enviando el código y un identificador estable de instalación. Recibe un token de activación y un documento firmado. Para validar posteriormente usa POST /api/v1/licenses/{license_id}/validate con el token de activación. Las rutas administrativas requieren sesión; activación y validación requieren el secreto correspondiente.
 
-La respuesta de activación/validación incluye un comprobante de validación firmado que fija el momento de la última conexión y el límite de gracia offline. El cliente puede verificar el documento de licencia y el comprobante con Ed25519 sin conocer la clave privada. El valor inicial de gracia offline es de 7 días y se configura por producto entre 0 y 30 días.
+La respuesta de activación/validación incluye un comprobante firmado que fija el momento de la última conexión y el límite de gracia offline. El cliente puede verificar el documento de licencia y el comprobante con Ed25519 sin conocer la clave privada. El valor inicial de gracia offline es de 7 días y se configura por producto entre 0 y 30 días.
 
 Administración:
-- \`GET /api/v1/products\` y \`POST /api/v1/products\`.
-- \`GET /api/v1/licenses\` y \`POST /api/v1/licenses\`.
-- \`GET /api/v1/licenses/{license_id}\`.
-- \`POST /api/v1/licenses/{license_id}/renew\`.
-- \`POST /api/v1/licenses/{license_id}/revoke\`.
+
+- GET /api/v1/products y POST /api/v1/products.
+- GET /api/v1/licenses y POST /api/v1/licenses.
+- GET /api/v1/licenses/{license_id}.
+- POST /api/v1/licenses/{license_id}/renew.
+- POST /api/v1/licenses/{license_id}/revoke.
 
 La revocación se aplica al siguiente contacto online del cliente. Ningún sistema offline puede conocer una revocación que todavía no ha sincronizado. Si se pierde la clave privada registrada, el servicio se niega a crear otra automáticamente para evitar romper silenciosamente las firmas existentes.
 
@@ -124,27 +125,27 @@ La revocación se aplica al siguiente contacto online del cliente. Ningún siste
 
 Variables opcionales:
 
-- \`ESHOK_APP_MANAGER_DATA\`: carpeta de datos.
-- \`ESHOK_APP_MANAGER_HOST\`: host de escucha, por defecto \`127.0.0.1\`.
-- \`ESHOK_APP_MANAGER_PORT\`: puerto, por defecto \`8787\`.
-- \`ESHOK_APP_MANAGER_TOKEN_TTL_HOURS\`: vigencia de sesión, por defecto 12 horas.
+- ESHOK_APP_MANAGER_DATA: carpeta de datos.
+- ESHOK_APP_MANAGER_HOST: host de escucha, por defecto 127.0.0.1.
+- ESHOK_APP_MANAGER_PORT: puerto, por defecto 8787.
+- ESHOK_APP_MANAGER_TOKEN_TTL_HOURS: vigencia de sesión, por defecto 12 horas.
 
-**Seguridad:** la consola de esta fase solo acepta HTTP en una dirección loopback (\`localhost\`, \`127.0.0.1\` o \`::1\`). La API rechaza hosts no locales. No cambiar el host a \`0.0.0.0\` ni abrir firewall para LAN/Internet en esta versión. El acceso remoto se habilitará después de implementar TLS, MFA y endurecimiento de red. Tras cinco intentos de PIN incorrectos para una cuenta, el acceso se bloquea durante 15 minutos.
+**Seguridad:** la consola de esta fase solo acepta HTTP en una dirección loopback (localhost, 127.0.0.1 o ::1). La API rechaza hosts no locales. No cambiar el host a 0.0.0.0 ni abrir firewall para LAN/Internet en esta versión. El acceso remoto se habilitará después de implementar TLS, MFA y endurecimiento de red. Tras cinco intentos de PIN incorrectos para una cuenta, el acceso se bloquea durante 15 minutos.
 
 ## API inicial
 
-- \`GET /healthz\`: salud del proceso.
-- \`POST /api/v1/auth/session\`: iniciar sesión con \`username\` y \`pin\`.
-- \`GET /api/v1/auth/me\`: identidad autenticada.
-- \`DELETE /api/v1/auth/session\`: cerrar sesión.
-- \`GET /api/v1/server/status\`: estado autenticado.
+- GET /healthz: salud del proceso.
+- POST /api/v1/auth/session: iniciar sesión con username y pin.
+- GET /api/v1/auth/me: identidad autenticada.
+- DELETE /api/v1/auth/session: cerrar sesión.
+- GET /api/v1/server/status: estado autenticado.
 
 ## Pruebas
 
-\`\`\`powershell
+~~~powershell
 python -m pytest -q
 python -m ruff check src tests
-\`\`\`
+~~~
 
 ## Documentación
 
