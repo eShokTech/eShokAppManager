@@ -395,8 +395,9 @@ class EnterpriseLicenseService:
             invite = connection.execute(
                 """SELECT i.*, b.branch_code, b.name AS branch_name, b.role,
                           b.status AS branch_status, l.subject, l.revoked_at AS license_revoked_at, l.max_activations,
-                          l.branch_limit, l.devices_per_branch, l.revoked_at,
-                          l.not_before, l.expires_at, p.status AS product_status,
+                          l.branch_limit, l.devices_per_branch,
+                          l.not_before, l.expires_at AS license_expires_at,
+                          p.status AS product_status,
                           p.offline_grace_days
                    FROM license_invitations i
                    JOIN license_branches b ON b.id = i.branch_id
@@ -411,6 +412,7 @@ class EnterpriseLicenseService:
                 raise LicenseAuthorityError(410, "INVITATION_EXPIRED", "La invitación venció. Solicita una nueva.")
             license_row = dict(invite)
             license_row["revoked_at"] = invite["license_revoked_at"]
+            license_row["expires_at"] = invite["license_expires_at"]
             state = self.authority._status(license_row, invite["product_status"], now)
             if state != "active":
                 raise LicenseAuthorityError(403, f"LICENSE_{state.upper()}", "La licencia empresarial no está activa.")
