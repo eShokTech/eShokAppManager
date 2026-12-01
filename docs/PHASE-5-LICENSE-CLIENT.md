@@ -45,6 +45,9 @@ durante esta fase. La conectividad desde otro dispositivo requiere un trabajo
 posterior de TLS, autenticación y endurecimiento de red.
 ## Estado de trabajo
 
+La suite automatizada cubre activación y validación, estado offline, expiración de gracia, retroceso y desfase del reloj, alteración de documentos, clave no confiable, firma de comprobante inválida, permisos, revocación, entrada de activación inválida y restricciones de transporte HTTP/HTTPS.
+
+
 El paquete está separado del repositorio móvil y tiene una suite de pruebas local y un
 smoke test preparado para la autoridad real. La fase no se considera cerrada hasta
 que el CI de Dart y la prueba loopback contra una licencia temporal del App Manager
