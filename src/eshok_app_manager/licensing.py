@@ -410,7 +410,6 @@ class LicenseAuthority:
         """Rotate a license's one-time activation key without disturbing active devices."""
         license_key = generate_license_key()
         code_hash = activation_code_hashes(license_key)[0]
-        now = iso(utc_now())
         with database(self.database_path) as connection:
             connection.execute("BEGIN IMMEDIATE")
             row = connection.execute(
