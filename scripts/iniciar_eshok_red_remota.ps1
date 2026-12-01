@@ -7,7 +7,7 @@ $GatewayExe = Join-Path $RepoRoot ".venv\Scripts\eshok-manager-public-gateway.ex
 $CloudflaredCommand = Get-Command "cloudflared.exe" -ErrorAction SilentlyContinue
 $CloudflaredPath = if ($CloudflaredCommand) { $CloudflaredCommand.Source } else { $null }
 $LocalApi = "http://127.0.0.1:8787/healthz"
-$GatewayHealth = "http://127.0.0.1:8788/healthz"
+$GatewayHealthUrl = "http://127.0.0.1:8788/healthz"
 $GatewayProcess = $null
 
 function Test-Administrator {
@@ -55,7 +55,10 @@ try {
     }
 
     Write-Status "Iniciando gateway restringido (solo licencias, sin panel administrativo)..." Yellow
-    $GatewayProcess = Start-Process -FilePath $GatewayExe -WorkingDirectory $RepoRoot -WindowStyle Hidden -PassThru
+    $LogDirectory = Join-Path $env:LOCALAPPDATA "eShok\AppManager"
+    New-Item -ItemType Directory -Path $LogDirectory -Force | Out-Null
+    $GatewayLog = Join-Path $LogDirectory "public-license-gateway.log"
+    $GatewayProcess = Start-Process -FilePath $GatewayExe -WorkingDirectory $RepoRoot -WindowStyle Hidden -PassThru -RedirectStandardOutput $GatewayLog -RedirectStandardError $GatewayLog
 
     $ready = $false
     for ($attempt = 1; $attempt -le 30; $attempt++) {
@@ -63,8 +66,8 @@ try {
             throw "El gateway de licencias terminó inesperadamente. Comprueba que el servicio use la misma carpeta de datos."
         }
         try {
-            $gatewayHealth = Invoke-RestMethod -Uri $GatewayHealth -TimeoutSec 2
-            if ($gatewayHealth.status -eq "ok" -and $gatewayHealth.service -eq "eshok-public-license-gateway") {
+            $gatewayHealthResponse = Invoke-RestMethod -Uri $GatewayHealthUrl -TimeoutSec 2
+            if ($gatewayHealthResponse.status -eq "ok" -and $gatewayHealthResponse.service -eq "eshok-public-license-gateway") {
                 $ready = $true
                 break
             }
@@ -74,6 +77,7 @@ try {
     }
     if (-not $ready) { throw "El gateway restringido no respondió en 127.0.0.1:8788." }
     Write-Status "Gateway limitado a activar/validar licencias: OK." Green
+    Write-Status "Registro del gateway: $GatewayLog" DarkGray
 
     Write-Status "" Gray
     Write-Status "Abriendo túnel HTTPS temporal. Copia la URL https://....trycloudflare.com que aparecerá abajo." Cyan
