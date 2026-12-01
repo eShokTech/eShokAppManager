@@ -61,6 +61,8 @@ def issue_license(
     headers: dict[str, str],
     *,
     max_activations: int = 1,
+    branch_limit: int = 1,
+    devices_per_branch: int | None = None,
     expires_at: datetime | None = None,
     not_before: datetime | None = None,
 ):
@@ -68,6 +70,8 @@ def issue_license(
         "product_code": "eshokfix",
         "subject": "Cliente de prueba",
         "max_activations": max_activations,
+        "branch_limit": branch_limit,
+        "devices_per_branch": devices_per_branch or max_activations,
         "permissions": ["use", "updates"],
     }
     if expires_at is not None:
@@ -112,12 +116,15 @@ def test_products_and_license_issuance_require_admin_authentication(licensing_cl
     assert issued["max_activations"] == 1
     assert issued["license_key"] == issued["activation_code"]
     key_groups = issued["license_key"].split("-")
-    assert len(key_groups) == 4
+    assert key_groups[0] == "ESHK"
+    assert len(key_groups) == 5
     assert all(len(group) == 4 for group in key_groups)
     assert all(
         character in "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
-        for character in "".join(key_groups)
+        for character in "".join(key_groups[1:])
     )
+    assert issued["license_document"]["branch_limit"] == 1
+    assert issued["license_document"]["devices_per_branch"] == 1
 
     listed = client.get("/api/v1/licenses", headers=headers)
     assert listed.status_code == 200
@@ -322,8 +329,8 @@ def test_database_records_phase_three_migration(licensing_client):
         ]
         user_version = connection.execute("PRAGMA user_version").fetchone()[0]
 
-    assert versions == [1, 2]
-    assert user_version == 2
+    assert versions == [1, 2, 3]
+    assert user_version == 3
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows DPAPI and NTFS ACL are Windows-specific")
