@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
 
 from .client import APIError, AppManagerClient, AuthSession
 from .config import Settings
-from .licensing_dialog import LicenseManagerDialog
+from .licensing_page import LicenseManagerPage
 
 
 class DesktopWindow(QMainWindow):
@@ -36,6 +36,7 @@ class DesktopWindow(QMainWindow):
             timeout=2.5,
         )
         self.session: AuthSession | None = None
+        self.license_page: LicenseManagerPage | None = None
 
         self.setWindowTitle("eShok App Manager")
         self.setMinimumSize(760, 600)
@@ -390,12 +391,20 @@ class DesktopWindow(QMainWindow):
     def open_license_manager(self) -> None:
         if self.session is None:
             return
-        dialog = LicenseManagerDialog(
+        if self.license_page is not None:
+            self.stack.removeWidget(self.license_page)
+            self.license_page.deleteLater()
+        self.license_page = LicenseManagerPage(
             self.client,
             self.session.access_token,
-            self,
+            self.show_dashboard,
+            self.stack,
         )
-        dialog.exec()
+        self.stack.addWidget(self.license_page)
+        self.stack.setCurrentWidget(self.license_page)
+
+    def show_dashboard(self) -> None:
+        self.stack.setCurrentWidget(self.dashboard_page)
 
     def refresh_dashboard(self) -> None:
         if self.session is None:
@@ -473,6 +482,10 @@ class DesktopWindow(QMainWindow):
     def _return_to_login(self, message: str) -> None:
         self.refresh_timer.stop()
         self.session = None
+        if self.license_page is not None:
+            self.stack.removeWidget(self.license_page)
+            self.license_page.deleteLater()
+            self.license_page = None
         self.pin_input.clear()
         self.login_error.setText(message)
         self.login_status.setText(
