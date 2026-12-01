@@ -58,7 +58,7 @@ def activation_code_hashes(value: str) -> tuple[str, ...]:
     raw = value.strip()
     if not raw:
         return ()
-    compact = re.sub(r"[-\\s]", "", raw).upper()
+    compact = re.sub(r"[-\s]", "", raw).upper()
     if _LICENSE_KEY_PATTERN.fullmatch(compact):
         return (hashlib.sha256(compact.encode("ascii")).hexdigest(),)
     # Legacy EAM1 codes were hashed exactly as issued. Keep that path until
