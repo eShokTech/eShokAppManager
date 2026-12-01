@@ -266,7 +266,8 @@ try {
         Write-Status "Consola iniciada." Green
     }
 
-    Write-Status "" Gray
+    # A visual separator is not a status message, so write it directly.
+    Write-Host ""
     Write-Status "LISTO. El servidor sigue ejecutandose como servicio de Windows." Green
     Write-Status "Log de este lanzador: $LogPath" Gray
     exit 0
