@@ -4,6 +4,7 @@ import base64
 import hashlib
 import hmac
 import json
+import re
 import secrets
 import sqlite3
 import uuid
@@ -34,6 +35,35 @@ def iso(value: datetime) -> str:
     if value.tzinfo is None or value.utcoffset() is None:
         raise ValueError("Las fechas deben incluir zona horaria.")
     return value.astimezone(UTC).isoformat()
+
+
+LICENSE_KEY_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
+LICENSE_KEY_LENGTH = 16
+_LICENSE_KEY_PATTERN = re.compile(
+    r"^[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{16}$"
+)
+
+
+def generate_license_key() -> str:
+    """Generate an 80-bit, human-readable key in XXXX-XXXX-XXXX-XXXX format."""
+    compact = "".join(
+        secrets.choice(LICENSE_KEY_ALPHABET)
+        for _ in range(LICENSE_KEY_LENGTH)
+    )
+    return "-".join(compact[index:index + 4] for index in range(0, 16, 4))
+
+
+def activation_code_hashes(value: str) -> tuple[str, ...]:
+    """Return accepted hashes while preserving compatibility with legacy EAM1 codes."""
+    raw = value.strip()
+    if not raw:
+        return ()
+    compact = re.sub(r"[-\\s]", "", raw).upper()
+    if _LICENSE_KEY_PATTERN.fullmatch(compact):
+        return (hashlib.sha256(compact.encode("ascii")).hexdigest(),)
+    # Legacy EAM1 codes were hashed exactly as issued. Keep that path until
+    # an administrator rotates an older license to the commercial key format.
+    return (hashlib.sha256(raw.encode("utf-8")).hexdigest(),)
 
 
 def canonical_document(document: dict[str, Any]) -> bytes:
@@ -275,8 +305,8 @@ class LicenseAuthority:
             raise ValueError("La licencia debe incluir permisos válidos.")
 
         license_id = str(uuid.uuid4())
-        activation_code = "EAM1-" + secrets.token_urlsafe(32)
-        code_hash = hashlib.sha256(activation_code.encode("utf-8")).hexdigest()
+        license_key = generate_license_key()
+        code_hash = activation_code_hashes(license_key)[0]
         issued_at = iso(now)
 
         with database(self.database_path) as connection:
@@ -346,8 +376,80 @@ class LicenseAuthority:
             )
 
         result = self.get_license(license_id)
-        result["activation_code"] = activation_code
+        # activation_code remains as a temporary response alias for older SDK
+        # builds. Both values are the same one-time commercial key.
+        result["license_key"] = license_key
+        result["activation_code"] = license_key
         return result
+
+    def reissue_license_key(self, license_id: str, actor: str) -> dict[str, Any]:
+        """Rotate a license's one-time activation key without disturbing active devices."""
+        license_key = generate_license_key()
+        code_hash = activation_code_hashes(license_key)[0]
+        now = iso(utc_now())
+        with database(self.database_path) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                """SELECT l.revoked_at, p.status AS product_status
+                   FROM licenses l JOIN products p ON p.id = l.product_id
+                   WHERE l.id = ?""",
+                (license_id,),
+            ).fetchone()
+            if row is None:
+                raise LicenseAuthorityError(404, "LICENSE_NOT_FOUND", "No se encontró la licencia.")
+            if row["revoked_at"] is not None:
+                raise LicenseAuthorityError(
+                    409, "LICENSE_REVOKED", "No se puede emitir una clave para una licencia revocada."
+                )
+            if row["product_status"] != "active":
+                raise LicenseAuthorityError(
+                    409, "PRODUCT_DISABLED", "El producto está deshabilitado."
+                )
+            connection.execute(
+                "UPDATE licenses SET license_code_hash = ? WHERE id = ?",
+                (code_hash, license_id),
+            )
+            self._event(
+                connection,
+                license_id,
+                "license.key_reissued",
+                actor,
+                {"format": "XXXX-XXXX-XXXX-XXXX"},
+            )
+        result = self.get_license(license_id)
+        result["license_key"] = license_key
+        result["activation_code"] = license_key
+        return result
+
+    def activate_by_license_key(
+        self,
+        product_code: str,
+        license_key: str,
+        installation_id: str,
+        device_label: str | None,
+    ) -> dict[str, Any]:
+        """Resolve a human-facing key to its internal UUID and activate it."""
+        hashes = activation_code_hashes(license_key)
+        if not hashes:
+            raise LicenseAuthorityError(
+                401, "INVALID_LICENSE_KEY", "La clave de licencia no es válida."
+            )
+        placeholders = ",".join("?" for _ in hashes)
+        with database(self.database_path) as connection:
+            row = connection.execute(
+                f"""SELECT l.id
+                    FROM licenses l JOIN products p ON p.id = l.product_id
+                    WHERE p.code = ? COLLATE NOCASE
+                      AND l.license_code_hash IN ({placeholders})""",
+                (product_code.strip(), *hashes),
+            ).fetchone()
+        if row is None:
+            raise LicenseAuthorityError(
+                401,
+                "INVALID_LICENSE_KEY",
+                "La clave no existe para este producto o ya fue sustituida.",
+            )
+        return self.activate(row["id"], license_key, installation_id, device_label)
 
     def list_licenses(self) -> list[dict[str, Any]]:
         with database(self.database_path) as connection:
@@ -402,8 +504,7 @@ class LicenseAuthority:
         pair = self._key_pair()
         validated_at = utc_now()
         now = iso(validated_at)
-        normalized_code = activation_code.strip()
-        candidate_hash = hashlib.sha256(normalized_code.encode("utf-8")).hexdigest()
+        candidate_hashes = activation_code_hashes(activation_code)
 
         with database(self.database_path) as connection:
             connection.execute("BEGIN IMMEDIATE")
@@ -416,11 +517,14 @@ class LicenseAuthority:
             ).fetchone()
             if row is None:
                 raise LicenseAuthorityError(404, "LICENSE_NOT_FOUND", "No se encontró la licencia.")
-            if not hmac.compare_digest(row["license_code_hash"], candidate_hash):
+            if not any(
+                hmac.compare_digest(row["license_code_hash"], candidate_hash)
+                for candidate_hash in candidate_hashes
+            ):
                 raise LicenseAuthorityError(
                     401,
                     "INVALID_ACTIVATION_CODE",
-                    "El código de activación no es válido.",
+                    "La clave de licencia no es válida o ya fue sustituida.",
                 )
             state = self._status(dict(row), row["product_status"], now)
             if state != "active":
@@ -493,6 +597,7 @@ class LicenseAuthority:
             row["offline_grace_days"],
         )
         return {
+            "license_id": license_id,
             "activation_id": activation_id,
             "activation_token": activation_token,
             "license_document": document,
