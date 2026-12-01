@@ -22,6 +22,7 @@
 ## 3. Controles obligatorios
 
 ### Cuenta y acceso
+
 - PIN numérico de seis dígitos, almacenado con hash Argon2id.
 - Bloqueo temporal de 15 minutos tras cinco intentos fallidos consecutivos por usuario.
 - Recuperación del PIN exclusivamente desde la PC servidor, mediante comando local ejecutado como administrador de Windows.
@@ -30,26 +31,29 @@
 - Roles administrativos para operaciones de gestión.
 
 ### Licencias
+
 - Firma Ed25519 mediante la clave privada de la PC.
 - Clave privada cifrada con Windows DPAPI en ámbito de máquina; nunca se almacena en SQLite ni se devuelve por API.
-- Archivo y carpeta de clave protegidos con ACL NTFS explícita para \`SYSTEM\` y Administradores.
+- Archivo y carpeta de clave protegidos con ACL NTFS explícita para SYSTEM y Administradores.
 - Clave pública disponible para clientes; identificador derivado del hash SHA-256 de la clave pública.
 - Documento firmado con producto, titular, permisos, límite de activaciones y vigencia.
-- Código de activación aleatorio de alta entropía; la base conserva solamente SHA-256. Se entrega una sola vez.
-- Token de activación aleatorio; la base conserva solamente SHA-256. La reactivación rota el token anterior.
+- Código de activación aleatorio de alta entropía; la base conserva solamente SHA-256. Se revela solo al emitir y autoriza las activaciones permitidas.
+- Token de activación aleatorio; la base conserva solamente SHA-256. La reactivación de una instalación rota el token anterior.
 - Comprobante de validación firmado que ancla el tiempo del último contacto y el límite de gracia offline.
 - Gracia offline inicial de 7 días, configurable por producto entre 0 y 30.
 - Revocaciones se propagan cuando el cliente vuelve a sincronizar.
 - Si la clave privada registrada falta o no se puede descifrar, no se crea otra automáticamente.
 
 ### Red
+
 - API local ligada a loopback en esta versión.
 - HTTPS obligatorio antes de habilitar acceso remoto.
 - No exponer puertos de SQLite ni paneles internos.
 - No confiar en STUN como garantía universal; sin TURN no hay fallback de relay.
-- La activación usa un código secreto de un solo uso; la validación usa un token de activación separado.
+- La activación usa un código secreto de alta entropía; la validación usa un token de activación separado.
 
 ### Servicio Windows
+
 - UI separada del servicio.
 - Cuenta de servicio con privilegios mínimos posibles.
 - Comandos remotos tipados, autorizados, con nonce y expiración (pendiente de implementación).
@@ -57,6 +61,7 @@
 - Logs sin PIN, códigos de activación, tokens ni claves privadas.
 
 ### SQLite y respaldo
+
 - Base fuera de carpetas públicas.
 - Permisos NTFS restrictivos.
 - WAL, transacciones, migraciones versionadas y copias de seguridad.
@@ -64,6 +69,7 @@
 - La base almacena hashes de secretos de activación, no sus valores en claro.
 
 ### Detección y soporte
+
 - Verificar integridad, firmas y versiones.
 - Correlacionar múltiples indicadores.
 - Registrar evidencia y severidad.
@@ -79,7 +85,7 @@
 | Robo de cuenta | Bloqueo de PIN, MFA antes de acceso remoto y auditoría |
 | Robo de clave privada | DPAPI, ACL NTFS y copia de seguridad controlada |
 | Falsificación de licencia | Verificación Ed25519 |
-| Robo del código de activación | Código aleatorio, un solo uso y almacenamiento por hash |
+| Robo del código de activación | Código aleatorio y hash en DB |
 | Robo de token de activación | Token aleatorio, hash en DB y rotación al reactivar |
 | Revocación con cliente offline | Advertir que llega en la próxima sincronización |
 | Pérdida de datos | Copias locales y prueba de restauración |
@@ -87,4 +93,4 @@
 
 ## 5. Límites
 
-No existe protección absoluta contra manipulación en un equipo bajo control del usuario. DPAPI en ámbito de máquina no sustituye la protección física/administrativa del equipo; las ACL limitan el acceso ordinario local. Un cliente desconectado no puede conocer una revocación reciente. La PC es un punto único de disponibilidad y debe protegerse y respaldarse.
+No existe protección absoluta contra manipulación en un equipo bajo control del usuario. DPAPI en ámbito de máquina no sustituye la protección física/administrativa del equipo; las ACL limitan el acceso ordinario local. Un cliente desconectado no puede conocer una revocación reciente. La exportación/recuperación de backup de la clave y la rotación coordinada son endurecimientos pendientes. La PC es un punto único de disponibilidad y debe protegerse y respaldarse.
