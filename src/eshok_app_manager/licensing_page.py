@@ -170,6 +170,7 @@ class LicenseManagerPage(QWidget):
         self.issue_panel, issue_layout = self._card("Emitir nueva licencia")
         issue_grid = QGridLayout()
         self.issue_product_input = QComboBox()
+        self.issue_product_input.currentIndexChanged.connect(self.update_license_mode)
         self.issue_subject_input = QLineEdit()
         self.issue_subject_input.setMaxLength(160)
         self.issue_subject_input.setPlaceholderText("Nombre del cliente o empresa")
@@ -193,13 +194,26 @@ class LicenseManagerPage(QWidget):
         issue_grid.addWidget(self.issue_product_input, 1, 0)
         issue_grid.addWidget(QLabel("Titular"), 0, 1)
         issue_grid.addWidget(self.issue_subject_input, 1, 1)
-        issue_grid.addWidget(QLabel("Activaciones"), 0, 2)
+        self.issue_activations_label = QLabel("Activaciones (otros productos)")
+        issue_grid.addWidget(self.issue_activations_label, 0, 2)
         issue_grid.addWidget(self.issue_activations_input, 1, 2)
-        issue_grid.addWidget(QLabel("Permisos"), 2, 0)
-        issue_grid.addWidget(self.issue_permissions_input, 3, 0, 1, 2)
-        issue_grid.addWidget(self.issue_no_expiry_input, 2, 2)
-        issue_grid.addWidget(QLabel("Válida hasta"), 4, 0)
-        issue_grid.addWidget(self.issue_expiry_input, 5, 0)
+        self.issue_branch_limit_label = QLabel("Sucursales permitidas")
+        self.issue_branch_limit_input = QSpinBox()
+        self.issue_branch_limit_input.setRange(1, 100)
+        self.issue_branch_limit_input.setValue(1)
+        self.issue_devices_per_branch_label = QLabel("Dispositivos por sucursal")
+        self.issue_devices_per_branch_input = QSpinBox()
+        self.issue_devices_per_branch_input.setRange(1, 100)
+        self.issue_devices_per_branch_input.setValue(1)
+        issue_grid.addWidget(self.issue_branch_limit_label, 2, 0)
+        issue_grid.addWidget(self.issue_branch_limit_input, 3, 0)
+        issue_grid.addWidget(self.issue_devices_per_branch_label, 2, 1)
+        issue_grid.addWidget(self.issue_devices_per_branch_input, 3, 1)
+        issue_grid.addWidget(QLabel("Permisos"), 4, 0)
+        issue_grid.addWidget(self.issue_permissions_input, 5, 0, 1, 2)
+        issue_grid.addWidget(self.issue_no_expiry_input, 4, 2)
+        issue_grid.addWidget(QLabel("Válida hasta"), 6, 0)
+        issue_grid.addWidget(self.issue_expiry_input, 7, 0)
         issue_layout.addLayout(issue_grid)
 
         issue_actions = QHBoxLayout()
@@ -219,8 +233,8 @@ class LicenseManagerPage(QWidget):
             "Clave de licencia · se muestra una sola vez"
         )
         activation_description = QLabel(
-            "Copia esta clave de 16 caracteres y entrégala al cliente por un canal privado. "
-            "No estará disponible de nuevo después de ocultarla."
+            "Copia la clave ESHK-XXXX-XXXX-XXXX-XXXX y entrégala al cliente por un canal privado. "
+            "App Manager conserva únicamente su hash; la clave completa se muestra una sola vez."
         )
         activation_description.setObjectName("mutedText")
         activation_description.setWordWrap(True)
@@ -250,7 +264,7 @@ class LicenseManagerPage(QWidget):
                 "Producto",
                 "Titular",
                 "Estado",
-                "Activaciones",
+                "Sucursales y equipos",
                 "Emitida",
                 "Vencimiento",
                 "ID de licencia (UUID)",
@@ -453,6 +467,16 @@ class LicenseManagerPage(QWidget):
         layout.addStretch(1)
         return page
 
+    def update_license_mode(self, _index: int = 0) -> None:
+        product_code = str(self.issue_product_input.currentData() or "").strip().lower()
+        enterprise_mode = product_code == "eshokfix"
+        self.issue_activations_label.setVisible(not enterprise_mode)
+        self.issue_activations_input.setVisible(not enterprise_mode)
+        self.issue_branch_limit_label.setVisible(enterprise_mode)
+        self.issue_branch_limit_input.setVisible(enterprise_mode)
+        self.issue_devices_per_branch_label.setVisible(enterprise_mode)
+        self.issue_devices_per_branch_input.setVisible(enterprise_mode)
+
     def _set_feedback(self, message: str, error: bool = False) -> None:
         self.feedback_label.setText(message)
         self.feedback_label.setStyleSheet(
@@ -501,6 +525,7 @@ class LicenseManagerPage(QWidget):
             index = self.issue_product_input.findData(current_code)
             if index >= 0:
                 self.issue_product_input.setCurrentIndex(index)
+        self.update_license_mode()
 
     def populate_licenses(self) -> None:
         selected_id = None
@@ -521,8 +546,11 @@ class LicenseManagerPage(QWidget):
                 str(license_data.get("subject", "—")),
                 _STATUS_LABELS.get(status, status.capitalize()),
                 (
-                    f"{license_data.get('active_activations', 0)} / "
-                    f"{license_data.get('max_activations', 1)}"
+                    f"{license_data.get('active_branches', 0)} / {license_data.get('branch_limit', 1)} sucursales · "
+                    f"{license_data.get('active_devices', 0)} / "
+                    f"{license_data.get('branch_limit', 1) * license_data.get('devices_per_branch', 1)} equipos"
+                    if license_data.get("product_code") == "eshokfix"
+                    else f"{license_data.get('active_activations', 0)} / {license_data.get('max_activations', 1)}"
                 ),
                 _format_datetime(license_data.get("issued_at")),
                 _format_datetime(license_data.get("expires_at")),
@@ -672,6 +700,14 @@ class LicenseManagerPage(QWidget):
                     None
                     if self.issue_no_expiry_input.isChecked()
                     else _expiry_from_date(self.issue_expiry_input.date())
+                ),
+                branch_limit=(
+                    self.issue_branch_limit_input.value()
+                    if str(product_code).lower() == "eshokfix" else 1
+                ),
+                devices_per_branch=(
+                    self.issue_devices_per_branch_input.value()
+                    if str(product_code).lower() == "eshokfix" else 1
                 ),
             )
         except APIError as exc:
