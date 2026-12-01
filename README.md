@@ -8,6 +8,7 @@ Plataforma central del ecosistema eShok, alojada íntegramente en la PC del admi
 - Fase 1: API local, SQLite, autenticación por PIN y servicio Windows.
 - Fase 2: consola de escritorio conectada al servicio Windows existente.
 - Fase 3: autoridad local de licencias, firma Ed25519, activaciones y revocación.
+- Fase 4: módulo visual de productos y licencias en la consola de escritorio.
 
 ## Requisitos
 
@@ -120,6 +121,16 @@ Administración:
 - POST /api/v1/licenses/{license_id}/revoke.
 
 La revocación se aplica al siguiente contacto online del cliente. Ningún sistema offline puede conocer una revocación que todavía no ha sincronizado. Si se pierde la clave privada registrada, el servicio se niega a crear otra automáticamente para evitar romper silenciosamente las firmas existentes.
+
+## Administración visual de licencias (Fase 4)
+
+La consola de escritorio incluye el módulo **Productos y licencias**, disponible después de iniciar sesión como administrador. El módulo consume la API local existente; no inicia otro servidor ni requiere servicios cloud.
+
+Desde la pestaña **Productos** puedes registrar productos y configurar su gracia offline de 0 a 30 días. Desde **Licencias** puedes emitir y consultar licencias, revisar titular, estado, activaciones y vigencia, renovar o revocar una licencia.
+
+Al emitir una licencia, la consola muestra el código de activación devuelto por la autoridad local en una ventana independiente con opción de copiar. El código es un secreto de alta entropía: se revela únicamente en esa respuesta, no se guarda en la interfaz ni se vuelve a solicitar en las consultas posteriores. Cópialo y entrégalo al cliente por un canal privado; si cierras la ventana sin conservarlo, no puede recuperarse desde la lista.
+
+La emisión permite elegir producto, titular, máximo de activaciones, permisos y vencimiento opcional. Las renovaciones generan un nuevo documento firmado. La revocación registra un motivo y se aplica a los clientes cuando vuelvan a validar online.
 
 ## Configuración
 
