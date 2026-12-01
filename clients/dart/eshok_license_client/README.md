@@ -57,6 +57,21 @@ the PC service yet. Do not change the bind host or open the firewall to work
 around this. LAN/phone access belongs to a later phase with HTTPS and hardened
 network access.
 
+## Smoke test against the real local authority
+
+After the App Manager service is running on the PC and an administrator has issued a test license, set these environment variables in the same PowerShell session:
+
+```powershell
+$env:ESHOK_LICENSE_SERVER = "http://127.0.0.1:8787"
+$env:ESHOK_LICENSE_PRODUCT = "eshokfix"
+$env:ESHOK_LICENSE_PUBLIC_KEY = "<Base64 public key pinned from your trusted release record>"
+$env:ESHOK_LICENSE_ID = "<issued license ID>"
+$env:ESHOK_LICENSE_CODE = "<one-time activation code>"
+dart run bin/license_smoke.dart
+```
+
+The smoke test calls the real activate and validate endpoints, then verifies the signed cache offline without another network request. It uses an in-memory store and does not persist the activation token. It prints status only, never the activation code or token. Run it only with a dedicated test license. Do not paste secrets into shell transcripts, CI logs, or source control. The public key must come from a trusted release record, not from an untrusted response copied from the same connection.
+
 ## Host storage
 
 The SDK defines `LicenseKeyValueStore`. Production hosts must implement it with
