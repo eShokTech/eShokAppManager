@@ -216,11 +216,11 @@ class LicenseManagerPage(QWidget):
         layout.addWidget(self.issue_panel)
 
         self.activation_panel, activation_layout = self._card(
-            "Código de activación · se muestra una sola vez"
+            "Clave de licencia · se muestra una sola vez"
         )
         activation_description = QLabel(
-            "Copia este código y entrégalo al cliente por un canal privado. "
-            "No estará disponible de nuevo después de ocultarlo."
+            "Copia esta clave de 16 caracteres y entrégala al cliente por un canal privado. "
+            "No estará disponible de nuevo después de ocultarla."
         )
         activation_description.setObjectName("mutedText")
         activation_description.setWordWrap(True)
@@ -276,15 +276,43 @@ class LicenseManagerPage(QWidget):
         actions = QHBoxLayout()
         self.details_button = QPushButton("Ver detalles")
         self.details_button.clicked.connect(self.show_license_details)
+        self.reissue_key_button = QPushButton("Nueva clave")
+        self.reissue_key_button.clicked.connect(self.show_reissue_key_form)
         self.renew_button = QPushButton("Renovar")
         self.renew_button.clicked.connect(self.show_renew_form)
         self.revoke_button = QPushButton("Revocar")
         self.revoke_button.clicked.connect(self.show_revoke_form)
-        for button in (self.details_button, self.renew_button, self.revoke_button):
+        for button in (
+            self.details_button,
+            self.reissue_key_button,
+            self.renew_button,
+            self.revoke_button,
+        ):
             button.setEnabled(False)
             actions.addWidget(button)
         actions.addStretch(1)
         layout.addLayout(actions)
+
+        self.reissue_panel, reissue_layout = self._card("Generar una nueva clave de licencia")
+        reissue_description = QLabel(
+            "La clave anterior dejará de servir para nuevas activaciones. "
+            "Los dispositivos que ya están activados conservarán su token y seguirán validando normalmente."
+        )
+        reissue_description.setObjectName("mutedText")
+        reissue_description.setWordWrap(True)
+        reissue_layout.addWidget(reissue_description)
+        reissue_actions = QHBoxLayout()
+        reissue_actions.addStretch(1)
+        reissue_cancel = QPushButton("Cancelar")
+        reissue_cancel.clicked.connect(self.reissue_panel.hide)
+        self.reissue_confirm_button = QPushButton("Generar nueva clave")
+        self.reissue_confirm_button.setObjectName("primaryButton")
+        self.reissue_confirm_button.clicked.connect(self.reissue_license_key)
+        reissue_actions.addWidget(reissue_cancel)
+        reissue_actions.addWidget(self.reissue_confirm_button)
+        reissue_layout.addLayout(reissue_actions)
+        self.reissue_panel.hide()
+        layout.addWidget(self.reissue_panel)
 
         self.details_panel, details_layout = self._card("Detalles de la licencia")
         self.detail_labels: dict[str, QLabel] = {}
@@ -543,6 +571,8 @@ class LicenseManagerPage(QWidget):
         selected = self.selected_license()
         enabled = selected is not None
         self.details_button.setEnabled(enabled)
+        can_manage_key = enabled and selected.get("status") != "revoked"
+        self.reissue_key_button.setEnabled(can_manage_key)
         self.renew_button.setEnabled(
             enabled and selected.get("status") != "revoked"
         )
@@ -550,6 +580,7 @@ class LicenseManagerPage(QWidget):
             enabled and selected.get("status") != "revoked"
         )
         self.details_panel.hide()
+        self.reissue_panel.hide()
         self.renew_panel.hide()
         self.revoke_panel.hide()
 
@@ -649,7 +680,7 @@ class LicenseManagerPage(QWidget):
         finally:
             self.issue_button.setEnabled(True)
 
-        activation_code = issued.get("activation_code")
+        activation_code = issued.get("license_key") or issued.get("activation_code")
         self.refresh_all(silent=True)
         self.issue_panel.hide()
         self.issue_toggle_button.setText("Nueva licencia")
@@ -731,6 +762,46 @@ class LicenseManagerPage(QWidget):
             return
         QApplication.clipboard().setText(license_id)
         self._set_feedback("ID de licencia copiado al portapapeles.")
+
+    def show_reissue_key_form(self) -> None:
+        selected = self.selected_license()
+        if selected is None or selected.get("status") == "revoked":
+            return
+        self.reissue_panel.show()
+        self.details_panel.hide()
+        self.renew_panel.hide()
+        self.revoke_panel.hide()
+
+    def reissue_license_key(self) -> None:
+        selected = self.selected_license()
+        if selected is None or selected.get("status") == "revoked":
+            return
+        self.reissue_confirm_button.setEnabled(False)
+        try:
+            issued = self.client.reissue_license_key(
+                self.token,
+                str(selected["id"]),
+            )
+        except APIError as exc:
+            self._set_feedback(str(exc), error=True)
+        else:
+            key = issued.get("license_key") or issued.get("activation_code")
+            if not isinstance(key, str) or not key:
+                self._set_feedback(
+                    "El servidor no devolvió la nueva clave. No repitas la operación hasta revisar el detalle.",
+                    error=True,
+                )
+            else:
+                self.reissue_panel.hide()
+                self.refresh_all(silent=True)
+                self.activation_code_input.setText(key)
+                self.activation_copy_status.clear()
+                self.activation_panel.show()
+                self._set_feedback(
+                    "Nueva clave generada. La clave anterior quedó invalidada; copia y resguarda esta antes de ocultarla."
+                )
+        finally:
+            self.reissue_confirm_button.setEnabled(True)
 
     def show_renew_form(self) -> None:
         selected = self.selected_license()
