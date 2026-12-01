@@ -9,6 +9,7 @@ Plataforma central del ecosistema eShok, alojada íntegramente en la PC del admi
 - Fase 2: consola de escritorio conectada al servicio Windows existente.
 - Fase 3: autoridad local de licencias, firma Ed25519, activaciones y revocación.
 - Fase 4: módulo visual de productos y licencias en la consola de escritorio.
+- Fase 5: SDK Dart independiente para activar y validar licencias; integración con productos pendiente.
 
 ## Requisitos
 
@@ -133,6 +134,10 @@ Al emitir una licencia, el código de activación se muestra dentro de la misma 
 La emisión, los detalles, la renovación y la captura del motivo de revocación se realizan mediante formularios integrados en la misma pantalla. No se usan ventanas emergentes para flujos de trabajo; los avisos y la confirmación de una revocación sí pueden presentarse como notificaciones. La emisión permite elegir producto, titular, máximo de activaciones, permisos y vencimiento opcional. Las renovaciones generan un nuevo documento firmado. La revocación registra un motivo y se aplica a los clientes cuando vuelvan a validar online.
 
 **Regla general de interfaz:** las nuevas funciones, formularios, detalles y herramientas se integran en la ventana y el flujo de trabajo existentes. No crear ventanas nuevas para módulos o formularios; reservar los diálogos únicamente para avisos, notificaciones y confirmaciones puntuales.
+
+## Cliente de licencias (Fase 5)
+
+El SDK reutilizable vive en `clients/dart/eshok_license_client`. Es independiente de Flutter y de eShokFix; la autoridad y la clave privada permanecen en esta PC. Consulta [la guía de Fase 5](docs/PHASE-5-LICENSE-CLIENT.md). No integres el SDK en una aplicación hasta completar las pruebas contra la API local real. El servidor sigue limitado a loopback y no debe abrirse a LAN.
 
 ## Configuración
 
