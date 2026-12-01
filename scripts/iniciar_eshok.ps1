@@ -60,6 +60,12 @@ if ($EnsureService) {
             Start-Service -Name $ServiceName
         } elseif ($service.Status -eq [System.ServiceProcess.ServiceControllerStatus]::Paused) {
             Resume-Service -Name $ServiceName
+        } elseif ($service.Status -eq [System.ServiceProcess.ServiceControllerStatus]::StopPending) {
+            $service.WaitForStatus(
+                [System.ServiceProcess.ServiceControllerStatus]::Stopped,
+                [TimeSpan]::FromSeconds(30)
+            )
+            Start-Service -Name $ServiceName
         }
 
         $service = Get-Service -Name $ServiceName
@@ -103,6 +109,12 @@ try {
                 Start-Service -Name $ServiceName
             } elseif ($service.Status -eq [System.ServiceProcess.ServiceControllerStatus]::Paused) {
                 Resume-Service -Name $ServiceName
+            } elseif ($service.Status -eq [System.ServiceProcess.ServiceControllerStatus]::StopPending) {
+                $service.WaitForStatus(
+                    [System.ServiceProcess.ServiceControllerStatus]::Stopped,
+                    [TimeSpan]::FromSeconds(30)
+                )
+                Start-Service -Name $ServiceName
             }
         } else {
             Write-Status "Se necesita permiso de administrador para iniciar el servicio o dejarlo en arranque automatico. Windows mostrara la confirmacion UAC." Yellow
@@ -190,7 +202,7 @@ try {
                 foreach ($serial in $onlineSerials) {
                     & $adbPath -s $serial reverse tcp:8787 tcp:8787 | Out-Null
                     if ($LASTEXITCODE -eq 0) {
-                        Write-Status "Tunel USB listo para $serial: localhost:8787 -> PC:8787" Green
+                        Write-Status "Tunel USB listo para $($serial): localhost:8787 -> PC:8787" Green
                     } else {
                         Write-Status "No se pudo crear el tunel USB para $serial." Yellow
                     }
