@@ -50,6 +50,30 @@ function Invoke-ElevatedServiceSetup {
     }
 }
 
+function Invoke-Adb {
+    param(
+        [Parameter(Mandatory = $true)][string]$Executable,
+        [Parameter(Mandatory = $true)][string[]]$Arguments
+    )
+
+    # ADB writes its first-start daemon banner to stderr even when startup
+    # succeeds. With ErrorActionPreference=Stop, PowerShell can abort here.
+    # Temporarily collect native stderr as ordinary output and judge success
+    # exclusively by the process exit code.
+    $previousErrorActionPreference = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = "Continue"
+        $nativeOutput = @(& $Executable @Arguments 2>&1)
+        $nativeExitCode = $LASTEXITCODE
+        return [pscustomobject]@{
+            Output = $nativeOutput
+            ExitCode = $nativeExitCode
+        }
+    } finally {
+        $ErrorActionPreference = $previousErrorActionPreference
+    }
+}
+
 if ($EnsureService) {
     try {
         $service = Get-Service -Name $ServiceName -ErrorAction Stop
@@ -177,9 +201,13 @@ try {
         Write-Status "No encontre adb.exe. El servidor y el panel se iniciaran, pero la conexion USB no se configurara." Yellow
         Write-Status "Instala Android SDK Platform-Tools o agrega platform-tools al PATH." Yellow
     } else {
-        $adbOutput = @(& $adbPath devices 2>&1)
-        if ($LASTEXITCODE -ne 0) {
-            Write-Status "ADB esta instalado, pero no pudo consultar los dispositivos." Yellow
+        $devicesResult = Invoke-Adb -Executable $adbPath -Arguments @("devices")
+        $adbOutput = $devicesResult.Output
+        if ($devicesResult.ExitCode -ne 0) {
+            Write-Status "ADB esta instalado, pero no pudo consultar los dispositivos. Codigo: $($devicesResult.ExitCode)" Yellow
+            foreach ($adbLine in $adbOutput) {
+                Write-Status ([string]$adbLine) DarkGray
+            }
         } else {
             $onlineSerials = @()
             $unauthorized = @()
@@ -200,19 +228,20 @@ try {
                 }
             } else {
                 foreach ($serial in $onlineSerials) {
-                    & $adbPath -s $serial reverse tcp:8787 tcp:8787 | Out-Null
-                    if ($LASTEXITCODE -eq 0) {
+                    $reverseResult = Invoke-Adb -Executable $adbPath -Arguments @("-s", $serial, "reverse", "tcp:8787", "tcp:8787")
+                    if ($reverseResult.ExitCode -eq 0) {
                         Write-Status "Tunel USB listo para $($serial): localhost:8787 -> PC:8787" Green
 
                         $mobilePackage = "com.eshokfix.mobile"
-                        $packageInfo = @(& $adbPath -s $serial shell pm path $mobilePackage 2>&1)
+                        $packageResult = Invoke-Adb -Executable $adbPath -Arguments @("-s", $serial, "shell", "pm", "path", $mobilePackage)
+                        $packageInfo = $packageResult.Output
                         $isInstalled = (
-                            $LASTEXITCODE -eq 0 -and
+                            $packageResult.ExitCode -eq 0 -and
                             @($packageInfo | Where-Object { ([string]$_) -match '^package:' }).Count -gt 0
                         )
                         if ($isInstalled) {
-                            & $adbPath -s $serial shell monkey -p $mobilePackage -c android.intent.category.LAUNCHER 1 | Out-Null
-                            if ($LASTEXITCODE -eq 0) {
+                            $launchResult = Invoke-Adb -Executable $adbPath -Arguments @("-s", $serial, "shell", "monkey", "-p", $mobilePackage, "-c", "android.intent.category.LAUNCHER", "1")
+                            if ($launchResult.ExitCode -eq 0) {
                                 Write-Status "eShokFix Mobile abierto en el telefono $($serial)." Green
                             } else {
                                 Write-Status "El tunel USB esta listo, pero no pude abrir eShokFix Mobile en $($serial)." Yellow
