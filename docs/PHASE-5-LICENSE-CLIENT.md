@@ -45,6 +45,9 @@ durante esta fase. La conectividad desde otro dispositivo requiere un trabajo
 posterior de TLS, autenticación y endurecimiento de red.
 ## Estado de trabajo
 
+El pipeline de CI de Windows completó correctamente: 72 pruebas Python, Ruff, formato Dart, análisis estático y 13 pruebas del SDK.
+
+
 La suite automatizada cubre activación y validación, estado offline, expiración de gracia, retroceso y desfase del reloj, alteración de documentos, clave no confiable, firma de comprobante inválida, permisos, revocación, entrada de activación inválida y restricciones de transporte HTTP/HTTPS.
 
 
