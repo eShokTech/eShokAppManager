@@ -78,7 +78,8 @@ Después de instalar el servicio Windows, el arranque diario se hace desde la ca
 3. El lanzador comprueba el servicio `eShokAppManager`, lo inicia si está detenido y deja su tipo de inicio en **Automático**. Windows solo solicitará elevación UAC cuando haga falta cambiar o iniciar el servicio.
 4. Comprueba `/healthz` en `127.0.0.1:8787`.
 5. Busca `adb.exe`, detecta los dispositivos Android autorizados y configura `adb reverse tcp:8787 tcp:8787` para cada dispositivo.
-6. Abre `eshok-manager-desktop` si todavía no está abierto.
+6. Si eShokFix Mobile (`com.eshokfix.mobile`) está instalado, lo abre en cada teléfono autorizado.
+7. Abre `eshok-manager-desktop` si todavía no está abierto.
 
 El servidor permanece como servicio de Windows aunque cierres la consola. Si el teléfono no estaba conectado o todavía no había autorizado la depuración, conecta/desbloquea el dispositivo y vuelve a hacer doble clic en el lanzador para aplicar el puente USB.
 
