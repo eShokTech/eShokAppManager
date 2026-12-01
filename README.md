@@ -92,6 +92,21 @@ adb devices
 adb reverse tcp:8787 tcp:8787
 ~~~
 
+## Prueba de licencias desde redes distintas
+
+El servicio administrativo principal sigue ligado a `127.0.0.1:8787`. Para probar desde un teléfono conectado a otra Wi-Fi o a datos móviles, no cambies el host de escucha ni abras puertos en el router.
+
+1. Instala Cloudflare Tunnel en Windows si no está instalado: `winget install --id Cloudflare.cloudflared -e`.
+2. Inicia el servicio y la consola normalmente con `INICIAR_ESHOK.bat`.
+3. Ejecuta `INICIAR_ESHOK_RED_REMOTA.bat`.
+4. El lanzador inicia un gateway secundario en `127.0.0.1:8788` y abre un Quick Tunnel HTTPS temporal.
+5. Copia la URL `https://....trycloudflare.com` que aparece en la consola y guárdala desde eShokFix Mobile > Licenciamiento > Conexión del servidor. La app comprobará un desafío firmado Ed25519 antes de aceptar ese servidor.
+6. Mantén abierta la ventana del túnel mientras pruebas. Cierra con Ctrl+C para apagarlo.
+
+**Superficie publicada:** el gateway remoto solo expone salud, clave pública, desafío firmado, activación por clave comercial y validación por token. No publica inicio de sesión administrativo, productos, emisión, renovación, revocación, ni la consola. La API administrativa continúa en el puerto local 8787.
+
+**Solo para desarrollo y pruebas:** Quick Tunnels generan un nombre aleatorio temporal; cualquiera que conozca esa URL puede alcanzar los endpoints públicos de licencias mientras el túnel esté activo. No uses esta modalidad como endpoint comercial permanente ni publiques la URL. El proceso deja de funcionar al cerrar la ventana. No se modifican el firewall, NAT ni el host local del servicio.
+
 ## Consola de escritorio
 
 Con el servicio Windows iniciado, abre una terminal en el entorno virtual y ejecuta:
@@ -175,6 +190,9 @@ Variables opcionales:
 - ESHOK_APP_MANAGER_TOKEN_TTL_HOURS: vigencia de sesión, por defecto 12 horas.
 
 **Seguridad:** la consola de esta fase solo acepta HTTP en una dirección loopback (localhost, 127.0.0.1 o ::1). La API rechaza hosts no locales. No cambiar el host a 0.0.0.0 ni abrir firewall para LAN/Internet en esta versión. El acceso remoto se habilitará después de implementar TLS, MFA y endurecimiento de red. Tras cinco intentos de PIN incorrectos para una cuenta, el acceso se bloquea durante 15 minutos.
+
+- POST /api/v1/licensing/challenge: demuestra posesión de la clave privada de firma para verificar la identidad del servidor.
+- POST /api/v1/licenses/activate: activa mediante clave comercial y código de producto, sin UUID en la interfaz.
 
 ## API inicial
 
