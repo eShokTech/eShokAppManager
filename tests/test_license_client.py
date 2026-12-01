@@ -5,6 +5,7 @@ from typing import Any
 import pytest
 
 from eshok_app_manager.client import APIError, AppManagerClient
+import eshok_app_manager.licensing_dialog as licensing_dialog
 
 
 @pytest.fixture()
@@ -169,3 +170,11 @@ def test_client_rejects_unexpected_license_response_shape(
 
     with pytest.raises(APIError, match="lista de productos"):
         client.list_products("session-token")
+
+
+
+def test_license_dialog_module_loads() -> None:
+    assert licensing_dialog.LicenseManagerDialog
+    assert licensing_dialog.LicenseIssueDialog
+    assert licensing_dialog.LicenseRenewDialog
+    assert licensing_dialog.ActivationCodeDialog
