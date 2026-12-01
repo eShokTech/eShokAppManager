@@ -3,6 +3,7 @@ from __future__ import annotations
 from fastapi.testclient import TestClient
 
 from eshok_app_manager.config import Settings
+from eshok_app_manager.database import initialize
 from eshok_app_manager.key_store import Ed25519KeyStore
 from eshok_app_manager.licensing import LicenseAuthority, verify_signed_document
 from eshok_app_manager.public_license_gateway import create_public_license_app
@@ -22,6 +23,7 @@ class TestProtector:
 def test_public_gateway_only_exposes_license_activation_and_validation(tmp_path):
     settings = Settings(data_dir=tmp_path)
     key_store = Ed25519KeyStore(tmp_path / "keys", protector=TestProtector())
+    initialize(settings.database_path)
     authority = LicenseAuthority(settings.database_path, key_store)
     authority.create_product("eshokfix", "eShokFix", 7, "owner")
     issued = authority.issue_license(
