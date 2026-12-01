@@ -263,32 +263,29 @@ void main() {
     secure.close();
   });
 
-  test('rejects invalid activation input before making a network request', () async {
-    await expectLater(
-      client.activate(
-        licenseId: _licenseId,
-        activationCode: 'too-short',
-      ),
-      throwsA(
-        isA<LicenseClientException>().having(
-          (error) => error.code,
-          'code',
-          'INVALID_ACTIVATION_INPUT',
+  test(
+    'rejects invalid activation input before making a network request',
+    () async {
+      await expectLater(
+        client.activate(licenseId: _licenseId, activationCode: 'too-short'),
+        throwsA(
+          isA<LicenseClientException>().having(
+            (error) => error.code,
+            'code',
+            'INVALID_ACTIVATION_INPUT',
+          ),
         ),
-      ),
-    );
-    expect(transport.requests, isEmpty);
-  });
+      );
+      expect(transport.requests, isEmpty);
+    },
+  );
 
   test('rejects an invalid validation receipt signature', () async {
     transport.activation = _activationResponse()
       ..['receipt_signature'] = 'not-a-valid-ed25519-signature';
 
     await expectLater(
-      client.activate(
-        licenseId: _licenseId,
-        activationCode: _activationCode,
-      ),
+      client.activate(licenseId: _licenseId, activationCode: _activationCode),
       throwsA(
         isA<LicenseClientException>().having(
           (error) => error.code,
@@ -303,10 +300,7 @@ void main() {
     currentTime = DateTime.utc(2026, 12, 1, 0, 20);
 
     await expectLater(
-      client.activate(
-        licenseId: _licenseId,
-        activationCode: _activationCode,
-      ),
+      client.activate(licenseId: _licenseId, activationCode: _activationCode),
       throwsA(
         isA<LicenseClientException>().having(
           (error) => error.code,

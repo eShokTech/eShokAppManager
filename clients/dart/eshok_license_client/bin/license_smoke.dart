@@ -21,7 +21,9 @@ class _EphemeralStore implements LicenseKeyValueStore {
 
 void _requireActive(LicenseCheckResult result, String step) {
   if (!result.canUse) {
-    stderr.writeln('$step failed: ${result.status.name} (${result.message ?? "no detail"})');
+    stderr.writeln(
+      '$step failed: ${result.status.name} (${result.message ?? "no detail"})',
+    );
     exitCode = 1;
   } else {
     stdout.writeln('$step: ${result.status.name}');
@@ -30,20 +32,26 @@ void _requireActive(LicenseCheckResult result, String step) {
 
 Future<void> main() async {
   final environment = Platform.environment;
-  final baseUrl = environment['ESHOK_LICENSE_SERVER'] ?? 'http://127.0.0.1:8787';
+  final baseUrl =
+      environment['ESHOK_LICENSE_SERVER'] ?? 'http://127.0.0.1:8787';
   final productCode = environment['ESHOK_LICENSE_PRODUCT'];
   final publicKey = environment['ESHOK_LICENSE_PUBLIC_KEY'];
   final licenseId = environment['ESHOK_LICENSE_ID'];
   final activationCode = environment['ESHOK_LICENSE_CODE'];
 
   final missing = <String>[
-    if (productCode == null || productCode.trim().isEmpty) 'ESHOK_LICENSE_PRODUCT',
-    if (publicKey == null || publicKey.trim().isEmpty) 'ESHOK_LICENSE_PUBLIC_KEY',
+    if (productCode == null || productCode.trim().isEmpty)
+      'ESHOK_LICENSE_PRODUCT',
+    if (publicKey == null || publicKey.trim().isEmpty)
+      'ESHOK_LICENSE_PUBLIC_KEY',
     if (licenseId == null || licenseId.trim().isEmpty) 'ESHOK_LICENSE_ID',
-    if (activationCode == null || activationCode.trim().isEmpty) 'ESHOK_LICENSE_CODE',
+    if (activationCode == null || activationCode.trim().isEmpty)
+      'ESHOK_LICENSE_CODE',
   ];
   if (missing.isNotEmpty) {
-    stderr.writeln('Missing required environment variables: ${missing.join(", ")}');
+    stderr.writeln(
+      'Missing required environment variables: ${missing.join(", ")}',
+    );
     exitCode = 64;
     return;
   }
