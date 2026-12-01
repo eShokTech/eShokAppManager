@@ -1,0 +1,336 @@
+from __future__ import annotations
+
+import base64
+import os
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from cryptography.hazmat.primitives import serialization
+from fastapi.testclient import TestClient
+
+from eshok_app_manager.api import create_app, create_owner
+from eshok_app_manager.config import Settings
+from eshok_app_manager.database import database
+from eshok_app_manager.key_store import Ed25519KeyStore
+from eshok_app_manager.licensing import verify_license_document, verify_signed_document
+from eshok_app_manager.security import hash_pin
+
+
+class TestProtector:
+    def protect(self, value: bytes) -> bytes:
+        return b"test-protected:" + value
+
+    def unprotect(self, value: bytes) -> bytes:
+        prefix = b"test-protected:"
+        if not value.startswith(prefix):
+            raise ValueError("Invalid protected value")
+        return value[len(prefix):]
+
+
+@pytest.fixture()
+def licensing_client(tmp_path):
+    settings = Settings(data_dir=tmp_path)
+    key_store = Ed25519KeyStore(tmp_path / "keys", protector=TestProtector())
+    create_owner(settings.database_path, "owner", hash_pin("123456"))
+    with TestClient(create_app(settings, key_store=key_store)) as client:
+        login = client.post(
+            "/api/v1/auth/session",
+            json={"username": "owner", "pin": "123456"},
+        )
+        assert login.status_code == 200
+        headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+        yield client, headers, key_store, settings
+
+
+def create_product(client: TestClient, headers: dict[str, str], code: str = "eshokfix"):
+    response = client.post(
+        "/api/v1/products",
+        headers=headers,
+        json={
+            "code": code,
+            "name": "eShokFix",
+            "offline_grace_days": 7,
+        },
+    )
+    assert response.status_code == 201
+    return response.json()
+
+
+def issue_license(
+    client: TestClient,
+    headers: dict[str, str],
+    *,
+    max_activations: int = 1,
+    expires_at: datetime | None = None,
+    not_before: datetime | None = None,
+):
+    payload = {
+        "product_code": "eshokfix",
+        "subject": "Cliente de prueba",
+        "max_activations": max_activations,
+        "permissions": ["use", "updates"],
+    }
+    if expires_at is not None:
+        payload["expires_at"] = expires_at.isoformat()
+    if not_before is not None:
+        payload["not_before"] = not_before.isoformat()
+    response = client.post("/api/v1/licenses", headers=headers, json=payload)
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+def activate(
+    client: TestClient,
+    license_data: dict,
+    installation_id: str = "install-001",
+):
+    return client.post(
+        f"/api/v1/licenses/{license_data['id']}/activate",
+        json={
+            "activation_code": license_data["activation_code"],
+            "installation_id": installation_id,
+            "device_label": "PC de prueba",
+        },
+    )
+
+
+def test_products_and_license_issuance_require_admin_authentication(licensing_client):
+    client, headers, _key_store, _settings = licensing_client
+    assert client.get("/api/v1/products").status_code == 401
+    assert client.post(
+        "/api/v1/products",
+        json={"code": "eshokfix", "name": "eShokFix"},
+    ).status_code == 401
+
+    product = create_product(client, headers)
+    assert product["code"] == "eshokfix"
+    assert product["offline_grace_days"] == 7
+
+    issued = issue_license(client, headers)
+    assert issued["status"] == "active"
+    assert issued["product_code"] == "eshokfix"
+    assert issued["max_activations"] == 1
+    assert issued["activation_code"].startswith("EAM1-")
+
+    listed = client.get("/api/v1/licenses", headers=headers)
+    assert listed.status_code == 200
+    assert listed.json()[0]["id"] == issued["id"]
+    assert "activation_code" not in listed.json()[0]
+
+    details = client.get(f"/api/v1/licenses/{issued['id']}", headers=headers)
+    assert details.status_code == 200
+    assert "activation_code" not in details.json()
+
+
+def test_license_document_has_valid_ed25519_signature_and_public_key(licensing_client):
+    client, headers, _key_store, _settings = licensing_client
+    create_product(client, headers)
+    issued = issue_license(client, headers)
+    public_key_response = client.get("/api/v1/licensing/public-key")
+
+    assert public_key_response.status_code == 200
+    key_data = public_key_response.json()
+    assert key_data["algorithm"] == "Ed25519"
+    assert key_data["key_id"] == issued["key_id"]
+    assert verify_license_document(
+        issued["license_document"],
+        issued["signature"],
+        key_data["public_key"],
+    )
+
+    tampered = dict(issued["license_document"])
+    tampered["subject"] = "Titular alterado"
+    assert not verify_license_document(tampered, issued["signature"], key_data["public_key"])
+    assert not verify_license_document(
+        issued["license_document"],
+        issued["signature"],
+        base64.b64encode(b"x" * 32).decode("ascii"),
+    )
+
+
+def test_activation_and_online_validation_return_signed_document(licensing_client):
+    client, headers, _key_store, _settings = licensing_client
+    create_product(client, headers)
+    issued = issue_license(client, headers)
+
+    activation = activate(client, issued)
+    assert activation.status_code == 200, activation.text
+    activation_data = activation.json()
+    assert activation_data["activation_token"]
+    assert activation_data["license_document"]["license_id"] == issued["id"]
+    assert activation_data["offline_valid_until"]
+    assert activation_data["validation_receipt"]["installation_id"] == "install-001"
+    assert verify_signed_document(
+        activation_data["validation_receipt"],
+        activation_data["receipt_signature"],
+        activation_data["public_key"],
+    )
+    assert verify_license_document(
+        activation_data["license_document"],
+        activation_data["signature"],
+        activation_data["public_key"],
+    )
+
+    validation = client.post(
+        f"/api/v1/licenses/{issued['id']}/validate",
+        json={"activation_token": activation_data["activation_token"]},
+    )
+    assert validation.status_code == 200
+    validated = validation.json()
+    assert validated["valid"] is True
+    assert validated["status"] == "active"
+    assert validated["license_id"] == issued["id"]
+    assert validated["offline_valid_until"]
+    assert verify_signed_document(
+        validated["validation_receipt"],
+        validated["receipt_signature"],
+        validated["public_key"],
+    )
+
+
+def test_activation_limit_and_reactivation_rotate_the_activation_token(licensing_client):
+    client, headers, _key_store, _settings = licensing_client
+    create_product(client, headers)
+    issued = issue_license(client, headers, max_activations=1)
+
+    first = activate(client, issued, "install-one")
+    assert first.status_code == 200
+    first_token = first.json()["activation_token"]
+
+    second = activate(client, issued, "install-two")
+    assert second.status_code == 409
+    assert second.json()["detail"]["code"] == "ACTIVATION_LIMIT_REACHED"
+
+    same_installation = activate(client, issued, "install-one")
+    assert same_installation.status_code == 200
+    second_token = same_installation.json()["activation_token"]
+    assert second_token != first_token
+
+    old_token = client.post(
+        f"/api/v1/licenses/{issued['id']}/validate",
+        json={"activation_token": first_token},
+    )
+    new_token = client.post(
+        f"/api/v1/licenses/{issued['id']}/validate",
+        json={"activation_token": second_token},
+    )
+    assert old_token.status_code == 401
+    assert new_token.status_code == 200
+    details = client.get(f"/api/v1/licenses/{issued['id']}", headers=headers).json()
+    assert details["active_activations"] == 1
+
+
+def test_revocation_blocks_future_activation_and_validation(licensing_client):
+    client, headers, _key_store, _settings = licensing_client
+    create_product(client, headers)
+    issued = issue_license(client, headers)
+    activation = activate(client, issued)
+    token = activation.json()["activation_token"]
+
+    revoked = client.post(
+        f"/api/v1/licenses/{issued['id']}/revoke",
+        headers=headers,
+        json={"reason": "Solicitud del titular"},
+    )
+    assert revoked.status_code == 200
+    assert revoked.json()["status"] == "revoked"
+    assert revoked.json()["revocation_reason"] == "Solicitud del titular"
+
+    validation = client.post(
+        f"/api/v1/licenses/{issued['id']}/validate",
+        json={"activation_token": token},
+    )
+    assert validation.status_code == 200
+    assert validation.json()["valid"] is False
+    assert validation.json()["status"] == "revoked"
+
+    denied_activation = activate(client, issued, "new-install")
+    assert denied_activation.status_code == 409
+    assert denied_activation.json()["detail"]["code"] == "LICENSE_REVOKED"
+
+
+def test_expired_license_cannot_be_activated_and_can_be_renewed(licensing_client):
+    client, headers, _key_store, _settings = licensing_client
+    create_product(client, headers)
+    now = datetime.now(UTC)
+    issued = issue_license(
+        client,
+        headers,
+        not_before=now - timedelta(days=3),
+        expires_at=now - timedelta(days=1),
+    )
+
+    assert issued["status"] == "expired"
+    expired_activation = activate(client, issued)
+    assert expired_activation.status_code == 409
+    assert expired_activation.json()["detail"]["code"] == "LICENSE_EXPIRED"
+
+    renewal = client.post(
+        f"/api/v1/licenses/{issued['id']}/renew",
+        headers=headers,
+        json={"expires_at": (now + timedelta(days=90)).isoformat()},
+    )
+    assert renewal.status_code == 200
+    renewed = renewal.json()
+    assert renewed["status"] == "active"
+    assert renewed["license_document"]["renewed_at"]
+    key_data = client.get("/api/v1/licensing/public-key").json()
+    assert verify_license_document(
+        renewed["license_document"],
+        renewed["signature"],
+        key_data["public_key"],
+    )
+
+
+def test_signing_key_is_reused_and_missing_key_is_not_replaced(licensing_client):
+    client, _headers, key_store, settings = licensing_client
+    first = client.get("/api/v1/licensing/public-key")
+    assert first.status_code == 200
+    key_id = first.json()["key_id"]
+
+    second_store = Ed25519KeyStore(key_store.directory, protector=TestProtector())
+    assert second_store.load_or_create().key_id == key_id
+
+    key_store.path.unlink()
+    missing = client.get("/api/v1/licensing/public-key")
+    assert missing.status_code == 503
+    assert missing.json()["detail"]["code"] == "SIGNING_KEY_MISSING"
+    assert not key_store.path.exists()
+
+    with database(settings.database_path) as connection:
+        registered = connection.execute(
+            "SELECT COUNT(*) FROM license_signing_keys"
+        ).fetchone()[0]
+    assert registered == 1
+
+
+def test_database_records_phase_three_migration(licensing_client):
+    _client, _headers, _key_store, settings = licensing_client
+    with database(settings.database_path) as connection:
+        versions = [
+            row["version"]
+            for row in connection.execute(
+                "SELECT version FROM schema_migrations ORDER BY version"
+            ).fetchall()
+        ]
+        user_version = connection.execute("PRAGMA user_version").fetchone()[0]
+
+    assert versions == [1, 2]
+    assert user_version == 2
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows DPAPI and NTFS ACL are Windows-specific")
+def test_machine_dpapi_key_store_round_trips_encrypted_key(tmp_path):
+    key_store = Ed25519KeyStore(tmp_path / "protected-keys")
+    first = key_store.load_or_create()
+    raw_private = first.private_key.private_bytes(
+        encoding=serialization.Encoding.Raw,
+        format=serialization.PrivateFormat.Raw,
+        encryption_algorithm=serialization.NoEncryption(),
+    )
+
+    assert key_store.path.is_file()
+    assert key_store.path.read_bytes() != raw_private
+    second = Ed25519KeyStore(tmp_path / "protected-keys").load_or_create()
+    assert second.key_id == first.key_id
+    assert second.public_key == first.public_key

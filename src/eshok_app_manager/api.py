@@ -11,6 +11,8 @@ from pydantic import BaseModel, Field
 from . import __version__
 from .config import Settings
 from .database import database, initialize
+from .key_store import Ed25519KeyStore
+from .licensing import LicenseAuthority, LicenseAuthorityError, iso
 from .security import hash_token, issue_token, verify_pin
 
 MAX_LOGIN_ATTEMPTS = 5
@@ -28,15 +30,51 @@ class AccountView(BaseModel):
     role: str
 
 
+class ProductCreateRequest(BaseModel):
+    code: str = Field(min_length=2, max_length=64, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]+$")
+    name: str = Field(min_length=1, max_length=120)
+    offline_grace_days: int = Field(default=7, ge=0, le=30)
+
+
+class LicenseCreateRequest(BaseModel):
+    product_code: str = Field(min_length=2, max_length=64)
+    subject: str = Field(min_length=1, max_length=160)
+    max_activations: int = Field(default=1, ge=1, le=100)
+    permissions: list[str] = Field(default_factory=lambda: ["use"], max_length=50)
+    not_before: datetime | None = None
+    expires_at: datetime | None = None
+
+
+class LicenseActivationRequest(BaseModel):
+    activation_code: str = Field(min_length=20, max_length=128)
+    installation_id: str = Field(min_length=1, max_length=128)
+    device_label: str | None = Field(default=None, max_length=120)
+
+
+class LicenseValidationRequest(BaseModel):
+    activation_token: str = Field(min_length=20, max_length=256)
+
+
+class LicenseRenewRequest(BaseModel):
+    expires_at: datetime
+
+
+class LicenseRevokeRequest(BaseModel):
+    reason: str = Field(min_length=1, max_length=500)
+
+
 def utc_now() -> datetime:
     return datetime.now(UTC)
 
 
-def iso(value: datetime) -> str:
+def iso_datetime(value: datetime) -> str:
     return value.isoformat()
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None,
+    key_store: Ed25519KeyStore | None = None,
+) -> FastAPI:
     config = settings or Settings.from_env()
     initialize(config.database_path)
     app = FastAPI(
@@ -47,6 +85,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         openapi_url=None,
     )
     app.state.settings = config
+    app.state.license_authority = LicenseAuthority(
+        config.database_path,
+        key_store or Ed25519KeyStore(config.data_dir / "keys"),
+    )
 
     @app.get("/healthz")
     def health() -> dict[str, str]:
@@ -66,7 +108,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Sesión inválida",
             )
-        now = iso(utc_now())
+        now = iso_datetime(utc_now())
         with database(config.database_path) as connection:
             row = connection.execute(
                 """SELECT a.id, a.username, a.role
@@ -81,13 +123,29 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
         return dict(row)
 
+    def administrator(
+        account: dict[str, Any] = Depends(current_account),  # noqa: B008
+    ) -> dict[str, Any]:
+        if account["role"] not in {"owner", "admin"}:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Se requiere una cuenta administradora.",
+            )
+        return account
+
+    def authority_error(exc: LicenseAuthorityError) -> HTTPException:
+        return HTTPException(
+            status_code=exc.status_code,
+            detail={"code": exc.code, "message": exc.message},
+        )
+
     @app.post("/api/v1/auth/session")
     def login(payload: LoginRequest) -> dict[str, Any]:
         username = payload.username.strip()
         if not username:
             raise HTTPException(status_code=401, detail="Credenciales incorrectas")
         now = utc_now()
-        now_iso = iso(now)
+        now_iso = iso_datetime(now)
         retry_after: int | None = None
         invalid_credentials = False
         response: dict[str, Any] | None = None
@@ -114,7 +172,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     previous = attempts["failed_attempts"] if attempts else 0
                     failures = previous + 1
                     locked_until_value = (
-                        iso(now + timedelta(minutes=LOGIN_LOCKOUT_MINUTES))
+                        iso_datetime(now + timedelta(minutes=LOGIN_LOCKOUT_MINUTES))
                         if failures >= MAX_LOGIN_ATTEMPTS
                         else None
                     )
@@ -137,12 +195,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     connection.execute(
                         "INSERT INTO sessions(token_hash, account_id, created_at, expires_at) "
                         "VALUES (?, ?, ?, ?)",
-                        (hash_token(token), account["id"], now_iso, iso(expires)),
+                        (hash_token(token), account["id"], now_iso, iso_datetime(expires)),
                     )
                     response = {
                         "access_token": token,
                         "token_type": "bearer",
-                        "expires_at": iso(expires),
+                        "expires_at": iso_datetime(expires),
                         "account": {
                             "id": account["id"],
                             "username": account["username"],
@@ -187,7 +245,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             ).fetchone()[0]
             session_count = connection.execute(
                 "SELECT COUNT(*) FROM sessions WHERE expires_at > ?",
-                (iso(utc_now()),),
+                (iso_datetime(utc_now()),),
             ).fetchone()[0]
         return {
             "service": "eShok App Manager",
@@ -196,9 +254,142 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "database": "connected",
             "accounts": account_count,
             "active_sessions": session_count,
-            "server_time": iso(utc_now()),
+            "server_time": iso_datetime(utc_now()),
             "authenticated_as": account["username"],
         }
+
+    @app.get("/api/v1/licensing/public-key")
+    def licensing_public_key() -> dict[str, str]:
+        try:
+            return app.state.license_authority.public_key()
+        except LicenseAuthorityError as exc:
+            raise authority_error(exc) from exc
+
+    @app.get("/api/v1/products")
+    def products(
+        account: dict[str, Any] = Depends(administrator),  # noqa: B008
+    ) -> list[dict[str, Any]]:
+        return app.state.license_authority.list_products()
+
+    @app.post("/api/v1/products", status_code=status.HTTP_201_CREATED)
+    def create_product(
+        payload: ProductCreateRequest,
+        account: dict[str, Any] = Depends(administrator),  # noqa: B008
+    ) -> dict[str, Any]:
+        try:
+            return app.state.license_authority.create_product(
+                payload.code,
+                payload.name,
+                payload.offline_grace_days,
+                account["username"],
+            )
+        except LicenseAuthorityError as exc:
+            raise authority_error(exc) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.get("/api/v1/licenses")
+    def licenses(
+        account: dict[str, Any] = Depends(administrator),  # noqa: B008
+    ) -> list[dict[str, Any]]:
+        return app.state.license_authority.list_licenses()
+
+    @app.post("/api/v1/licenses", status_code=status.HTTP_201_CREATED)
+    def issue_license(
+        payload: LicenseCreateRequest,
+        account: dict[str, Any] = Depends(administrator),  # noqa: B008
+    ) -> dict[str, Any]:
+        try:
+            if payload.not_before is not None:
+                iso(payload.not_before)
+            if payload.expires_at is not None:
+                iso(payload.expires_at)
+            return app.state.license_authority.issue_license(
+                payload.product_code,
+                payload.subject,
+                payload.max_activations,
+                payload.permissions,
+                payload.not_before,
+                payload.expires_at,
+                account["username"],
+            )
+        except LicenseAuthorityError as exc:
+            raise authority_error(exc) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.get("/api/v1/licenses/{license_id}")
+    def get_license(
+        license_id: str,
+        account: dict[str, Any] = Depends(administrator),  # noqa: B008
+    ) -> dict[str, Any]:
+        try:
+            return app.state.license_authority.get_license(license_id)
+        except LicenseAuthorityError as exc:
+            raise authority_error(exc) from exc
+
+    @app.post("/api/v1/licenses/{license_id}/activate")
+    def activate_license(
+        license_id: str,
+        payload: LicenseActivationRequest,
+    ) -> dict[str, Any]:
+        try:
+            return app.state.license_authority.activate(
+                license_id,
+                payload.activation_code,
+                payload.installation_id,
+                payload.device_label,
+            )
+        except LicenseAuthorityError as exc:
+            raise authority_error(exc) from exc
+
+    @app.post("/api/v1/licenses/{license_id}/validate")
+    def validate_license(
+        license_id: str,
+        payload: LicenseValidationRequest,
+    ) -> dict[str, Any]:
+        try:
+            return app.state.license_authority.validate_activation(
+                license_id,
+                payload.activation_token,
+            )
+        except LicenseAuthorityError as exc:
+            raise authority_error(exc) from exc
+
+    @app.post("/api/v1/licenses/{license_id}/renew")
+    def renew_license(
+        license_id: str,
+        payload: LicenseRenewRequest,
+        account: dict[str, Any] = Depends(administrator),  # noqa: B008
+    ) -> dict[str, Any]:
+        try:
+            iso(payload.expires_at)
+            return app.state.license_authority.renew_license(
+                license_id,
+                payload.expires_at,
+                account["username"],
+            )
+        except LicenseAuthorityError as exc:
+            raise authority_error(exc) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.post("/api/v1/licenses/{license_id}/revoke")
+    def revoke_license(
+        license_id: str,
+        payload: LicenseRevokeRequest,
+        account: dict[str, Any] = Depends(administrator),  # noqa: B008
+    ) -> dict[str, Any]:
+        try:
+            return app.state.license_authority.revoke_license(
+                license_id,
+                payload.reason,
+                account["username"],
+            )
+        except LicenseAuthorityError as exc:
+            raise authority_error(exc) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     return app
 
@@ -223,7 +414,7 @@ def create_owner(path: Path, username: str, pin_hash: str) -> None:
                 normalized_username,
                 pin_hash,
                 "owner",
-                iso(utc_now()),
+                iso_datetime(utc_now()),
             ),
         )
 
