@@ -339,7 +339,10 @@ class LicenseManagerPage(QWidget):
             ("issued", "Emitida"),
             ("starts", "Válida desde"),
             ("expires", "Vencimiento"),
-            ("activations", "Activaciones"),
+            ("activations", "Activaciones / equipos"),
+            ("branches", "Sucursales activas"),
+            ("branch_capacity", "Capacidad por sucursal"),
+            ("branch_names", "Sucursales registradas"),
             ("permissions", "Permisos"),
             ("key_id", "Identificador de firma"),
             ("revocation_reason", "Motivo de revocación"),
@@ -774,8 +777,27 @@ class LicenseManagerPage(QWidget):
             "starts": _format_datetime(details.get("not_before")),
             "expires": _format_datetime(details.get("expires_at")),
             "activations": (
-                f"{details.get('active_activations', 0)} / "
-                f"{details.get('max_activations', 1)}"
+                f"{details.get('active_devices', 0)} / "
+                f"{details.get('branch_limit', 1) * details.get('devices_per_branch', 1)} equipos"
+                if details.get("product_code") == "eshokfix"
+                else f"{details.get('active_activations', 0)} / {details.get('max_activations', 1)}"
+            ),
+            "branches": (
+                f"{details.get('active_branches', 0)} / {details.get('branch_limit', 1)}"
+                if details.get("product_code") == "eshokfix" else "No aplica"
+            ),
+            "branch_capacity": (
+                f"{details.get('devices_per_branch', 1)} equipos por sucursal"
+                if details.get("product_code") == "eshokfix" else "No aplica"
+            ),
+            "branch_names": (
+                ", ".join(
+                    str(branch.get("name", "Sucursal"))
+                    + (" (pendiente)" if branch.get("status") == "pending" else "")
+                    + (" (deshabilitada)" if branch.get("status") == "disabled" else "")
+                    for branch in details.get("enterprise_branches", [])
+                ) or "Sin sucursales"
+                if details.get("product_code") == "eshokfix" else "No aplica"
             ),
             "permissions": ", ".join(
                 str(value) for value in document.get("permissions", [])
