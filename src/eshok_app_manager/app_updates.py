@@ -92,39 +92,15 @@ def latest_mobile_release(token: str) -> dict[str, Any]:
         "version": version,
         "version_code": int(match.group(1)),
         "asset_size": size,
+        "asset_api_url": asset_url,
         "download_url": "/api/v1/apps/eshokfix/updates/latest/apk",
     }
 
 
 def download_latest_mobile_apk(token: str, destination: Path) -> Path:
     metadata = latest_mobile_release(token)
-    # Re-fetch the release to obtain the API asset URL without trusting a URL
-    # supplied by the mobile client.
     request = _github_request(
-        GITHUB_RELEASE_URL,
-        token.strip(),
-        "application/vnd.github+json",
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=20) as response:
-            payload = json.loads(response.read().decode("utf-8"))
-    except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, json.JSONDecodeError) as exc:
-        raise AppUpdateError("No se pudo recuperar la publicación para descargar el APK.") from exc
-
-    assets = payload.get("assets") if isinstance(payload, dict) else None
-    asset = next(
-        (
-            item
-            for item in assets or []
-            if isinstance(item, dict) and item.get("name") == APK_ASSET_NAME
-        ),
-        None,
-    )
-    if not isinstance(asset, dict) or not isinstance(asset.get("url"), str):
-        raise AppUpdateError("No se encontró el APK de la publicación más reciente.")
-
-    request = _github_request(
-        asset["url"],
+        metadata["asset_api_url"],
         token.strip(),
         "application/octet-stream",
     )
@@ -147,8 +123,6 @@ def download_latest_mobile_apk(token: str, destination: Path) -> Path:
         return destination
     except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, OSError) as exc:
         temporary.unlink(missing_ok=True)
-        if isinstance(exc, AppUpdateError):
-            raise
         raise AppUpdateError("No se pudo descargar el APK desde GitHub.") from exc
     except AppUpdateError:
         temporary.unlink(missing_ok=True)
