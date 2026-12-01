@@ -203,6 +203,23 @@ try {
                     & $adbPath -s $serial reverse tcp:8787 tcp:8787 | Out-Null
                     if ($LASTEXITCODE -eq 0) {
                         Write-Status "Tunel USB listo para $($serial): localhost:8787 -> PC:8787" Green
+
+                        $mobilePackage = "com.eshokfix.mobile"
+                        $packageInfo = @(& $adbPath -s $serial shell pm path $mobilePackage 2>&1)
+                        $isInstalled = (
+                            $LASTEXITCODE -eq 0 -and
+                            @($packageInfo | Where-Object { ([string]$_) -match '^package:' }).Count -gt 0
+                        )
+                        if ($isInstalled) {
+                            & $adbPath -s $serial shell monkey -p $mobilePackage -c android.intent.category.LAUNCHER 1 | Out-Null
+                            if ($LASTEXITCODE -eq 0) {
+                                Write-Status "eShokFix Mobile abierto en el telefono $($serial)." Green
+                            } else {
+                                Write-Status "El tunel USB esta listo, pero no pude abrir eShokFix Mobile en $($serial)." Yellow
+                            }
+                        } else {
+                            Write-Status "eShokFix Mobile no esta instalado en $($serial); instala el APK y vuelve a iniciar." Yellow
+                        }
                     } else {
                         Write-Status "No se pudo crear el tunel USB para $serial." Yellow
                     }
