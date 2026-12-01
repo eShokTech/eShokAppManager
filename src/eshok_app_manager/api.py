@@ -15,6 +15,7 @@ from .config import Settings
 from .database import database, initialize
 from .key_store import Ed25519KeyStore
 from .licensing import LicenseAuthority, LicenseAuthorityError, iso
+from .enterprise_licensing import EnterpriseLicenseService
 from .security import hash_token, issue_token, verify_pin
 
 MAX_LOGIN_ATTEMPTS = 5
@@ -42,9 +43,11 @@ class LicenseCreateRequest(BaseModel):
     product_code: str = Field(min_length=2, max_length=64)
     subject: str = Field(min_length=1, max_length=160)
     max_activations: int = Field(default=1, ge=1, le=100)
-    permissions: list[str] = Field(default_factory=lambda: ["use"], max_length=50)
+    permissions: list[str] = Field(default_factory=lambda: ["use", "updates"], max_length=50)
     not_before: datetime | None = None
     expires_at: datetime | None = None
+    branch_limit: int = Field(default=1, ge=1, le=100)
+    devices_per_branch: int = Field(default=1, ge=1, le=100)
 
 
 class LicenseActivationRequest(BaseModel):
@@ -66,6 +69,36 @@ class LicenseChallengeRequest(BaseModel):
 
 class LicenseValidationRequest(BaseModel):
     activation_token: str = Field(min_length=20, max_length=256)
+
+
+class EnterprisePrimaryActivationRequest(BaseModel):
+    product_code: str = Field(default="eshokfix", min_length=2, max_length=64)
+    license_key: str = Field(min_length=20, max_length=40)
+    installation_id: str = Field(min_length=1, max_length=128)
+    device_label: str = Field(default="Dispositivo principal", max_length=120)
+    branch_name: str = Field(default="Sucursal principal", min_length=1, max_length=120)
+
+
+class EnterpriseInvitationRequest(BaseModel):
+    activation_token: str = Field(min_length=32, max_length=256)
+    branch_name: str = Field(default="Sucursal secundaria", max_length=120)
+    branch_id: str | None = Field(default=None, max_length=64)
+    expires_hours: int = Field(default=24, ge=1, le=72)
+
+
+class EnterpriseJoinRequest(BaseModel):
+    invitation_code: str = Field(min_length=20, max_length=64)
+    installation_id: str = Field(min_length=1, max_length=128)
+    device_label: str = Field(default="Dispositivo", max_length=120)
+
+
+class EnterpriseVerifyRequest(BaseModel):
+    activation_token: str = Field(min_length=32, max_length=256)
+    installation_id: str = Field(min_length=1, max_length=128)
+
+
+class EnterpriseRevokeRequest(BaseModel):
+    reason: str = Field(min_length=1, max_length=500)
 
 
 class LicenseRenewRequest(BaseModel):
@@ -101,6 +134,10 @@ def create_app(
     app.state.license_authority = LicenseAuthority(
         config.database_path,
         key_store or Ed25519KeyStore(config.data_dir / "keys"),
+    )
+    app.state.enterprise_licenses = EnterpriseLicenseService(
+        config.database_path,
+        app.state.license_authority,
     )
 
     @app.get("/healthz")
@@ -363,6 +400,8 @@ def create_app(
                 payload.not_before,
                 payload.expires_at,
                 account["username"],
+                payload.branch_limit,
+                payload.devices_per_branch,
             )
         except LicenseAuthorityError as exc:
             raise authority_error(exc) from exc
@@ -375,7 +414,89 @@ def create_app(
         account: dict[str, Any] = Depends(administrator),  # noqa: B008
     ) -> dict[str, Any]:
         try:
-            return app.state.license_authority.get_license(license_id)
+            details = app.state.license_authority.get_license(license_id)
+            details["enterprise_branches"] = app.state.enterprise_licenses.topology(license_id)
+            return details
+        except LicenseAuthorityError as exc:
+            raise authority_error(exc) from exc
+
+    @app.post("/api/v1/licenses/activate-primary")
+    def activate_enterprise_primary(
+        payload: EnterprisePrimaryActivationRequest,
+    ) -> dict[str, Any]:
+        try:
+            return app.state.enterprise_licenses.activate_primary(
+                payload.product_code,
+                payload.license_key,
+                payload.installation_id,
+                payload.device_label,
+                payload.branch_name,
+            )
+        except LicenseAuthorityError as exc:
+            raise authority_error(exc) from exc
+
+    @app.post("/api/v1/licenses/invitations")
+    def create_enterprise_invitation(
+        payload: EnterpriseInvitationRequest,
+    ) -> dict[str, Any]:
+        try:
+            return app.state.enterprise_licenses.create_invitation(
+                payload.activation_token,
+                payload.branch_name,
+                payload.expires_hours,
+                payload.branch_id,
+            )
+        except LicenseAuthorityError as exc:
+            raise authority_error(exc) from exc
+
+    @app.post("/api/v1/licenses/join")
+    def join_enterprise_branch(
+        payload: EnterpriseJoinRequest,
+    ) -> dict[str, Any]:
+        try:
+            return app.state.enterprise_licenses.join_branch(
+                payload.invitation_code,
+                payload.installation_id,
+                payload.device_label,
+            )
+        except LicenseAuthorityError as exc:
+            raise authority_error(exc) from exc
+
+    @app.post("/api/v1/licenses/verify")
+    def verify_enterprise_device(
+        payload: EnterpriseVerifyRequest,
+    ) -> dict[str, Any]:
+        try:
+            return app.state.enterprise_licenses.verify(
+                payload.activation_token,
+                payload.installation_id,
+            )
+        except LicenseAuthorityError as exc:
+            raise authority_error(exc) from exc
+
+    @app.post("/api/v1/licenses/{license_id}/branches/{branch_id}/revoke", status_code=204)
+    def revoke_enterprise_branch(
+        license_id: str,
+        branch_id: str,
+        account: dict[str, Any] = Depends(administrator),  # noqa: B008
+    ) -> None:
+        try:
+            app.state.enterprise_licenses.revoke_branch(
+                license_id, branch_id, account["username"]
+            )
+        except LicenseAuthorityError as exc:
+            raise authority_error(exc) from exc
+
+    @app.post("/api/v1/licenses/{license_id}/devices/{device_id}/revoke", status_code=204)
+    def revoke_enterprise_device(
+        license_id: str,
+        device_id: str,
+        account: dict[str, Any] = Depends(administrator),  # noqa: B008
+    ) -> None:
+        try:
+            app.state.enterprise_licenses.revoke_device(
+                license_id, device_id, account["username"]
+            )
         except LicenseAuthorityError as exc:
             raise authority_error(exc) from exc
 
