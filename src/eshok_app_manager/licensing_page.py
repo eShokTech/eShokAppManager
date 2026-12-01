@@ -78,7 +78,6 @@ class LicenseManagerPage(QWidget):
         self.on_back = on_back
         self.products: list[dict[str, Any]] = []
         self.licenses: list[dict[str, Any]] = []
-        self._selected_details: dict[str, Any] | None = None
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -421,8 +420,7 @@ class LicenseManagerPage(QWidget):
             self.products = self.client.list_products(self.token)
             self.licenses = self.client.list_licenses(self.token)
         except APIError as exc:
-            if not silent:
-                self._set_feedback(str(exc), error=True)
+            self._set_feedback(str(exc), error=True)
             return
 
         self.populate_products()
@@ -532,6 +530,9 @@ class LicenseManagerPage(QWidget):
         self.revoke_button.setEnabled(
             enabled and selected.get("status") != "revoked"
         )
+        self.details_panel.hide()
+        self.renew_panel.hide()
+        self.revoke_panel.hide()
 
     def toggle_issue_form(self) -> None:
         visible = not self.issue_panel.isVisible()
@@ -697,7 +698,6 @@ class LicenseManagerPage(QWidget):
         }
         for key, value in values.items():
             self.detail_labels[key].setText(value)
-        self._selected_details = details
         self.details_panel.show()
         self.renew_panel.hide()
         self.revoke_panel.hide()
