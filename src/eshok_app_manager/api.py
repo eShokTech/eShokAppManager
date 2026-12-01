@@ -58,6 +58,10 @@ class LicenseKeyActivationRequest(BaseModel):
     device_label: str | None = Field(default=None, max_length=120)
 
 
+class LicenseChallengeRequest(BaseModel):
+    nonce: str = Field(min_length=32, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")
+
+
 class LicenseValidationRequest(BaseModel):
     activation_token: str = Field(min_length=20, max_length=256)
 
@@ -269,6 +273,13 @@ def create_app(
     def licensing_public_key() -> dict[str, str]:
         try:
             return app.state.license_authority.public_key()
+        except LicenseAuthorityError as exc:
+            raise authority_error(exc) from exc
+
+    @app.post("/api/v1/licensing/challenge")
+    def licensing_challenge(payload: LicenseChallengeRequest) -> dict[str, Any]:
+        try:
+            return app.state.license_authority.sign_server_challenge(payload.nonce)
         except LicenseAuthorityError as exc:
             raise authority_error(exc) from exc
 
