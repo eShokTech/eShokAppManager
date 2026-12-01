@@ -79,8 +79,7 @@ def test_client_bypasses_system_proxy_settings() -> None:
         for handler in client._opener.handlers
         if handler.__class__.__name__ == "ProxyHandler"
     ]
-    assert len(proxy_handlers) == 1
-    assert proxy_handlers[0].proxies == {}
+    assert proxy_handlers == []
 
 
 def test_login_posts_credentials_and_returns_session() -> None:
