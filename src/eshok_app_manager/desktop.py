@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 )
 
 from .client import APIError, AppManagerClient, AuthSession
+from .licensing_dialog import LicenseManagerDialog
 from .config import Settings
 
 
@@ -268,11 +269,14 @@ class DesktopWindow(QMainWindow):
 
         self.status_pill = QLabel("CONSULTANDO")
         self.status_pill.setObjectName("statusWarning")
+        self.licenses_button = QPushButton("Licencias")
+        self.licenses_button.clicked.connect(self.open_license_manager)
         self.refresh_button = QPushButton("Actualizar")
         self.refresh_button.clicked.connect(self.refresh_dashboard)
         self.logout_button = QPushButton("Cerrar sesión")
         self.logout_button.clicked.connect(self.handle_logout)
         top_layout.addWidget(self.status_pill)
+        top_layout.addWidget(self.licenses_button)
         top_layout.addWidget(self.refresh_button)
         top_layout.addWidget(self.logout_button)
         layout.addWidget(top_bar)
@@ -382,6 +386,16 @@ class DesktopWindow(QMainWindow):
             self.refresh_dashboard()
             if self.session is not None:
                 self.refresh_timer.start()
+
+    def open_license_manager(self) -> None:
+        if self.session is None:
+            return
+        dialog = LicenseManagerDialog(
+            self.client,
+            self.session.access_token,
+            self,
+        )
+        dialog.exec()
 
     def refresh_dashboard(self) -> None:
         if self.session is None:
