@@ -1,0 +1,792 @@
+from __future__ import annotations
+
+import re
+from collections.abc import Callable
+from datetime import date, datetime, time, timedelta
+from typing import Any
+
+from PySide6.QtCore import QDate, Qt
+from PySide6.QtWidgets import (
+    QApplication,
+    QCheckBox,
+    QComboBox,
+    QDateEdit,
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QLineEdit,
+    QMessageBox,
+    QPushButton,
+    QScrollArea,
+    QSpinBox,
+    QTableWidget,
+    QTableWidgetItem,
+    QTabWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+from .client import APIError, AppManagerClient
+
+_STATUS_LABELS = {
+    "active": "Activa",
+    "pending": "Pendiente",
+    "expired": "Vencida",
+    "revoked": "Revocada",
+    "suspended": "Suspendida",
+}
+
+
+def _format_datetime(value: object) -> str:
+    if not isinstance(value, str) or not value:
+        return "Sin vencimiento"
+    try:
+        parsed = datetime.fromisoformat(value)
+        if parsed.tzinfo is not None:
+            parsed = parsed.astimezone()
+        return parsed.strftime("%d/%m/%Y %H:%M")
+    except ValueError:
+        return value
+
+
+def _expiry_from_date(value: QDate) -> str:
+    selected = date.fromisoformat(value.toString(Qt.DateFormat.ISODate))
+    local_timezone = datetime.now().astimezone().tzinfo
+    expiration = datetime.combine(
+        selected,
+        time(hour=23, minute=59, second=59),
+        tzinfo=local_timezone,
+    )
+    return expiration.isoformat()
+
+
+class LicenseManagerPage(QWidget):
+    """Inline product and license management page inside the main application window."""
+
+    def __init__(
+        self,
+        client: AppManagerClient,
+        token: str,
+        on_back: Callable[[], None],
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.client = client
+        self.token = token
+        self.on_back = on_back
+        self.products: list[dict[str, Any]] = []
+        self.licenses: list[dict[str, Any]] = []
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        content = QWidget()
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(28, 25, 28, 25)
+        layout.setSpacing(16)
+
+        header = QFrame()
+        header.setObjectName("topBar")
+        header_layout = QHBoxLayout(header)
+        header_layout.setContentsMargins(18, 12, 18, 12)
+        back_button = QPushButton("← Resumen")
+        back_button.clicked.connect(self.on_back)
+        brand_column = QVBoxLayout()
+        brand = QLabel("eShok App Manager")
+        brand.setObjectName("sectionTitle")
+        subtitle = QLabel("Centro de administración local")
+        subtitle.setObjectName("mutedText")
+        brand_column.addWidget(brand)
+        brand_column.addWidget(subtitle)
+        header_layout.addWidget(back_button)
+        header_layout.addSpacing(8)
+        header_layout.addLayout(brand_column)
+        header_layout.addStretch(1)
+        self.refresh_button = QPushButton("Actualizar")
+        self.refresh_button.clicked.connect(self.refresh_all)
+        header_layout.addWidget(self.refresh_button)
+        layout.addWidget(header)
+
+        title = QLabel("Productos y licencias")
+        title.setObjectName("pageTitle")
+        description = QLabel(
+            "Administra productos, emite licencias y controla sus activaciones "
+            "desde esta misma pantalla."
+        )
+        description.setObjectName("mutedText")
+        layout.addWidget(title)
+        layout.addWidget(description)
+
+        self.tabs = QTabWidget()
+        self.tabs.addTab(self._build_licenses_tab(), "Licencias")
+        self.tabs.addTab(self._build_products_tab(), "Productos")
+        layout.addWidget(self.tabs)
+
+        self.feedback_label = QLabel("")
+        self.feedback_label.setObjectName("mutedText")
+        self.feedback_label.setWordWrap(True)
+        layout.addWidget(self.feedback_label)
+        layout.addStretch(1)
+
+        scroll.setWidget(content)
+        outer.addWidget(scroll)
+        self.refresh_all(silent=True)
+
+    @staticmethod
+    def _card(title: str) -> tuple[QFrame, QVBoxLayout]:
+        frame = QFrame()
+        frame.setObjectName("metricCard")
+        layout = QVBoxLayout(frame)
+        layout.setContentsMargins(16, 13, 16, 13)
+        layout.setSpacing(8)
+        heading = QLabel(title)
+        heading.setObjectName("sectionTitle")
+        layout.addWidget(heading)
+        return frame, layout
+
+    def _build_licenses_tab(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(8, 14, 8, 8)
+        layout.setSpacing(12)
+
+        toolbar = QHBoxLayout()
+        self.license_search = QLineEdit()
+        self.license_search.setPlaceholderText(
+            "Buscar por producto, titular o estado..."
+        )
+        self.license_search.textChanged.connect(self.filter_licenses)
+        toolbar.addWidget(self.license_search, 1)
+        self.issue_toggle_button = QPushButton("Nueva licencia")
+        self.issue_toggle_button.setObjectName("primaryButton")
+        self.issue_toggle_button.clicked.connect(self.toggle_issue_form)
+        toolbar.addWidget(self.issue_toggle_button)
+        layout.addLayout(toolbar)
+
+        self.issue_panel, issue_layout = self._card("Emitir nueva licencia")
+        issue_grid = QGridLayout()
+        self.issue_product_input = QComboBox()
+        self.issue_subject_input = QLineEdit()
+        self.issue_subject_input.setMaxLength(160)
+        self.issue_subject_input.setPlaceholderText("Nombre del cliente o empresa")
+        self.issue_activations_input = QSpinBox()
+        self.issue_activations_input.setRange(1, 100)
+        self.issue_activations_input.setValue(1)
+        self.issue_permissions_input = QLineEdit("use,updates")
+        self.issue_permissions_input.setPlaceholderText("use,updates")
+        self.issue_no_expiry_input = QCheckBox(
+            "La licencia no tendrá fecha de vencimiento"
+        )
+        self.issue_expiry_input = QDateEdit(QDate.currentDate().addYears(1))
+        self.issue_expiry_input.setCalendarPopup(True)
+        self.issue_expiry_input.setDisplayFormat("dd/MM/yyyy")
+        self.issue_expiry_input.setMinimumDate(QDate.currentDate().addDays(1))
+        self.issue_no_expiry_input.toggled.connect(
+            self.issue_expiry_input.setDisabled
+        )
+
+        issue_grid.addWidget(QLabel("Producto"), 0, 0)
+        issue_grid.addWidget(self.issue_product_input, 1, 0)
+        issue_grid.addWidget(QLabel("Titular"), 0, 1)
+        issue_grid.addWidget(self.issue_subject_input, 1, 1)
+        issue_grid.addWidget(QLabel("Activaciones"), 0, 2)
+        issue_grid.addWidget(self.issue_activations_input, 1, 2)
+        issue_grid.addWidget(QLabel("Permisos"), 2, 0)
+        issue_grid.addWidget(self.issue_permissions_input, 3, 0, 1, 2)
+        issue_grid.addWidget(self.issue_no_expiry_input, 2, 2)
+        issue_grid.addWidget(QLabel("Válida hasta"), 4, 0)
+        issue_grid.addWidget(self.issue_expiry_input, 5, 0)
+        issue_layout.addLayout(issue_grid)
+
+        issue_actions = QHBoxLayout()
+        issue_actions.addStretch(1)
+        cancel_issue = QPushButton("Cancelar")
+        cancel_issue.clicked.connect(self.toggle_issue_form)
+        self.issue_button = QPushButton("Emitir licencia")
+        self.issue_button.setObjectName("primaryButton")
+        self.issue_button.clicked.connect(self.issue_license)
+        issue_actions.addWidget(cancel_issue)
+        issue_actions.addWidget(self.issue_button)
+        issue_layout.addLayout(issue_actions)
+        self.issue_panel.hide()
+        layout.addWidget(self.issue_panel)
+
+        self.activation_panel, activation_layout = self._card(
+            "Código de activación · se muestra una sola vez"
+        )
+        activation_description = QLabel(
+            "Copia este código y entrégalo al cliente por un canal privado. "
+            "No estará disponible de nuevo después de ocultarlo."
+        )
+        activation_description.setObjectName("mutedText")
+        activation_description.setWordWrap(True)
+        activation_layout.addWidget(activation_description)
+        activation_row = QHBoxLayout()
+        self.activation_code_input = QLineEdit()
+        self.activation_code_input.setReadOnly(True)
+        self.activation_code_input.setCursorPosition(0)
+        copy_button = QPushButton("Copiar código")
+        copy_button.setObjectName("primaryButton")
+        copy_button.clicked.connect(self.copy_activation_code)
+        hide_code_button = QPushButton("Ocultar código")
+        hide_code_button.clicked.connect(self.hide_activation_code)
+        activation_row.addWidget(self.activation_code_input, 1)
+        activation_row.addWidget(copy_button)
+        activation_row.addWidget(hide_code_button)
+        activation_layout.addLayout(activation_row)
+        self.activation_copy_status = QLabel("")
+        self.activation_copy_status.setObjectName("mutedText")
+        activation_layout.addWidget(self.activation_copy_status)
+        self.activation_panel.hide()
+        layout.addWidget(self.activation_panel)
+
+        self.license_table = QTableWidget(0, 6)
+        self.license_table.setHorizontalHeaderLabels(
+            ["Producto", "Titular", "Estado", "Activaciones", "Emitida", "Vencimiento"]
+        )
+        self.license_table.setSelectionBehavior(
+            QTableWidget.SelectionBehavior.SelectRows
+        )
+        self.license_table.setSelectionMode(
+            QTableWidget.SelectionMode.SingleSelection
+        )
+        self.license_table.setEditTriggers(
+            QTableWidget.EditTrigger.NoEditTriggers
+        )
+        self.license_table.verticalHeader().setVisible(False)
+        self.license_table.horizontalHeader().setSectionResizeMode(
+            QHeaderView.ResizeMode.Stretch
+        )
+        self.license_table.setMinimumHeight(210)
+        self.license_table.itemSelectionChanged.connect(self.update_action_state)
+        layout.addWidget(self.license_table)
+
+        actions = QHBoxLayout()
+        self.details_button = QPushButton("Ver detalles")
+        self.details_button.clicked.connect(self.show_license_details)
+        self.renew_button = QPushButton("Renovar")
+        self.renew_button.clicked.connect(self.show_renew_form)
+        self.revoke_button = QPushButton("Revocar")
+        self.revoke_button.clicked.connect(self.show_revoke_form)
+        for button in (self.details_button, self.renew_button, self.revoke_button):
+            button.setEnabled(False)
+            actions.addWidget(button)
+        actions.addStretch(1)
+        layout.addLayout(actions)
+
+        self.details_panel, details_layout = self._card("Detalles de la licencia")
+        self.detail_labels: dict[str, QLabel] = {}
+        detail_grid = QGridLayout()
+        detail_fields = (
+            ("product", "Producto"),
+            ("subject", "Titular"),
+            ("status", "Estado"),
+            ("issued", "Emitida"),
+            ("starts", "Válida desde"),
+            ("expires", "Vencimiento"),
+            ("activations", "Activaciones"),
+            ("permissions", "Permisos"),
+            ("key_id", "Identificador de firma"),
+            ("revocation_reason", "Motivo de revocación"),
+        )
+        for index, (key, label_text) in enumerate(detail_fields):
+            row, column = divmod(index, 2)
+            label = QLabel("—")
+            label.setTextInteractionFlags(
+                Qt.TextInteractionFlag.TextSelectableByMouse
+            )
+            detail_grid.addWidget(QLabel(f"{label_text}:"), row, column * 2)
+            detail_grid.addWidget(label, row, column * 2 + 1)
+            self.detail_labels[key] = label
+        details_layout.addLayout(detail_grid)
+        self.details_panel.hide()
+        layout.addWidget(self.details_panel)
+
+        self.renew_panel, renew_layout = self._card("Renovar licencia")
+        renew_row = QHBoxLayout()
+        renew_row.addWidget(QLabel("Nueva fecha de vencimiento"))
+        self.renew_expiry_input = QDateEdit()
+        self.renew_expiry_input.setCalendarPopup(True)
+        self.renew_expiry_input.setDisplayFormat("dd/MM/yyyy")
+        self.renew_expiry_input.setMinimumDate(QDate.currentDate().addDays(1))
+        renew_row.addWidget(self.renew_expiry_input)
+        renew_row.addStretch(1)
+        self.renew_confirm_button = QPushButton("Confirmar renovación")
+        self.renew_confirm_button.setObjectName("primaryButton")
+        self.renew_confirm_button.clicked.connect(self.renew_license)
+        renew_cancel = QPushButton("Cancelar")
+        renew_cancel.clicked.connect(self.renew_panel.hide)
+        renew_row.addWidget(renew_cancel)
+        renew_row.addWidget(self.renew_confirm_button)
+        renew_layout.addLayout(renew_row)
+        self.renew_panel.hide()
+        layout.addWidget(self.renew_panel)
+
+        self.revoke_panel, revoke_layout = self._card("Revocar licencia")
+        revoke_description = QLabel(
+            "La revocación se aplicará cuando el cliente vuelva a validar online."
+        )
+        revoke_description.setObjectName("mutedText")
+        revoke_description.setWordWrap(True)
+        revoke_layout.addWidget(revoke_description)
+        revoke_row = QHBoxLayout()
+        self.revoke_reason_input = QLineEdit()
+        self.revoke_reason_input.setMaxLength(500)
+        self.revoke_reason_input.setPlaceholderText("Motivo de la revocación")
+        self.revoke_confirm_button = QPushButton("Confirmar revocación")
+        self.revoke_confirm_button.setObjectName("primaryButton")
+        self.revoke_confirm_button.clicked.connect(self.revoke_license)
+        revoke_cancel = QPushButton("Cancelar")
+        revoke_cancel.clicked.connect(self.revoke_panel.hide)
+        revoke_row.addWidget(self.revoke_reason_input, 1)
+        revoke_row.addWidget(revoke_cancel)
+        revoke_row.addWidget(self.revoke_confirm_button)
+        revoke_layout.addLayout(revoke_row)
+        self.revoke_panel.hide()
+        layout.addWidget(self.revoke_panel)
+
+        return page
+
+    def _build_products_tab(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(8, 14, 8, 8)
+        layout.setSpacing(12)
+
+        self.product_form_panel, form_layout = self._card("Registrar producto")
+        description = QLabel(
+            "Configura el identificador del producto y los días de gracia offline "
+            "que heredarán sus nuevas licencias."
+        )
+        description.setObjectName("mutedText")
+        description.setWordWrap(True)
+        form_layout.addWidget(description)
+
+        form = QGridLayout()
+        self.product_code_input = QLineEdit()
+        self.product_code_input.setMaxLength(64)
+        self.product_code_input.setPlaceholderText("ej. eshokfix")
+        self.product_name_input = QLineEdit()
+        self.product_name_input.setMaxLength(120)
+        self.product_name_input.setPlaceholderText("Nombre del producto")
+        self.grace_days_input = QSpinBox()
+        self.grace_days_input.setRange(0, 30)
+        self.grace_days_input.setValue(7)
+        self.create_product_button = QPushButton("Registrar producto")
+        self.create_product_button.setObjectName("primaryButton")
+        self.create_product_button.clicked.connect(self.create_product)
+
+        form.addWidget(QLabel("Código"), 0, 0)
+        form.addWidget(QLabel("Nombre"), 0, 1)
+        form.addWidget(QLabel("Gracia offline (días)"), 0, 2)
+        form.addWidget(self.product_code_input, 1, 0)
+        form.addWidget(self.product_name_input, 1, 1)
+        form.addWidget(self.grace_days_input, 1, 2)
+        form.addWidget(self.create_product_button, 1, 3)
+        form_layout.addLayout(form)
+        layout.addWidget(self.product_form_panel)
+
+        products_title = QLabel("Productos registrados")
+        products_title.setObjectName("sectionTitle")
+        layout.addWidget(products_title)
+        self.product_table = QTableWidget(0, 4)
+        self.product_table.setHorizontalHeaderLabels(
+            ["Código", "Nombre", "Gracia offline", "Estado"]
+        )
+        self.product_table.setEditTriggers(
+            QTableWidget.EditTrigger.NoEditTriggers
+        )
+        self.product_table.verticalHeader().setVisible(False)
+        self.product_table.horizontalHeader().setSectionResizeMode(
+            QHeaderView.ResizeMode.Stretch
+        )
+        self.product_table.setMinimumHeight(220)
+        layout.addWidget(self.product_table)
+        layout.addStretch(1)
+        return page
+
+    def _set_feedback(self, message: str, error: bool = False) -> None:
+        self.feedback_label.setText(message)
+        self.feedback_label.setStyleSheet(
+            "color: #A22B37;" if error else "color: #276749;"
+        )
+
+    def refresh_all(self, checked: bool = False, silent: bool = False) -> None:
+        try:
+            self.products = self.client.list_products(self.token)
+            self.licenses = self.client.list_licenses(self.token)
+        except APIError as exc:
+            self._set_feedback(str(exc), error=True)
+            return
+
+        self.populate_products()
+        self.populate_issue_products()
+        self.populate_licenses()
+        self.update_action_state()
+        if not silent:
+            self._set_feedback("Información actualizada.")
+
+    def populate_products(self) -> None:
+        self.product_table.setRowCount(len(self.products))
+        for row, product in enumerate(self.products):
+            values = (
+                str(product.get("code", "—")),
+                str(product.get("name", "—")),
+                f"{product.get('offline_grace_days', 0)} días",
+                str(product.get("status", "—")).capitalize(),
+            )
+            for column, value in enumerate(values):
+                self.product_table.setItem(row, column, QTableWidgetItem(value))
+
+    def populate_issue_products(self) -> None:
+        current_code = self.issue_product_input.currentData()
+        self.issue_product_input.clear()
+        for product in self.products:
+            if product.get("status") != "active":
+                continue
+            label = (
+                f"{product.get('name', product.get('code'))} "
+                f"({product.get('code')})"
+            )
+            self.issue_product_input.addItem(label, product.get("code"))
+        if current_code:
+            index = self.issue_product_input.findData(current_code)
+            if index >= 0:
+                self.issue_product_input.setCurrentIndex(index)
+
+    def populate_licenses(self) -> None:
+        selected_id = None
+        selected = self.selected_license()
+        if selected:
+            selected_id = selected.get("id")
+        self.license_table.blockSignals(True)
+        self.license_table.setRowCount(len(self.licenses))
+        for row, license_data in enumerate(self.licenses):
+            status = str(license_data.get("status", "unknown"))
+            values = (
+                str(
+                    license_data.get(
+                        "product_name",
+                        license_data.get("product_code", "—"),
+                    )
+                ),
+                str(license_data.get("subject", "—")),
+                _STATUS_LABELS.get(status, status.capitalize()),
+                (
+                    f"{license_data.get('active_activations', 0)} / "
+                    f"{license_data.get('max_activations', 1)}"
+                ),
+                _format_datetime(license_data.get("issued_at")),
+                _format_datetime(license_data.get("expires_at")),
+            )
+            for column, value in enumerate(values):
+                item = QTableWidgetItem(value)
+                if column == 0:
+                    item.setData(Qt.ItemDataRole.UserRole, license_data.get("id"))
+                self.license_table.setItem(row, column, item)
+            if license_data.get("id") == selected_id:
+                self.license_table.selectRow(row)
+        self.license_table.blockSignals(False)
+        self.filter_licenses(self.license_search.text())
+        self.update_action_state()
+
+    def filter_licenses(self, query: str) -> None:
+        normalized = query.strip().casefold()
+        for row in range(self.license_table.rowCount()):
+            values = [
+                self.license_table.item(row, column).text()
+                for column in range(self.license_table.columnCount())
+                if self.license_table.item(row, column) is not None
+            ]
+            self.license_table.setRowHidden(
+                row,
+                bool(normalized) and normalized not in " ".join(values).casefold(),
+            )
+
+    def selected_license(self) -> dict[str, Any] | None:
+        row = self.license_table.currentRow()
+        if row < 0:
+            return None
+        first = self.license_table.item(row, 0)
+        if first is None:
+            return None
+        license_id = first.data(Qt.ItemDataRole.UserRole)
+        return next(
+            (item for item in self.licenses if item.get("id") == license_id),
+            None,
+        )
+
+    def update_action_state(self) -> None:
+        selected = self.selected_license()
+        enabled = selected is not None
+        self.details_button.setEnabled(enabled)
+        self.renew_button.setEnabled(
+            enabled and selected.get("status") != "revoked"
+        )
+        self.revoke_button.setEnabled(
+            enabled and selected.get("status") != "revoked"
+        )
+        self.details_panel.hide()
+        self.renew_panel.hide()
+        self.revoke_panel.hide()
+
+    def toggle_issue_form(self) -> None:
+        visible = not self.issue_panel.isVisible()
+        if visible and not any(
+            product.get("status") == "active" for product in self.products
+        ):
+            self.tabs.setCurrentIndex(1)
+            self._set_feedback(
+                "Registra primero un producto activo en la pestaña Productos.",
+                error=True,
+            )
+            return
+        self.issue_panel.setVisible(visible)
+        if not visible:
+            self.issue_subject_input.clear()
+            self.issue_permissions_input.setText("use,updates")
+        self.issue_toggle_button.setText(
+            "Ocultar formulario" if visible else "Nueva licencia"
+        )
+
+    def create_product(self) -> None:
+        code = self.product_code_input.text().strip()
+        name = self.product_name_input.text().strip()
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]+", code):
+            self._set_feedback(
+                "El código debe tener al menos 2 caracteres y solo usar letras, "
+                "números, punto, guion o guion bajo.",
+                error=True,
+            )
+            self.product_code_input.setFocus()
+            return
+        if not name:
+            self._set_feedback("Escribe el nombre del producto.", error=True)
+            self.product_name_input.setFocus()
+            return
+
+        self.create_product_button.setEnabled(False)
+        try:
+            self.client.create_product(
+                self.token,
+                code,
+                name,
+                self.grace_days_input.value(),
+            )
+        except APIError as exc:
+            self._set_feedback(str(exc), error=True)
+        else:
+            self.product_code_input.clear()
+            self.product_name_input.clear()
+            self.refresh_all(silent=True)
+            self._set_feedback("Producto registrado correctamente.")
+        finally:
+            self.create_product_button.setEnabled(True)
+
+    def issue_license(self) -> None:
+        product_code = self.issue_product_input.currentData()
+        subject = self.issue_subject_input.text().strip()
+        permissions = [
+            item.strip()
+            for item in self.issue_permissions_input.text().split(",")
+            if item.strip()
+        ]
+        if not product_code:
+            self._set_feedback("Selecciona un producto activo.", error=True)
+            return
+        if not subject:
+            self._set_feedback("Escribe el titular de la licencia.", error=True)
+            self.issue_subject_input.setFocus()
+            return
+        if not permissions:
+            self._set_feedback(
+                "Indica al menos un permiso, por ejemplo: use.",
+                error=True,
+            )
+            self.issue_permissions_input.setFocus()
+            return
+
+        self.issue_button.setEnabled(False)
+        try:
+            issued = self.client.create_license(
+                self.token,
+                str(product_code),
+                subject,
+                self.issue_activations_input.value(),
+                permissions,
+                expires_at=(
+                    None
+                    if self.issue_no_expiry_input.isChecked()
+                    else _expiry_from_date(self.issue_expiry_input.date())
+                ),
+            )
+        except APIError as exc:
+            self._set_feedback(str(exc), error=True)
+            return
+        finally:
+            self.issue_button.setEnabled(True)
+
+        activation_code = issued.get("activation_code")
+        self.refresh_all(silent=True)
+        self.issue_panel.hide()
+        self.issue_toggle_button.setText("Nueva licencia")
+        self.issue_subject_input.clear()
+        if isinstance(activation_code, str) and activation_code:
+            self.activation_code_input.setText(activation_code)
+            self.activation_copy_status.clear()
+            self.activation_panel.show()
+            self._set_feedback(
+                "Licencia emitida. Copia y resguarda el código antes de ocultarlo."
+            )
+        else:
+            self._set_feedback(
+                "La licencia se emitió, pero el servidor no devolvió el código "
+                "de activación. Revisa la licencia antes de repetir la operación.",
+                error=True,
+            )
+
+    def copy_activation_code(self) -> None:
+        code = self.activation_code_input.text()
+        if not code:
+            self._set_feedback("No hay un código de activación visible.", error=True)
+            return
+        QApplication.clipboard().setText(code)
+        self.activation_copy_status.setText("Código copiado al portapapeles.")
+
+    def hide_activation_code(self) -> None:
+        self.activation_code_input.clear()
+        self.activation_copy_status.clear()
+        self.activation_panel.hide()
+
+    def show_license_details(self) -> None:
+        selected = self.selected_license()
+        if selected is None:
+            return
+        try:
+            details = self.client.get_license(self.token, str(selected["id"]))
+        except APIError as exc:
+            self._set_feedback(str(exc), error=True)
+            return
+
+        document = details.get("license_document")
+        if not isinstance(document, dict):
+            document = {}
+        status = str(details.get("status", "unknown"))
+        values = {
+            "product": (
+                f"{details.get('product_name', '—')} "
+                f"({details.get('product_code', '—')})"
+            ),
+            "subject": str(details.get("subject", "—")),
+            "status": _STATUS_LABELS.get(status, status.capitalize()),
+            "issued": _format_datetime(details.get("issued_at")),
+            "starts": _format_datetime(details.get("not_before")),
+            "expires": _format_datetime(details.get("expires_at")),
+            "activations": (
+                f"{details.get('active_activations', 0)} / "
+                f"{details.get('max_activations', 1)}"
+            ),
+            "permissions": ", ".join(
+                str(value) for value in document.get("permissions", [])
+            ) or "—",
+            "key_id": str(details.get("key_id", "—")),
+            "revocation_reason": str(details.get("revocation_reason") or "—"),
+        }
+        for key, value in values.items():
+            self.detail_labels[key].setText(value)
+        self.details_panel.show()
+        self.renew_panel.hide()
+        self.revoke_panel.hide()
+        self._set_feedback("Detalles de licencia cargados.")
+
+    def show_renew_form(self) -> None:
+        selected = self.selected_license()
+        if selected is None or selected.get("status") == "revoked":
+            return
+        base_date = date.today()
+        expiry = selected.get("expires_at")
+        if isinstance(expiry, str) and expiry:
+            try:
+                base_date = max(base_date, datetime.fromisoformat(expiry).date())
+            except ValueError:
+                pass
+        new_date = base_date + timedelta(days=365)
+        self.renew_expiry_input.setDate(
+            QDate.fromString(new_date.isoformat(), Qt.DateFormat.ISODate)
+        )
+        self.renew_panel.show()
+        self.details_panel.hide()
+        self.revoke_panel.hide()
+
+    def renew_license(self) -> None:
+        selected = self.selected_license()
+        if selected is None or selected.get("status") == "revoked":
+            return
+        new_expiry = _expiry_from_date(self.renew_expiry_input.date())
+        self.renew_confirm_button.setEnabled(False)
+        try:
+            self.client.renew_license(
+                self.token,
+                str(selected["id"]),
+                new_expiry,
+            )
+        except APIError as exc:
+            self._set_feedback(str(exc), error=True)
+        else:
+            self.renew_panel.hide()
+            self.refresh_all(silent=True)
+            self._set_feedback(
+                "Licencia renovada. El documento quedó firmado nuevamente."
+            )
+        finally:
+            self.renew_confirm_button.setEnabled(True)
+
+    def show_revoke_form(self) -> None:
+        selected = self.selected_license()
+        if selected is None or selected.get("status") == "revoked":
+            return
+        self.revoke_reason_input.clear()
+        self.revoke_panel.show()
+        self.details_panel.hide()
+        self.renew_panel.hide()
+        self.revoke_reason_input.setFocus()
+
+    def revoke_license(self) -> None:
+        selected = self.selected_license()
+        if selected is None or selected.get("status") == "revoked":
+            return
+        reason = self.revoke_reason_input.text().strip()
+        if not reason:
+            self._set_feedback("Escribe un motivo para la revocación.", error=True)
+            self.revoke_reason_input.setFocus()
+            return
+        confirmation = QMessageBox.question(
+            self,
+            "Confirmar revocación",
+            "La licencia quedará revocada. Los clientes conocerán el cambio "
+            "cuando vuelvan a conectarse. ¿Deseas continuar?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if confirmation != QMessageBox.StandardButton.Yes:
+            return
+
+        self.revoke_confirm_button.setEnabled(False)
+        try:
+            self.client.revoke_license(
+                self.token,
+                str(selected["id"]),
+                reason,
+            )
+        except APIError as exc:
+            self._set_feedback(str(exc), error=True)
+        else:
+            self.revoke_panel.hide()
+            self.refresh_all(silent=True)
+            self._set_feedback("Licencia revocada correctamente.")
+        finally:
+            self.revoke_confirm_button.setEnabled(True)
