@@ -4,7 +4,7 @@ from typing import Any
 
 import pytest
 
-from eshok_app_manager import licensing_dialog
+from eshok_app_manager import licensing_page
 from eshok_app_manager.client import APIError, AppManagerClient
 
 
@@ -173,8 +173,11 @@ def test_client_rejects_unexpected_license_response_shape(
 
 
 
-def test_license_dialog_module_loads() -> None:
-    assert licensing_dialog.LicenseManagerDialog
-    assert licensing_dialog.LicenseIssueDialog
-    assert licensing_dialog.LicenseRenewDialog
-    assert licensing_dialog.ActivationCodeDialog
+def test_license_manager_is_embedded_in_the_main_window() -> None:
+    from PySide6.QtWidgets import QDialog, QWidget
+
+    assert issubclass(licensing_page.LicenseManagerPage, QWidget)
+    assert not issubclass(licensing_page.LicenseManagerPage, QDialog)
+    assert not hasattr(licensing_page, "LicenseIssueDialog")
+    assert not hasattr(licensing_page, "LicenseRenewDialog")
+    assert not hasattr(licensing_page, "ActivationCodeDialog")
