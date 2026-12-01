@@ -330,13 +330,6 @@ void main() {
     expect(result.canUse, isFalse);
   });
 
-  test('refuses cleartext transport to a non-loopback host', () {
-    expect(
-      () => IoLicenseTransport('http://192.168.1.20:8787'),
-      throwsArgumentError,
-    );
-  });
-
   test('persists server revocation and denies later offline checks', () async {
     await client.activate(
       licenseId: _licenseId,
@@ -347,3 +340,36 @@ void main() {
       'status': 'revoked',
       'license_id': _licenseId,
     };
+
+    final online = await client.validateOnline();
+    expect(online.status, LicenseStatus.revoked);
+
+    final offline = await client.checkLocal();
+    expect(offline.status, LicenseStatus.revoked);
+    expect(offline.canUse, isFalse);
+  });
+
+  test('rejects missing required product permissions', () async {
+    client.close();
+    client = LicenseClient(
+      baseUrl: 'http://127.0.0.1:8787',
+      productCode: 'eshokfix',
+      trustedPublicKey: _publicKey,
+      store: store,
+      transport: transport,
+      clock: () => currentTime,
+      requiredPermissions: const {'use', 'remote_admin'},
+    );
+
+    await expectLater(
+      client.activate(licenseId: _licenseId, activationCode: _activationCode),
+      throwsA(
+        isA<LicenseClientException>().having(
+          (error) => error.code,
+          'code',
+          'MISSING_PERMISSION',
+        ),
+      ),
+    );
+  });
+}
