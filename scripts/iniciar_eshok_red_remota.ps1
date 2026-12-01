@@ -33,7 +33,19 @@ try {
     }
 
     if (-not (Test-Path -LiteralPath $GatewayExe -PathType Leaf)) {
-        throw "No se encontró $GatewayExe. Actualiza el entorno con .\.venv\Scripts\python.exe -m pip install -e ."
+        $PythonExe = Join-Path $RepoRoot ".venv\Scripts\python.exe"
+        if (-not (Test-Path -LiteralPath $PythonExe -PathType Leaf)) {
+            throw "No existe el entorno virtual en $PythonExe. Primero completa la instalación inicial de App Manager."
+        }
+
+        Write-Status "Actualizando el comando del gateway desde el código local (sin descargar dependencias)..." Yellow
+        & $PythonExe -m pip install --editable $RepoRoot --no-deps
+        if ($LASTEXITCODE -ne 0) {
+            throw "No se pudo registrar el comando del gateway. Código de salida: $LASTEXITCODE"
+        }
+        if (-not (Test-Path -LiteralPath $GatewayExe -PathType Leaf)) {
+            throw "La instalación editable terminó pero no generó $GatewayExe."
+        }
     }
     if (-not $CloudflaredPath) {
         Write-Status "No encontré cloudflared. Instálalo con este comando y vuelve a abrir este archivo:" Yellow
@@ -57,8 +69,9 @@ try {
     Write-Status "Iniciando gateway restringido (solo licencias, sin panel administrativo)..." Yellow
     $LogDirectory = Join-Path $env:LOCALAPPDATA "eShok\AppManager"
     New-Item -ItemType Directory -Path $LogDirectory -Force | Out-Null
-    $GatewayLog = Join-Path $LogDirectory "public-license-gateway.log"
-    $GatewayProcess = Start-Process -FilePath $GatewayExe -WorkingDirectory $RepoRoot -WindowStyle Hidden -PassThru -RedirectStandardOutput $GatewayLog -RedirectStandardError $GatewayLog
+    $GatewayStdoutLog = Join-Path $LogDirectory "public-license-gateway.stdout.log"
+    $GatewayStderrLog = Join-Path $LogDirectory "public-license-gateway.stderr.log"
+    $GatewayProcess = Start-Process -FilePath $GatewayExe -WorkingDirectory $RepoRoot -WindowStyle Hidden -PassThru -RedirectStandardOutput $GatewayStdoutLog -RedirectStandardError $GatewayStderrLog
 
     $ready = $false
     for ($attempt = 1; $attempt -le 30; $attempt++) {
@@ -77,7 +90,8 @@ try {
     }
     if (-not $ready) { throw "El gateway restringido no respondió en 127.0.0.1:8788." }
     Write-Status "Gateway limitado a activar/validar licencias: OK." Green
-    Write-Status "Registro del gateway: $GatewayLog" DarkGray
+    Write-Status "Registro gateway stdout: $GatewayStdoutLog" DarkGray
+    Write-Status "Registro gateway stderr: $GatewayStderrLog" DarkGray
 
     Write-Status "" Gray
     Write-Status "Abriendo túnel HTTPS temporal. Copia la URL https://....trycloudflare.com que aparecerá abajo." Cyan
