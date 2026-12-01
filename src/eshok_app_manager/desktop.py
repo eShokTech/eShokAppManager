@@ -20,8 +20,8 @@ from PySide6.QtWidgets import (
 )
 
 from .client import APIError, AppManagerClient, AuthSession
-from .licensing_dialog import LicenseManagerDialog
 from .config import Settings
+from .licensing_dialog import LicenseManagerDialog
 
 
 class DesktopWindow(QMainWindow):
