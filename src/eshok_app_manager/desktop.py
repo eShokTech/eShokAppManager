@@ -467,7 +467,7 @@ class DesktopWindow(QMainWindow):
         self.stack.setCurrentWidget(self.login_page)
         self.pin_input.setFocus()
 
-    def closeEvent(self, event) -> None
+    def closeEvent(self, event) -> None:
         token = self.session.access_token if self.session else None
         self.refresh_timer.stop()
         self.session = None
