@@ -198,3 +198,9 @@ def test_loopback_hosts_are_allowed(host: str):
 @pytest.mark.parametrize("host", ["0.0.0.0", "192.168.1.10", "example.com"])
 def test_non_loopback_hosts_are_rejected(host: str):
     assert not is_loopback_host(host)
+
+
+def test_mobile_update_feed_requires_private_github_token(client: TestClient):
+    response = client.get("/api/v1/apps/eshokfix/updates/latest")
+    assert response.status_code == 503
+    assert "token" in response.json()["detail"].lower()
