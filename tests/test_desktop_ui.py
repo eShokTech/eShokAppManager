@@ -182,3 +182,58 @@ def test_license_details_show_and_copy_license_id_for_existing_licenses(
         assert page.feedback_label.text() == "ID de licencia copiado al portapapeles."
     finally:
         page.close()
+
+
+
+def test_existing_license_can_rotate_its_customer_key_in_the_same_screen(
+    qapp: QApplication,
+) -> None:
+    license_id = "3471f739-d47d-4ad4-b9e3-6ccb5740a7c5"
+    new_key = "ABCD-EFGH-JKLM-NPQR"
+    client = Mock()
+    client.list_products.return_value = [
+        {
+            "code": "eshokfix",
+            "name": "eShokFix",
+            "status": "active",
+            "offline_grace_days": 7,
+        }
+    ]
+    client.list_licenses.return_value = [
+        {
+            "id": license_id,
+            "product_code": "eshokfix",
+            "product_name": "eShokFix",
+            "subject": "Prueba eShokFix",
+            "status": "active",
+            "active_activations": 0,
+            "max_activations": 1,
+            "issued_at": "2026-12-01T20:07:00+00:00",
+            "expires_at": None,
+        }
+    ]
+    client.reissue_license_key.return_value = {
+        "id": license_id,
+        "license_key": new_key,
+    }
+
+    page = LicenseManagerPage(client, "session-token", lambda: None)
+    try:
+        page.license_table.selectRow(0)
+        assert page.reissue_key_button.isEnabled()
+
+        page.show_reissue_key_form()
+        assert not page.reissue_panel.isHidden()
+
+        page.reissue_confirm_button.click()
+
+        client.reissue_license_key.assert_called_once_with(
+            "session-token",
+            license_id,
+        )
+        assert page.activation_code_input.text() == new_key
+        assert not page.activation_panel.isHidden()
+        assert page.reissue_panel.isHidden()
+        assert "clave anterior quedó invalidada" in page.feedback_label.text()
+    finally:
+        page.close()
