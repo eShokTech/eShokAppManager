@@ -198,16 +198,14 @@ def create_public_license_app(
             )
         return {key: value for key, value in result.items() if key not in {"license_id", "device_id"}}
 
-    @app.get("/api/v1/lectura/changes")
-    def lectura_pull(
-        activation_token: str,
-        installation_id: str,
-        after: int = 0,
-        limit: int = 200,
-    ) -> dict[str, object]:
+    @app.post("/api/v1/lectura/changes")
+    def lectura_pull(payload: dict[str, object]) -> dict[str, object]:
         try:
             return lectura.pull_changes(
-                activation_token, installation_id, after=after, limit=limit,
+                str(payload.get("activation_token", "")),
+                str(payload.get("installation_id", "")),
+                after=int(payload.get("after", 0)),
+                limit=int(payload.get("limit", 200)),
             )
         except LicenseAuthorityError as exc:
             raise raise_authority_error(exc) from exc
