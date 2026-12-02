@@ -3,7 +3,9 @@ param()
 
 $ErrorActionPreference = "Stop"
 $RepoRoot = Split-Path -Parent $PSScriptRoot
+$PythonExe = Join-Path $RepoRoot ".venv\Scripts\python.exe"
 $GatewayExe = Join-Path $RepoRoot ".venv\Scripts\eshok-manager-public-gateway.exe"
+$PublicUrlFile = $null
 $CloudflaredCommand = Get-Command "cloudflared.exe" -ErrorAction SilentlyContinue
 $CloudflaredPath = if ($CloudflaredCommand) { $CloudflaredCommand.Source } else { $null }
 $LocalApi = "http://127.0.0.1:8787/healthz"
@@ -32,12 +34,11 @@ try {
         exit 0
     }
 
-    if (-not (Test-Path -LiteralPath $GatewayExe -PathType Leaf)) {
-        $PythonExe = Join-Path $RepoRoot ".venv\Scripts\python.exe"
-        if (-not (Test-Path -LiteralPath $PythonExe -PathType Leaf)) {
-            throw "No existe el entorno virtual en $PythonExe. Primero completa la instalación inicial de App Manager."
-        }
+    if (-not (Test-Path -LiteralPath $PythonExe -PathType Leaf)) {
+        throw "No existe el entorno virtual en $PythonExe. Primero completa la instalación inicial de App Manager."
+    }
 
+    if (-not (Test-Path -LiteralPath $GatewayExe -PathType Leaf)) {
         Write-Status "Actualizando el comando del gateway desde el código local (sin descargar dependencias)..." Yellow
         & $PythonExe -m pip install --editable $RepoRoot --no-deps
         if ($LASTEXITCODE -ne 0) {
@@ -60,6 +61,20 @@ try {
         throw "El servicio principal de App Manager no responde en 127.0.0.1:8787. Ejecuta primero INICIAR_ESHOK.bat."
     }
     Write-Status "Autoridad local: OK." Green
+
+    # Store the temporary HTTPS URL beside the existing App Manager database.
+    # The local API adds this URL to invitations so another branch can connect
+    # directly to the same App Manager authority without configuring a second server.
+    $DataDirectory = (& $PythonExe -c 'from eshok_app_manager.windows_service import read_service_data_directory; p = read_service_data_directory(); print(str(p) if p else "")' 2>$null | Select-Object -Last 1)
+    if (-not $DataDirectory -or -not (Test-Path -LiteralPath $DataDirectory)) {
+        $DataDirectory = (& $PythonExe -c 'from eshok_app_manager.config import Settings; print(str(Settings.from_env().data_dir))' 2>$null | Select-Object -Last 1)
+    }
+    if (-not $DataDirectory) {
+        throw "No pude identificar la carpeta de datos de App Manager para registrar la URL HTTPS temporal."
+    }
+    $PublicUrlFile = Join-Path $DataDirectory "public_license_gateway_url.txt"
+    New-Item -ItemType Directory -Path $DataDirectory -Force | Out-Null
+    Remove-Item -LiteralPath $PublicUrlFile -Force -ErrorAction SilentlyContinue
 
     $existingGateway = Get-NetTCPConnection -LocalAddress 127.0.0.1 -LocalPort 8788 -State Listen -ErrorAction SilentlyContinue
     if ($existingGateway) {
@@ -94,18 +109,29 @@ try {
     Write-Status "Registro gateway stderr: $GatewayStderrLog" DarkGray
 
     Write-Status "" Gray
-    Write-Status "Abriendo túnel HTTPS temporal. Copia la URL https://....trycloudflare.com que aparecerá abajo." Cyan
-    Write-Status "Pégala en eShokFix Mobile > Licenciamiento > Conexión de servidor y pulsa Verificar y guardar." Cyan
+    Write-Status "Abriendo túnel HTTPS temporal para eShok App Manager..." Cyan
+    Write-Status "La URL se incorporará automáticamente a las invitaciones de sucursal que generes mientras esta ventana siga abierta." Green
     Write-Status "Mantén esta ventana abierta durante la prueba. Cierra con Ctrl+C para apagar el túnel." Yellow
     Write-Status "" Gray
 
-    & $CloudflaredPath tunnel --url http://127.0.0.1:8788
+    & $CloudflaredPath tunnel --url http://127.0.0.1:8788 2>&1 | ForEach-Object {
+        $line = $_.ToString()
+        Write-Host $line
+        if ($line -match 'https://[a-zA-Z0-9-]+\.trycloudflare\.com') {
+            $publicUrl = $matches[0]
+            [System.IO.File]::WriteAllText($PublicUrlFile, $publicUrl, [System.Text.Encoding]::UTF8)
+            Write-Status "URL de App Manager registrada para las invitaciones: $publicUrl" Green
+        }
+    }
     if ($LASTEXITCODE -ne 0) {
         Write-Status "cloudflared terminó con código $LASTEXITCODE." Red
     }
 } catch {
     Write-Status "ERROR: $($_.Exception.Message)" Red
 } finally {
+    if ($PublicUrlFile -and (Test-Path -LiteralPath $PublicUrlFile)) {
+        Remove-Item -LiteralPath $PublicUrlFile -Force -ErrorAction SilentlyContinue
+    }
     if ($GatewayProcess -and -not $GatewayProcess.HasExited) {
         Stop-Process -Id $GatewayProcess.Id -Force -ErrorAction SilentlyContinue
         Write-Status "Gateway local detenido." DarkGray
