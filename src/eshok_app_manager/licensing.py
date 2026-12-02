@@ -17,6 +17,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from .database import database
 from .key_store import Ed25519KeyStore, SigningKeyPair
+from .serial_vault import LicenseSerialVault, SerialVaultError
 
 
 class LicenseAuthorityError(RuntimeError):
@@ -157,6 +158,9 @@ class LicenseAuthority:
     def __init__(self, database_path: Path, key_store: Ed25519KeyStore) -> None:
         self.database_path = database_path
         self.key_store = key_store
+        self.serial_vault = LicenseSerialVault(
+            database_path.parent.parent / "keys" / "license-recovery.key"
+        )
 
     def _key_pair(self) -> SigningKeyPair:
         with database(self.database_path) as connection:
@@ -414,14 +418,16 @@ class LicenseAuthority:
             ).decode("ascii")
             connection.execute(
                 """INSERT INTO licenses(
-                       id, product_id, license_code_hash, subject, max_activations,
-                       permissions_json, issued_at, not_before, expires_at,
-                       document_json, signature, key_id, branch_limit, devices_per_branch
-                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                       id, product_id, license_code_hash, license_code_ciphertext,
+                       subject, max_activations, permissions_json, issued_at, not_before,
+                       expires_at, document_json, signature, key_id, branch_limit,
+                       devices_per_branch
+                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     license_id,
                     product["id"],
                     code_hash,
+                    self.serial_vault.encrypt(license_key),
                     normalized_subject,
                     max_activations,
                     json.dumps(normalized_permissions, ensure_ascii=False),
@@ -479,8 +485,10 @@ class LicenseAuthority:
                     409, "PRODUCT_DISABLED", "El producto está deshabilitado."
                 )
             connection.execute(
-                "UPDATE licenses SET license_code_hash = ? WHERE id = ?",
-                (code_hash, license_id),
+                """UPDATE licenses
+                   SET license_code_hash = ?, license_code_ciphertext = ?
+                   WHERE id = ?""",
+                (code_hash, self.serial_vault.encrypt(license_key), license_id),
             )
             self._event(
                 connection,
@@ -492,6 +500,186 @@ class LicenseAuthority:
         result = self.get_license(license_id)
         result["license_key"] = license_key
         result["activation_code"] = license_key
+        return result
+
+    def reveal_license_key(self, license_id: str, actor: str) -> dict[str, Any]:
+        with database(self.database_path) as connection:
+            row = connection.execute(
+                "SELECT license_code_ciphertext FROM licenses WHERE id = ?",
+                (license_id,),
+            ).fetchone()
+            if row is None:
+                raise LicenseAuthorityError(
+                    404, "LICENSE_NOT_FOUND", "No se encontró la licencia."
+                )
+            ciphertext = row["license_code_ciphertext"]
+            if not ciphertext:
+                raise LicenseAuthorityError(
+                    409,
+                    "SERIAL_NOT_RECOVERABLE",
+                    "Esta licencia se creó antes del resguardo cifrado. No es posible reconstruir la clave; puedes generar una nueva.",
+                )
+            try:
+                serial_number = self.serial_vault.decrypt(ciphertext)
+            except SerialVaultError as exc:
+                raise LicenseAuthorityError(
+                    500,
+                    "SERIAL_RECOVERY_FAILED",
+                    "No se pudo recuperar la clave cifrada. Comprueba que la carpeta local de llaves siga disponible.",
+                ) from exc
+            self._event(
+                connection,
+                license_id,
+                "license.key_revealed",
+                actor,
+                {"method": "pin_reauthentication"},
+            )
+        return {"license_id": license_id, "license_key": format_license_key(serial_number)}
+
+    def release_license(self, license_id: str, reason: str, actor: str) -> dict[str, Any]:
+        normalized_reason = reason.strip()
+        if not normalized_reason:
+            raise ValueError("Debes indicar el motivo de liberación.")
+        now = iso(utc_now())
+        with database(self.database_path) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                """SELECT p.code AS product_code, l.revoked_at
+                   FROM licenses l JOIN products p ON p.id = l.product_id
+                   WHERE l.id = ?""",
+                (license_id,),
+            ).fetchone()
+            if row is None:
+                raise LicenseAuthorityError(
+                    404, "LICENSE_NOT_FOUND", "No se encontró la licencia."
+                )
+            if row["revoked_at"] is not None:
+                raise LicenseAuthorityError(
+                    409, "LICENSE_REVOKED", "No se puede liberar una licencia revocada."
+                )
+            if row["product_code"].strip().lower() == "eshokfix":
+                raise LicenseAuthorityError(
+                    409,
+                    "ENTERPRISE_RELEASE_REQUIRED",
+                    "eShokFix se administra por sucursal y dispositivo. Libera el equipo o la sucursal desde los detalles empresariales.",
+                )
+            cursor = connection.execute(
+                """UPDATE license_activations SET deactivated_at = ?
+                   WHERE license_id = ? AND deactivated_at IS NULL""",
+                (now, license_id),
+            )
+            released_count = cursor.rowcount
+            self._event(
+                connection,
+                license_id,
+                "license.released",
+                actor,
+                {"reason": normalized_reason[:500], "released_activations": released_count},
+            )
+        result = self.get_license(license_id)
+        result["released_activations"] = released_count
+        return result
+
+    def delete_revoked_license(self, license_id: str, reason: str, actor: str) -> None:
+        normalized_reason = reason.strip()
+        if not normalized_reason:
+            raise ValueError("Debes indicar el motivo de eliminación.")
+        with database(self.database_path) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT revoked_at FROM licenses WHERE id = ?",
+                (license_id,),
+            ).fetchone()
+            if row is None:
+                raise LicenseAuthorityError(
+                    404, "LICENSE_NOT_FOUND", "No se encontró la licencia."
+                )
+            if row["revoked_at"] is None:
+                raise LicenseAuthorityError(
+                    409,
+                    "LICENSE_NOT_REVOKED",
+                    "Solo se pueden eliminar licencias previamente revocadas.",
+                )
+
+            connection.execute(
+                "DELETE FROM license_invitations WHERE license_id = ?",
+                (license_id,),
+            )
+            connection.execute(
+                "DELETE FROM license_devices WHERE license_id = ?",
+                (license_id,),
+            )
+            connection.execute(
+                "DELETE FROM license_branches WHERE license_id = ?",
+                (license_id,),
+            )
+            connection.execute(
+                "DELETE FROM license_activations WHERE license_id = ?",
+                (license_id,),
+            )
+            connection.execute("DELETE FROM licenses WHERE id = ?", (license_id,))
+            self._event(
+                connection,
+                None,
+                "license.deleted",
+                actor,
+                {
+                    "deleted_license_id": license_id,
+                    "reason": normalized_reason[:500],
+                },
+            )
+
+    def list_events(
+        self,
+        limit: int = 100,
+        license_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        safe_limit = min(max(int(limit), 1), 500)
+        with database(self.database_path) as connection:
+            if license_id is None:
+                rows = connection.execute(
+                    """SELECT e.id, e.license_id, e.event_type, e.actor,
+                              e.details_json, e.created_at, l.subject,
+                              p.name AS product_name
+                       FROM license_events e
+                       LEFT JOIN licenses l ON l.id = e.license_id
+                       LEFT JOIN products p ON p.id = l.product_id
+                       ORDER BY e.created_at DESC LIMIT ?""",
+                    (safe_limit,),
+                ).fetchall()
+            else:
+                rows = connection.execute(
+                    """SELECT e.id, e.license_id, e.event_type, e.actor,
+                              e.details_json, e.created_at, l.subject,
+                              p.name AS product_name
+                       FROM license_events e
+                       LEFT JOIN licenses l ON l.id = e.license_id
+                       LEFT JOIN products p ON p.id = l.product_id
+                       WHERE e.license_id = ?
+                       ORDER BY e.created_at DESC LIMIT ?""",
+                    (license_id, safe_limit),
+                ).fetchall()
+        result: list[dict[str, Any]] = []
+        for row in rows:
+            try:
+                details = json.loads(row["details_json"])
+            except (TypeError, json.JSONDecodeError):
+                details = {}
+            result.append(
+                {
+                    "id": row["id"],
+                    "license_id": row["license_id"],
+                    "event_type": row["event_type"],
+                    "actor": row["actor"],
+                    "details": details,
+                    "detail": "; ".join(
+                        f"{key}: {value}" for key, value in details.items()
+                    ),
+                    "subject": row["subject"] or "Licencia eliminada",
+                    "product_name": row["product_name"] or "—",
+                    "created_at": row["created_at"],
+                }
+            )
         return result
 
     def activate_by_license_key(
