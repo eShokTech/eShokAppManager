@@ -231,9 +231,42 @@ def test_existing_license_can_rotate_its_customer_key_in_the_same_screen(
             "session-token",
             license_id,
         )
-        assert page.activation_code_input.text() == new_key
+        assert page.activation_code_input.text() == f"ESHK-{new_key}"
         assert not page.activation_panel.isHidden()
         assert page.reissue_panel.isHidden()
         assert "clave anterior quedó invalidada" in page.feedback_label.text()
+    finally:
+        page.close()
+
+
+
+def test_license_overview_uses_compact_table_and_live_summary_metrics(
+    qapp: QApplication,
+) -> None:
+    client = Mock()
+    client.list_products.return_value = [
+        {"code": "eshokfix", "name": "eShokFix", "status": "active"},
+        {"code": "other", "name": "Other", "status": "disabled"},
+    ]
+    client.list_licenses.return_value = [
+        {"id": "license-active", "product_code": "eshokfix", "product_name": "eShokFix",
+         "subject": "Taller Norte", "status": "active", "active_branches": 1,
+         "branch_limit": 2, "active_devices": 1, "devices_per_branch": 2,
+         "issued_at": "2026-12-01T18:00:00+00:00", "expires_at": None},
+        {"id": "license-expired", "product_code": "other", "product_name": "Other",
+         "subject": "Taller Sur", "status": "expired", "active_activations": 0,
+         "max_activations": 1, "issued_at": "2026-11-01T18:00:00+00:00",
+         "expires_at": "2026-11-30T23:59:59+00:00"},
+    ]
+
+    page = LicenseManagerPage(client, "session-token", lambda: None)
+    try:
+        assert page.overview_metrics["total"].text() == "2"
+        assert page.overview_metrics["active"].text() == "1"
+        assert page.overview_metrics["attention"].text() == "1"
+        assert page.overview_metrics["products"].text() == "1"
+        assert page.license_table.isColumnHidden(4)
+        assert page.license_table.isColumnHidden(6)
+        assert page.license_table.height() < 220
     finally:
         page.close()
