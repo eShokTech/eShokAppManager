@@ -12,6 +12,7 @@ SERVICE_PARAMETERS_KEY = (
     r"SYSTEM\CurrentControlSet\Services\eShokAppManager\Parameters"
 )
 REMOTE_TUNNEL_TOKEN_VALUE = "RemoteTunnelTokenDpapi"
+GITHUB_READ_TOKEN_VALUE = "GitHubReadTokenDpapi"
 REMOTE_PUBLIC_URL_VALUE = "RemotePublicUrl"
 CLOUDFLARED_PATH_VALUE = "CloudflaredPath"
 
@@ -25,6 +26,7 @@ class RemoteTunnelConfig:
     public_url: str
     token: str
     cloudflared_path: Path
+    github_token: str
 
 
 def normalize_public_url(value: str) -> str:
@@ -72,6 +74,7 @@ def save_remote_tunnel_configuration(
     public_url: str,
     token: str,
     cloudflared_path: str | Path,
+    github_token: str,
     protector: object | None = None,
 ) -> None:
     """Persist a Cloudflare connector token encrypted with machine DPAPI."""
@@ -80,9 +83,14 @@ def save_remote_tunnel_configuration(
     normalized_url = normalize_public_url(public_url)
     if not token or len(token.strip()) < 40:
         raise RemoteAccessError("El token del túnel Cloudflare está vacío o incompleto.")
+    if not github_token or len(github_token.strip()) < 20:
+        raise RemoteAccessError("El token de lectura de GitHub está vacío o incompleto.")
     executable = resolve_cloudflared(cloudflared_path)
     data_protector = protector or WindowsDPAPIProtector()
     protected_token = data_protector.protect(token.strip().encode("utf-8"))
+    protected_github_token = data_protector.protect(
+        github_token.strip().encode("utf-8")
+    )
 
     import winreg
 
@@ -95,6 +103,10 @@ def save_remote_tunnel_configuration(
     try:
         winreg.SetValueEx(
             key, REMOTE_TUNNEL_TOKEN_VALUE, 0, winreg.REG_BINARY, protected_token
+        )
+        winreg.SetValueEx(
+            key, GITHUB_READ_TOKEN_VALUE, 0, winreg.REG_BINARY,
+            protected_github_token
         )
         winreg.SetValueEx(
             key, REMOTE_PUBLIC_URL_VALUE, 0, winreg.REG_SZ, normalized_url
@@ -126,6 +138,7 @@ def read_remote_tunnel_configuration(
 
     try:
         token_blob, token_type = winreg.QueryValueEx(key, REMOTE_TUNNEL_TOKEN_VALUE)
+        github_blob, github_type = winreg.QueryValueEx(key, GITHUB_READ_TOKEN_VALUE)
         public_url, url_type = winreg.QueryValueEx(key, REMOTE_PUBLIC_URL_VALUE)
         executable, executable_type = winreg.QueryValueEx(key, CLOUDFLARED_PATH_VALUE)
     except FileNotFoundError:
@@ -136,6 +149,8 @@ def read_remote_tunnel_configuration(
     if (
         token_type != winreg.REG_BINARY
         or not isinstance(token_blob, bytes)
+        or github_type != winreg.REG_BINARY
+        or not isinstance(github_blob, bytes)
         or url_type != winreg.REG_SZ
         or executable_type != winreg.REG_SZ
         or not isinstance(public_url, str)
@@ -143,7 +158,9 @@ def read_remote_tunnel_configuration(
     ):
         raise RemoteAccessError("La configuración remota de App Manager está incompleta.")
     try:
-        token = (protector or WindowsDPAPIProtector()).unprotect(token_blob).decode("utf-8")
+        data_protector = protector or WindowsDPAPIProtector()
+        token = data_protector.unprotect(token_blob).decode("utf-8")
+        github_token = data_protector.unprotect(github_blob).decode("utf-8")
     except Exception as exc:
         raise RemoteAccessError(
             "Windows no pudo descifrar el token DPAPI del túnel remoto."
@@ -154,4 +171,5 @@ def read_remote_tunnel_configuration(
         public_url=normalize_public_url(public_url),
         token=token,
         cloudflared_path=Path(executable),
+        github_token=github_token,
     )
