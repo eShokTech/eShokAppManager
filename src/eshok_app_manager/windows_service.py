@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import filecmp
 import importlib
 import os
 import shutil
