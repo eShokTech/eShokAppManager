@@ -81,43 +81,26 @@ Invoke-RestMethod http://127.0.0.1:8787/healthz
 
 El servicio utiliza la carpeta de datos guardada durante la instalación/actualización. Cerrar la consola gráfica no detiene el servicio Windows.
 
-## Inicio diario con un clic
+## Operación diaria sin ADB
 
-Después de instalar el servicio Windows, el arranque diario se hace desde la carpeta del proyecto:
+Después de configurar el acceso remoto permanente, el servicio Windows \`eShokAppManager\` arranca automáticamente la API local, el gateway público restringido y el conector Cloudflare. El teléfono puede conectarse desde cualquier red por HTTPS; no requiere USB, ADB, \`adb reverse\`, consola abierta ni ejecutar un BAT cada día.
 
-1. Conecta el teléfono Android por USB, desbloquéalo y acepta la autorización de **Depuración USB** si aparece.
-2. Haz doble clic en `INICIAR_ESHOK.bat`, en la raíz del repositorio.
-3. El lanzador comprueba el servicio `eShokAppManager`, lo inicia si está detenido y deja su tipo de inicio en **Automático**. Windows solo solicitará elevación UAC cuando haga falta cambiar o iniciar el servicio.
-4. Comprueba `/healthz` en `127.0.0.1:8787`.
-5. Busca `adb.exe`, detecta los dispositivos Android autorizados y configura `adb reverse tcp:8787 tcp:8787` para cada dispositivo.
-6. Si eShokFix Mobile (`com.eshokfix.mobile`) está instalado, lo abre en cada teléfono autorizado.
-7. Abre `eshok-manager-desktop` si todavía no está abierto.
+\`INICIAR_ESHOK.bat\` sigue disponible como herramienta de desarrollo local y puede preparar \`adb reverse\` para depuración, pero no forma parte del flujo operativo remoto.
 
-El servidor permanece como servicio de Windows aunque cierres la consola. Si el teléfono no estaba conectado o todavía no había autorizado la depuración, conecta/desbloquea el dispositivo y vuelve a hacer doble clic en el lanzador para aplicar el puente USB.
+## Configuración remota persistente (una sola vez)
 
-El lanzador no crea otra base, no regenera claves, no modifica el firewall y no expone el servidor a la red. Los mensajes se guardan también en `%LOCALAPPDATA%\eShok\AppManager\launcher.log`.
+La conexión remota utiliza un **Cloudflare Tunnel con nombre** y un hostname propio. Los Quick Tunnels \`trycloudflare.com\` cambian de URL y son solo de prueba, así que no se utilizan como conexión permanente.
 
-Para iniciar manualmente solo el puente USB, los comandos equivalentes son:
+1. En Cloudflare, crea un túnel con nombre para la PC que aloja App Manager.
+2. Añade un Public Hostname HTTPS, por ejemplo \`app-manager.tudominio.com\`, con el servicio de origen \`http://127.0.0.1:8788\`.
+3. Instala \`cloudflared.exe\` en Windows. La ruta debe ser accesible por LocalSystem; el asistente copiará el ejecutable a \`C:\Program Files\eShok\AppManager\`.
+4. Ejecuta \`CONFIGURAR_ESHOK_REMOTO.bat\` como administrador. Introduce la URL pública y el token del túnel cuando se soliciten. El token se protege con Windows DPAPI Machine en la clave de configuración del servicio.
+5. El asistente reinicia \`eShokAppManager\`. Desde ese momento el servicio inicia y supervisa el gateway HTTPS y \`cloudflared\` en segundo plano, y reintenta automáticamente si el conector se cae.
+6. En la pantalla **Activación empresarial** de eShokFix, guarda esa misma URL HTTPS en **Conexión de App Manager**. La app la reutiliza para activar, validar, sincronizar y buscar actualizaciones.
 
-~~~powershell
-adb devices
-adb reverse tcp:8787 tcp:8787
-~~~
+El gateway público expone solo salud, clave pública/desafío Ed25519, activación empresarial, invitaciones, incorporación y validación de licencias, operaciones Lectura push/pull/WebSocket y manifiesto/descarga del APK firmado. La API administrativa local (sesiones, panel, emisión, revocación, auditoría y datos de propietarios) permanece ligada a loopback y nunca se publica por el túnel.
 
-## Prueba de licencias desde redes distintas
-
-El servicio administrativo principal sigue ligado a `127.0.0.1:8787`. Para probar desde un teléfono conectado a otra Wi-Fi o a datos móviles, no cambies el host de escucha ni abras puertos en el router.
-
-1. Instala Cloudflare Tunnel en Windows si no está instalado: `winget install --id Cloudflare.cloudflared -e`.
-2. Inicia el servicio y la consola normalmente con `INICIAR_ESHOK.bat`.
-3. Ejecuta `INICIAR_ESHOK_RED_REMOTA.bat`.
-4. El lanzador inicia un gateway secundario en `127.0.0.1:8788` y abre un Quick Tunnel HTTPS temporal.
-5. Copia la URL `https://....trycloudflare.com` que aparece en la consola y guárdala desde eShokFix Mobile > Licenciamiento > Conexión del servidor. La app comprobará un desafío firmado Ed25519 antes de aceptar ese servidor.
-6. Mantén abierta la ventana del túnel mientras pruebas. Cierra con Ctrl+C para apagarlo.
-
-**Superficie publicada:** el gateway remoto solo expone salud, clave pública, desafío firmado, activación por clave comercial y validación por token. No publica inicio de sesión administrativo, productos, emisión, renovación, revocación, ni la consola. La API administrativa continúa en el puerto local 8787.
-
-**Solo para desarrollo y pruebas:** Quick Tunnels generan un nombre aleatorio temporal; cualquiera que conozca esa URL puede alcanzar los endpoints públicos de licencias mientras el túnel esté activo. No uses esta modalidad como endpoint comercial permanente ni publiques la URL. El proceso deja de funcionar al cerrar la ventana. No se modifican el firewall, NAT ni el host local del servicio.
+El PC debe permanecer encendido y con Internet. Si el PC se apaga, el servidor central no puede responder hasta que vuelva a estar disponible. Cloudflare Tunnel inicia conexiones salientes desde la PC: no requiere abrir puertos entrantes en el router ni cambiar el bind local de la API administrativa.
 
 ## Consola de escritorio
 
@@ -205,7 +188,7 @@ Variables opcionales:
 - ESHOK_APP_MANAGER_PORT: puerto, por defecto 8787.
 - ESHOK_APP_MANAGER_TOKEN_TTL_HOURS: vigencia de sesión, por defecto 12 horas.
 
-**Seguridad:** la consola de esta fase solo acepta HTTP en una dirección loopback (localhost, 127.0.0.1 o ::1). La API rechaza hosts no locales. No cambiar el host a 0.0.0.0 ni abrir firewall para LAN/Internet en esta versión. El acceso remoto se habilitará después de implementar TLS, MFA y endurecimiento de red. Tras cinco intentos de PIN incorrectos para una cuenta, el acceso se bloquea durante 15 minutos.
+**Seguridad:** la consola administrativa y la API de propietario solo aceptan HTTP en loopback (localhost, 127.0.0.1 o ::1). No cambiar el host a 0.0.0.0 ni abrir el firewall. El gateway HTTPS remoto es una app separada y de superficie limitada; nunca monta las rutas administrativas. El token Cloudflare queda cifrado con DPAPI Machine. Tras cinco intentos de PIN incorrectos para una cuenta, el acceso administrativo se bloquea durante 15 minutos.
 
 - POST /api/v1/licensing/challenge: demuestra posesión de la clave privada de firma para verificar la identidad del servidor.
 - POST /api/v1/licenses/activate: activa mediante clave comercial y código de producto, sin UUID en la interfaz.
@@ -259,7 +242,7 @@ Restart-Service -Name "eShokAppManager"
 
 El token se mantiene en la PC y solo permite leer contenido/releases de ese repositorio. No lo pegues en eShokFix Mobile, en el código fuente ni en GitHub Actions logs. Para retirarlo, elimina la variable de entorno de máquina y reinicia el servicio.
 
-Con el servicio activo y el teléfono conectado mediante el lanzador USB (que aplica `adb reverse tcp:8787 tcp:8787`), eShokFix Mobile consulta:
+Con el gateway HTTPS remoto activo, eShokFix Mobile consulta desde cualquier red (sin ADB):
 
 - `GET /api/v1/apps/eshokfix/updates/latest`
 - `GET /api/v1/apps/eshokfix/updates/latest/apk`
