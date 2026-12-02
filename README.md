@@ -11,7 +11,7 @@ Plataforma central del ecosistema eShok, alojada íntegramente en la PC del admi
 - Fase 4: módulo visual de productos y licencias en la consola de escritorio.
 - Fase 5: SDK Dart independiente para activar y validar licencias.
 - Fase 6: licencias empresariales centralizadas en App Manager, con clave ESHK, sucursales, dispositivos, invitaciones de un solo uso y leases Ed25519 para eShokFix.
-- Fase 7: consola unificada con Resumen, Licencias, Auditoría y Configuración, recuperación cifrada de claves, liberación, bloqueo y eliminación auditada.
+- Fase 7: consola unificada con Resumen, Licencias, Auditoría y Configuración, recuperación cifrada de claves, liberación, bloqueo y eliminación auditada.\n- Fase 8 (base del servidor): Lectura eShok, registro durable de operaciones, sincronización paginada y avisos WebSocket entre dispositivos autorizados.
 
 ## Requisitos
 
