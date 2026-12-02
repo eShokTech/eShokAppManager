@@ -55,6 +55,10 @@ CREATE TABLE IF NOT EXISTS licenses (
     product_id TEXT NOT NULL REFERENCES products(id) ON DELETE RESTRICT,
     license_code_hash TEXT NOT NULL UNIQUE,
     license_code_ciphertext TEXT,
+    sale_note TEXT NOT NULL DEFAULT '',
+    payment_confirmed INTEGER,
+    payment_confirmed_at TEXT,
+    payment_confirmed_by TEXT,
     subject TEXT NOT NULL,
     max_activations INTEGER NOT NULL CHECK (max_activations BETWEEN 1 AND 100),
     permissions_json TEXT NOT NULL,
@@ -188,6 +192,22 @@ def initialize(path: Path) -> None:
             connection.execute(
                 "ALTER TABLE licenses ADD COLUMN license_code_ciphertext TEXT"
             )
+        if "sale_note" not in license_columns:
+            connection.execute(
+                "ALTER TABLE licenses ADD COLUMN sale_note TEXT NOT NULL DEFAULT ''"
+            )
+        if "payment_confirmed" not in license_columns:
+            connection.execute(
+                "ALTER TABLE licenses ADD COLUMN payment_confirmed INTEGER"
+            )
+        if "payment_confirmed_at" not in license_columns:
+            connection.execute(
+                "ALTER TABLE licenses ADD COLUMN payment_confirmed_at TEXT"
+            )
+        if "payment_confirmed_by" not in license_columns:
+            connection.execute(
+                "ALTER TABLE licenses ADD COLUMN payment_confirmed_by TEXT"
+            )
         connection.executescript(ENTERPRISE_LICENSE_SCHEMA)
 
         applied_at = datetime.now(UTC).isoformat()
@@ -207,7 +227,11 @@ def initialize(path: Path) -> None:
             "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (4, ?)",
             (applied_at,),
         )
-        connection.execute("PRAGMA user_version = 4")
+        connection.execute(
+            "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (5, ?)",
+            (applied_at,),
+        )
+        connection.execute("PRAGMA user_version = 5")
         connection.commit()
     finally:
         connection.close()
