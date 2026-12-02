@@ -90,6 +90,21 @@ def test_lectura_sync_is_shared_idempotent_and_scoped_to_license(tmp_path):
         assert repeated.status_code == 200, repeated.text
         assert repeated.json() == {"sequence": sequence, "duplicate": True}
 
+        # An operation UUID cannot be replayed by another device to suppress its write.
+        cross_device_replay = client.post(
+            "/api/v1/lectura/operations",
+            json={
+                "activation_token": secondary["activation_token"],
+                "installation_id": "lectura-secondary",
+                "operation": {
+                    **operation,
+                    "payload": {"name": "Payload distinto", "price": 1},
+                },
+            },
+        )
+        assert cross_device_replay.status_code == 409
+        assert cross_device_replay.json()["detail"]["code"] == "OPERATION_ID_REUSED"
+
         pulled = client.post(
             "/api/v1/lectura/changes",
             json={
