@@ -1,0 +1,166 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import uuid
+from datetime import UTC, datetime
+from typing import Any
+
+from .database import database
+from .licensing import LicenseAuthority, LicenseAuthorityError, iso, utc_now
+
+
+MAX_OPERATION_BYTES = 256 * 1024
+ENTITY_TYPE = re.compile(r"^[a-z][a-z0-9_.-]{0,63}$")
+
+
+def _token_hash(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+class LecturaService:
+    """Authenticated append-only operation log shared by every licensed device."""
+
+    def __init__(self, database_path, authority: LicenseAuthority) -> None:
+        self.database_path = database_path
+        self.authority = authority
+
+    def authorize_device(self, activation_token: str, installation_id: str) -> dict[str, Any]:
+        token = activation_token.strip()
+        installation = installation_id.strip()
+        if not token or not installation:
+            raise LicenseAuthorityError(
+                401, "INVALID_ACTIVATION", "Faltan las credenciales del dispositivo."
+            )
+        with database(self.database_path) as connection:
+            row = connection.execute(
+                """SELECT d.*, b.status AS branch_status, l.revoked_at AS license_revoked_at,
+                          l.expires_at, l.not_before, l.issued_at, l.subject,
+                          p.status AS product_status
+                   FROM license_devices d
+                   JOIN license_branches b ON b.id = d.branch_id
+                   JOIN licenses l ON l.id = d.license_id
+                   JOIN products p ON p.id = l.product_id
+                   WHERE d.token_hash = ? AND d.installation_id = ?
+                     AND d.revoked_at IS NULL""",
+                (_token_hash(token), installation),
+            ).fetchone()
+        if row is None or row["branch_status"] != "active":
+            raise LicenseAuthorityError(
+                401, "INVALID_ACTIVATION", "El dispositivo no está autorizado para Lectura eShok."
+            )
+        license_row = dict(row)
+        license_row["revoked_at"] = row["license_revoked_at"]
+        state = self.authority._status(license_row, row["product_status"], iso(utc_now()))
+        if state != "active":
+            raise LicenseAuthorityError(
+                403, f"LICENSE_{state.upper()}", "La licencia no permite sincronizar datos."
+            )
+        return dict(row)
+
+    def push_operation(
+        self, activation_token: str, installation_id: str,
+        operation: dict[str, Any],
+    ) -> dict[str, Any]:
+        device = self.authorize_device(activation_token, installation_id)
+        try:
+            operation_id = str(uuid.UUID(str(operation.get("operation_id", "")).strip()))
+        except (ValueError, TypeError, AttributeError) as exc:
+            raise LicenseAuthorityError(
+                422, "INVALID_OPERATION_ID", "La operación necesita un identificador UUID válido."
+            ) from exc
+
+        entity_type = str(operation.get("entity_type", "")).strip().lower()
+        entity_id = str(operation.get("entity_id", "")).strip()
+        action = str(operation.get("action", "")).strip().lower()
+        if not ENTITY_TYPE.fullmatch(entity_type) or not entity_id or len(entity_id) > 160:
+            raise LicenseAuthorityError(
+                422, "INVALID_ENTITY", "El tipo o identificador del registro no es válido."
+            )
+        if action not in {"upsert", "delete"}:
+            raise LicenseAuthorityError(
+                422, "INVALID_ACTION", "La acción debe ser upsert o delete."
+            )
+        payload = operation.get("payload", {})
+        if not isinstance(payload, dict):
+            raise LicenseAuthorityError(
+                422, "INVALID_PAYLOAD", "El contenido de la operación debe ser un objeto."
+            )
+        payload_json = json.dumps(
+            payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+        )
+        if len(payload_json.encode("utf-8")) > MAX_OPERATION_BYTES:
+            raise LicenseAuthorityError(
+                413, "OPERATION_TOO_LARGE", "La operación supera el límite de 256 KB."
+            )
+
+        created_at = datetime.now(UTC).isoformat()
+        with database(self.database_path) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            existing = connection.execute(
+                """SELECT sequence FROM lectura_operations
+                   WHERE license_id = ? AND operation_id = ?""",
+                (device["license_id"], operation_id),
+            ).fetchone()
+            if existing:
+                return {
+                    "sequence": int(existing["sequence"]), "duplicate": True,
+                    "license_id": device["license_id"], "device_id": device["id"],
+                }
+            cursor = connection.execute(
+                """INSERT INTO lectura_operations
+                   (license_id, branch_id, device_id, operation_id, entity_type,
+                    entity_id, action, payload_json, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (device["license_id"], device["branch_id"], device["id"],
+                 operation_id, entity_type, entity_id, action, payload_json, created_at),
+            )
+            sequence = int(cursor.lastrowid)
+        return {
+            "sequence": sequence, "duplicate": False,
+            "license_id": device["license_id"], "device_id": device["id"],
+        }
+
+    def pull_changes(
+        self, activation_token: str, installation_id: str,
+        *, after: int = 0, limit: int = 200,
+    ) -> dict[str, Any]:
+        device = self.authorize_device(activation_token, installation_id)
+        if after < 0:
+            raise LicenseAuthorityError(422, "INVALID_CURSOR", "El cursor no puede ser negativo.")
+        limit = max(1, min(int(limit), 500))
+        with database(self.database_path) as connection:
+            rows = connection.execute(
+                """SELECT sequence, branch_id, device_id, operation_id, entity_type,
+                          entity_id, action, payload_json, created_at
+                   FROM lectura_operations
+                   WHERE license_id = ? AND sequence > ? AND device_id != ?
+                   ORDER BY sequence ASC LIMIT ?""",
+                (device["license_id"], after, device["id"], limit),
+            ).fetchall()
+            latest = connection.execute(
+                "SELECT COALESCE(MAX(sequence), 0) FROM lectura_operations WHERE license_id = ?",
+                (device["license_id"],),
+            ).fetchone()[0]
+        changes = [
+            {
+                "sequence": int(row["sequence"]),
+                "branch_id": row["branch_id"],
+                "device_id": row["device_id"],
+                "operation_id": row["operation_id"],
+                "entity_type": row["entity_type"],
+                "entity_id": row["entity_id"],
+                "action": row["action"],
+                "payload": json.loads(row["payload_json"]),
+                "created_at": row["created_at"],
+            }
+            for row in rows
+        ]
+        return {
+            "service": "lectura-eshok",
+            "changes": changes,
+            "next_cursor": changes[-1]["sequence"] if changes else after,
+            "server_cursor": int(latest),
+            "has_more": bool(changes and changes[-1]["sequence"] < latest),
+        }
