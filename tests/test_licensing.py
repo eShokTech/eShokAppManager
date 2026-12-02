@@ -61,13 +61,18 @@ def issue_license(
     headers: dict[str, str],
     *,
     max_activations: int = 1,
+    branch_limit: int = 1,
+    devices_per_branch: int | None = None,
+    product_code: str = "eshokfix",
     expires_at: datetime | None = None,
     not_before: datetime | None = None,
 ):
     payload = {
-        "product_code": "eshokfix",
+        "product_code": product_code,
         "subject": "Cliente de prueba",
         "max_activations": max_activations,
+        "branch_limit": branch_limit,
+        "devices_per_branch": devices_per_branch or max_activations,
         "permissions": ["use", "updates"],
     }
     if expires_at is not None:
@@ -112,12 +117,15 @@ def test_products_and_license_issuance_require_admin_authentication(licensing_cl
     assert issued["max_activations"] == 1
     assert issued["license_key"] == issued["activation_code"]
     key_groups = issued["license_key"].split("-")
-    assert len(key_groups) == 4
+    assert key_groups[0] == "ESHK"
+    assert len(key_groups) == 5
     assert all(len(group) == 4 for group in key_groups)
     assert all(
         character in "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
-        for character in "".join(key_groups)
+        for character in "".join(key_groups[1:])
     )
+    assert issued["license_document"]["branch_limit"] == 1
+    assert issued["license_document"]["devices_per_branch"] == 1
 
     listed = client.get("/api/v1/licenses", headers=headers)
     assert listed.status_code == 200
@@ -157,8 +165,8 @@ def test_license_document_has_valid_ed25519_signature_and_public_key(licensing_c
 
 def test_activation_and_online_validation_return_signed_document(licensing_client):
     client, headers, _key_store, _settings = licensing_client
-    create_product(client, headers)
-    issued = issue_license(client, headers)
+    create_product(client, headers, code="genericapp")
+    issued = issue_license(client, headers, product_code="genericapp")
 
     activation = activate(client, issued)
     assert activation.status_code == 200, activation.text
@@ -197,8 +205,8 @@ def test_activation_and_online_validation_return_signed_document(licensing_clien
 
 def test_activation_limit_and_reactivation_rotate_the_activation_token(licensing_client):
     client, headers, _key_store, _settings = licensing_client
-    create_product(client, headers)
-    issued = issue_license(client, headers, max_activations=1)
+    create_product(client, headers, code="genericapp")
+    issued = issue_license(client, headers, max_activations=1, product_code="genericapp")
 
     first = activate(client, issued, "install-one")
     assert first.status_code == 200
@@ -229,8 +237,8 @@ def test_activation_limit_and_reactivation_rotate_the_activation_token(licensing
 
 def test_revocation_blocks_future_activation_and_validation(licensing_client):
     client, headers, _key_store, _settings = licensing_client
-    create_product(client, headers)
-    issued = issue_license(client, headers)
+    create_product(client, headers, code="genericapp")
+    issued = issue_license(client, headers, product_code="genericapp")
     activation = activate(client, issued)
     token = activation.json()["activation_token"]
 
@@ -258,11 +266,12 @@ def test_revocation_blocks_future_activation_and_validation(licensing_client):
 
 def test_expired_license_cannot_be_activated_and_can_be_renewed(licensing_client):
     client, headers, _key_store, _settings = licensing_client
-    create_product(client, headers)
+    create_product(client, headers, code="genericapp")
     now = datetime.now(UTC)
     issued = issue_license(
         client,
         headers,
+        product_code="genericapp",
         not_before=now - timedelta(days=3),
         expires_at=now - timedelta(days=1),
     )
@@ -322,8 +331,8 @@ def test_database_records_phase_three_migration(licensing_client):
         ]
         user_version = connection.execute("PRAGMA user_version").fetchone()[0]
 
-    assert versions == [1, 2]
-    assert user_version == 2
+    assert versions == [1, 2, 3]
+    assert user_version == 3
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows DPAPI and NTFS ACL are Windows-specific")
@@ -370,29 +379,42 @@ def test_license_list_and_details_keep_ids_for_existing_licenses(licensing_clien
 
 
 
-def test_commercial_key_activates_without_exposing_or_entering_license_uuid(licensing_client):
+def test_eshokfix_requires_enterprise_primary_activation_without_license_uuid(licensing_client):
     client, headers, _key_store, _settings = licensing_client
     create_product(client, headers)
-    issued = issue_license(client, headers, max_activations=2)
+    issued = issue_license(client, headers, branch_limit=2, devices_per_branch=2)
     license_key = issued["license_key"]
 
-    activation = client.post(
+    generic_activation = client.post(
         "/api/v1/licenses/activate",
         json={
             "product_code": "eshokfix",
-            "license_key": license_key.lower().replace("-", " "),
+            "license_key": license_key,
             "installation_id": "mobile-install-001",
             "device_label": "eShokFix Mobile",
         },
     )
-    assert activation.status_code == 200, activation.text
-    payload = activation.json()
-    assert payload["license_id"] == issued["id"]
-    assert payload["license_document"]["license_id"] == issued["id"]
+    assert generic_activation.status_code == 409
+    assert generic_activation.json()["detail"]["code"] == "ENTERPRISE_ACTIVATION_REQUIRED"
+
+    primary_activation = client.post(
+        "/api/v1/licenses/activate-primary",
+        json={
+            "product_code": "eshokfix",
+            "license_key": license_key,
+            "installation_id": "mobile-install-001",
+            "device_label": "eShokFix Mobile",
+            "branch_name": "Sucursal principal",
+        },
+    )
+    assert primary_activation.status_code == 200, primary_activation.text
+    payload = primary_activation.json()
     assert payload["activation_token"]
+    assert payload["lease"]["payload"]["license_id"] == issued["id"]
+    assert payload["lease"]["payload"]["branch_role"] == "primary"
 
     wrong_product = client.post(
-        "/api/v1/licenses/activate",
+        "/api/v1/licenses/activate-primary",
         json={
             "product_code": "another-product",
             "license_key": license_key,
@@ -403,10 +425,11 @@ def test_commercial_key_activates_without_exposing_or_entering_license_uuid(lice
     assert wrong_product.json()["detail"]["code"] == "INVALID_LICENSE_KEY"
 
 
+
 def test_reissuing_commercial_key_invalidates_old_key_but_keeps_active_devices(licensing_client):
     client, headers, _key_store, _settings = licensing_client
-    create_product(client, headers)
-    issued = issue_license(client, headers, max_activations=2)
+    create_product(client, headers, code="genericapp")
+    issued = issue_license(client, headers, max_activations=2, product_code="genericapp")
 
     first_activation = activate(client, issued, "install-existing")
     assert first_activation.status_code == 200
@@ -425,7 +448,7 @@ def test_reissuing_commercial_key_invalidates_old_key_but_keeps_active_devices(l
     old_key_attempt = client.post(
         "/api/v1/licenses/activate",
         json={
-            "product_code": "eshokfix",
+            "product_code": "genericapp",
             "license_key": issued["license_key"],
             "installation_id": "install-new-old-key",
         },
@@ -435,7 +458,7 @@ def test_reissuing_commercial_key_invalidates_old_key_but_keeps_active_devices(l
     new_key_activation = client.post(
         "/api/v1/licenses/activate",
         json={
-            "product_code": "eshokfix",
+            "product_code": "genericapp",
             "license_key": new_key,
             "installation_id": "install-new-key",
         },

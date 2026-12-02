@@ -45,24 +45,26 @@ _LICENSE_KEY_PATTERN = re.compile(
 
 
 def generate_license_key() -> str:
-    """Generate an 80-bit, human-readable key in XXXX-XXXX-XXXX-XXXX format."""
+    """Generate ESHK-prefixed 80-bit customer keys."""
     compact = "".join(
         secrets.choice(LICENSE_KEY_ALPHABET)
         for _ in range(LICENSE_KEY_LENGTH)
     )
-    return "-".join(compact[index:index + 4] for index in range(0, 16, 4))
+    return "ESHK-" + "-".join(
+        compact[index:index + 4] for index in range(0, 16, 4)
+    )
 
 
 def activation_code_hashes(value: str) -> tuple[str, ...]:
-    """Return accepted hashes while preserving compatibility with legacy EAM1 codes."""
+    """Normalize ESHK commercial keys and retain hashes for already issued legacy codes."""
     raw = value.strip()
     if not raw:
         return ()
     compact = re.sub(r"[-\s]", "", raw).upper()
+    compact = compact.removeprefix("ESHK")
     if _LICENSE_KEY_PATTERN.fullmatch(compact):
         return (hashlib.sha256(compact.encode("ascii")).hexdigest(),)
-    # Legacy EAM1 codes were hashed exactly as issued. Keep that path until
-    # an administrator rotates an older license to the commercial key format.
+    # Preserve the exact hash for older EAM1 and pre-prefix keys already issued.
     return (hashlib.sha256(raw.encode("utf-8")).hexdigest(),)
 
 
@@ -312,6 +314,8 @@ class LicenseAuthority:
         not_before: datetime | None,
         expires_at: datetime | None,
         actor: str,
+        branch_limit: int = 1,
+        devices_per_branch: int = 1,
     ) -> dict[str, Any]:
         pair = self._key_pair()
         now = utc_now()
@@ -322,6 +326,16 @@ class LicenseAuthority:
             raise ValueError("La expiración debe ser posterior al inicio de vigencia.")
 
         normalized_subject = subject.strip()
+        if not 1 <= branch_limit <= 100 or not 1 <= devices_per_branch <= 100:
+            raise ValueError("Los límites de sucursales y dispositivos deben estar entre 1 y 100.")
+        if product_code.strip().lower() == "eshokfix":
+            capacity = branch_limit * devices_per_branch
+            if capacity > 100:
+                raise ValueError("La capacidad total de la licencia no puede superar 100 dispositivos.")
+            max_activations = capacity
+        else:
+            branch_limit = 1
+            devices_per_branch = 1
         normalized_permissions = sorted({permission.strip() for permission in permissions})
         if not normalized_subject:
             raise ValueError("El titular de la licencia es obligatorio.")
@@ -361,6 +375,8 @@ class LicenseAuthority:
                 "subject": normalized_subject,
                 "permissions": normalized_permissions,
                 "max_activations": max_activations,
+                "branch_limit": branch_limit,
+                "devices_per_branch": devices_per_branch,
                 "issued_at": issued_at,
                 "not_before": start_iso,
                 "expires_at": expires_iso,
@@ -374,8 +390,8 @@ class LicenseAuthority:
                 """INSERT INTO licenses(
                        id, product_id, license_code_hash, subject, max_activations,
                        permissions_json, issued_at, not_before, expires_at,
-                       document_json, signature, key_id
-                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                       document_json, signature, key_id, branch_limit, devices_per_branch
+                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     license_id,
                     product["id"],
@@ -389,6 +405,8 @@ class LicenseAuthority:
                     canonical_document(document).decode("utf-8"),
                     signature,
                     pair.key_id,
+                    branch_limit,
+                    devices_per_branch,
                 ),
             )
             self._event(
@@ -396,7 +414,13 @@ class LicenseAuthority:
                 license_id,
                 "license.issued",
                 actor,
-                {"product_code": product["code"], "max_activations": max_activations},
+                {
+                    "product_code": product["code"],
+                    "max_activations": max_activations,
+                    "branch_limit": branch_limit,
+                    "devices_per_branch": devices_per_branch,
+                    "license_key_format": "ESHK-XXXX-XXXX-XXXX-XXXX",
+                },
             )
 
         result = self.get_license(license_id)
@@ -437,7 +461,7 @@ class LicenseAuthority:
                 license_id,
                 "license.key_reissued",
                 actor,
-                {"format": "XXXX-XXXX-XXXX-XXXX"},
+                {"format": "ESHK-XXXX-XXXX-XXXX-XXXX"},
             )
         result = self.get_license(license_id)
         result["license_key"] = license_key
@@ -452,6 +476,12 @@ class LicenseAuthority:
         device_label: str | None,
     ) -> dict[str, Any]:
         """Resolve a human-facing key to its internal UUID and activate it."""
+        if product_code.strip().lower() == "eshokfix":
+            raise LicenseAuthorityError(
+                409,
+                "ENTERPRISE_ACTIVATION_REQUIRED",
+                "eShokFix debe activarse mediante el flujo empresarial de App Manager.",
+            )
         hashes = activation_code_hashes(license_key)
         if not hashes:
             raise LicenseAuthorityError(
@@ -477,13 +507,20 @@ class LicenseAuthority:
     def list_licenses(self) -> list[dict[str, Any]]:
         with database(self.database_path) as connection:
             rows = connection.execute(
-                """SELECT l.id, l.subject, l.max_activations, l.issued_at,
-                          l.not_before, l.expires_at, l.revoked_at,
+                """SELECT l.id, l.subject, l.max_activations, l.branch_limit,
+                          l.devices_per_branch, l.issued_at, l.not_before,
+                          l.expires_at, l.revoked_at,
                           p.code AS product_code, p.name AS product_name,
                           p.status AS product_status,
                           (SELECT COUNT(*) FROM license_activations a
                            WHERE a.license_id = l.id AND a.deactivated_at IS NULL)
-                              AS active_activations
+                              AS active_activations,
+                          (SELECT COUNT(*) FROM license_devices d
+                           WHERE d.license_id = l.id AND d.revoked_at IS NULL)
+                              AS active_devices,
+                          (SELECT COUNT(*) FROM license_branches b
+                           WHERE b.license_id = l.id AND b.status = 'active')
+                              AS active_branches
                    FROM licenses l JOIN products p ON p.id = l.product_id
                    ORDER BY l.issued_at DESC"""
             ).fetchall()
@@ -540,6 +577,12 @@ class LicenseAuthority:
             ).fetchone()
             if row is None:
                 raise LicenseAuthorityError(404, "LICENSE_NOT_FOUND", "No se encontró la licencia.")
+            if row["product_code"].strip().lower() == "eshokfix":
+                raise LicenseAuthorityError(
+                    409,
+                    "ENTERPRISE_ACTIVATION_REQUIRED",
+                    "eShokFix debe activarse mediante el flujo empresarial de App Manager.",
+                )
             if not any(
                 hmac.compare_digest(row["license_code_hash"], candidate_hash)
                 for candidate_hash in candidate_hashes
@@ -642,6 +685,20 @@ class LicenseAuthority:
         now = iso(validated_at)
         token_hash = hashlib.sha256(activation_token.strip().encode("utf-8")).hexdigest()
         with database(self.database_path) as connection:
+            product = connection.execute(
+                """SELECT p.code FROM licenses l
+                   JOIN products p ON p.id = l.product_id WHERE l.id = ?""",
+                (license_id,),
+            ).fetchone()
+            if product is None:
+                raise LicenseAuthorityError(404, "LICENSE_NOT_FOUND", "No se encontró la licencia.")
+            if product["code"].strip().lower() == "eshokfix":
+                raise LicenseAuthorityError(
+                    409,
+                    "ENTERPRISE_VALIDATION_REQUIRED",
+                    "eShokFix debe validar sus dispositivos mediante la autorización empresarial de App Manager.",
+                )
+
             row = connection.execute(
                 """SELECT l.*, p.code AS product_code, p.name AS product_name,
                           p.status AS product_status, p.offline_grace_days,
@@ -658,7 +715,6 @@ class LicenseAuthority:
                     "INVALID_ACTIVATION",
                     "La activación no existe o fue revocada.",
                 )
-
             state = self._status(dict(row), row["product_status"], now)
             if state != "active":
                 return {
@@ -721,12 +777,28 @@ class LicenseAuthority:
                        WHERE id = ?""",
                     (now, normalized_reason[:500], license_id),
                 )
+                connection.execute(
+                    """UPDATE license_branches
+                       SET status = 'disabled', disabled_at = COALESCE(disabled_at, ?)
+                       WHERE license_id = ? AND status != 'disabled'""",
+                    (now, license_id),
+                )
+                connection.execute(
+                    """UPDATE license_devices SET revoked_at = ?
+                       WHERE license_id = ? AND revoked_at IS NULL""",
+                    (now, license_id),
+                )
+                connection.execute(
+                    """UPDATE license_invitations SET revoked_at = ?
+                       WHERE license_id = ? AND used_at IS NULL AND revoked_at IS NULL""",
+                    (now, license_id),
+                )
                 self._event(
                     connection,
                     license_id,
                     "license.revoked",
                     actor,
-                    {"reason": normalized_reason[:500]},
+                    {"reason": normalized_reason[:500], "enterprise_devices_revoked": True},
                 )
         return self.get_license(license_id)
 
@@ -812,6 +884,10 @@ class LicenseAuthority:
             "product_name": row["product_name"],
             "subject": row["subject"],
             "max_activations": row["max_activations"],
+            "branch_limit": row.get("branch_limit", 1),
+            "devices_per_branch": row.get("devices_per_branch", 1),
+            "active_devices": row.get("active_devices", 0),
+            "active_branches": row.get("active_branches", 0),
             "active_activations": row.get("active_activations", 0),
             "issued_at": row["issued_at"],
             "not_before": row["not_before"],

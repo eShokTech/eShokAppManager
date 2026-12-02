@@ -1,0 +1,625 @@
+from __future__ import annotations
+
+import base64
+import hashlib
+import secrets
+import uuid
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+from .database import database
+from .licensing import (
+    LicenseAuthority,
+    LicenseAuthorityError,
+    activation_code_hashes,
+    canonical_document,
+    iso,
+    utc_now,
+)
+
+CHECK_INTERVAL_DAYS = 8
+LEASE_VALIDITY_DAYS = CHECK_INTERVAL_DAYS + 1
+
+
+def public_gateway_url(data_directory: Path) -> str | None:
+    """Return the current HTTPS tunnel URL advertised by the local gateway launcher."""
+    url_file = data_directory / "public_license_gateway_url.txt"
+    try:
+        value = url_file.read_text(encoding="utf-8-sig").strip()
+    except FileNotFoundError:
+        return None
+    if not value:
+        return None
+    parsed = urlsplit(value)
+    if (
+        parsed.scheme != "https"
+        or not parsed.hostname
+        or parsed.username
+        or parsed.password
+        or parsed.query
+        or parsed.fragment
+        or parsed.path not in {"", "/"}
+    ):
+        return None
+    return f"https://{parsed.netloc}"
+
+
+def _token_hash(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def _new_invitation_code() -> str:
+    alphabet = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
+    raw = "".join(secrets.choice(alphabet) for _ in range(20))
+    return "INV-" + "-".join(raw[index:index + 5] for index in range(0, 20, 5))
+
+
+def _branch_code(role: str) -> str:
+    alphabet = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
+    raw = "".join(secrets.choice(alphabet) for _ in range(6))
+    return ("PRI-" if role == "primary" else "SUC-") + raw
+
+
+class EnterpriseLicenseService:
+    """Enterprise branches, device seats and one-time invitations owned by App Manager."""
+
+    def __init__(self, database_path, authority: LicenseAuthority) -> None:
+        self.database_path = database_path
+        self.authority = authority
+
+    def _license_by_key(self, product_code: str, license_key: str):
+        if product_code.strip().lower() != "eshokfix":
+            raise LicenseAuthorityError(
+                401, "INVALID_LICENSE_KEY", "La clave no corresponde a eShokFix."
+            )
+        hashes = activation_code_hashes(license_key)
+        if not hashes:
+            raise LicenseAuthorityError(
+                401, "INVALID_LICENSE_KEY", "La clave empresarial no es válida."
+            )
+        placeholders = ",".join("?" for _ in hashes)
+        with database(self.database_path) as connection:
+            row = connection.execute(
+                f"""SELECT l.*, p.code AS product_code, p.name AS product_name,
+                           p.status AS product_status, p.offline_grace_days
+                    FROM licenses l JOIN products p ON p.id = l.product_id
+                    WHERE p.code = 'eshokfix' COLLATE NOCASE
+                      AND l.license_code_hash IN ({placeholders})""",
+                hashes,
+            ).fetchone()
+        if row is None:
+            raise LicenseAuthorityError(
+                401, "INVALID_LICENSE_KEY", "La clave empresarial no existe o fue sustituida."
+            )
+        state = self.authority._status(dict(row), row["product_status"], iso(utc_now()))
+        if state != "active":
+            raise LicenseAuthorityError(
+                403,
+                f"LICENSE_{state.upper()}",
+                f"La licencia empresarial no está activa: {state}.",
+            )
+        return dict(row)
+
+    def _lease(self, license_row: dict[str, Any], branch: dict[str, Any],
+               device: dict[str, Any], now: datetime | None = None) -> dict[str, Any]:
+        instant = now or utc_now()
+        lease_expiry = instant + timedelta(days=LEASE_VALIDITY_DAYS)
+        license_expiry = (
+            datetime.fromisoformat(license_row["expires_at"])
+            if license_row.get("expires_at") else None
+        )
+        if license_expiry is not None:
+            if license_expiry.tzinfo is None:
+                license_expiry = license_expiry.replace(tzinfo=UTC)
+            lease_expiry = min(lease_expiry, license_expiry.astimezone(UTC))
+        pair = self.authority._key_pair()
+        payload = {
+            "schema_version": 1,
+            "document_type": "eshok_enterprise_device_lease",
+            "product": "eshokfix",
+            "organization_id": license_row["id"],
+            "organization_name": license_row["subject"],
+            "license_id": license_row["id"],
+            "branch_id": branch["id"],
+            "branch_code": branch["branch_code"],
+            "branch_name": branch["name"],
+            "branch_role": branch["role"],
+            "device_id": device["id"],
+            "device_label": device.get("device_label") or "Dispositivo",
+            "device_fingerprint": device["installation_id"],
+            "installation_id": device["installation_id"],
+            "branch_limit": int(license_row["branch_limit"]),
+            "devices_per_branch": int(license_row["devices_per_branch"]),
+            "license_expires_at": license_row.get("expires_at"),
+            "issued_at": iso(instant),
+            "expires_at": iso(lease_expiry),
+            "check_interval_days": CHECK_INTERVAL_DAYS,
+        }
+        signature = pair.private_key.sign(canonical_document(payload))
+        return {
+            "algorithm": "Ed25519",
+            "key_id": pair.key_id,
+            "payload": payload,
+            "signature": base64.urlsafe_b64encode(signature).decode("ascii").rstrip("="),
+        }
+
+    def _response(self, license_row: dict[str, Any], branch: dict[str, Any],
+                  device: dict[str, Any], token: str) -> dict[str, Any]:
+        pair = self.authority._key_pair()
+        lease = self._lease(license_row, branch, device)
+        return {
+            "activation_token": token,
+            "lease": lease,
+            "check_interval_days": CHECK_INTERVAL_DAYS,
+            "public_key": base64.b64encode(pair.public_key).decode("ascii"),
+            "key_id": pair.key_id,
+            "server_validated_at": lease["payload"]["issued_at"],
+        }
+
+    def activate_primary(self, product_code: str, license_key: str,
+                         installation_id: str, device_label: str,
+                         branch_name: str) -> dict[str, Any]:
+        license_row = self._license_by_key(product_code, license_key)
+        installation_id = installation_id.strip()
+        label = device_label.strip()[:120] or "Dispositivo principal"
+        name = branch_name.strip()[:120] or "Sucursal principal"
+        if not installation_id or len(installation_id) > 128:
+            raise LicenseAuthorityError(422, "INVALID_INSTALLATION", "El identificador del dispositivo no es válido.")
+        now = iso(utc_now())
+        token = secrets.token_urlsafe(48)
+        token_digest = _token_hash(token)
+
+        with database(self.database_path) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            branch = connection.execute(
+                "SELECT * FROM license_branches WHERE license_id = ? AND role = 'primary'",
+                (license_row["id"],),
+            ).fetchone()
+            if branch is None:
+                branch_id = str(uuid.uuid4())
+                branch_data = {
+                    "id": branch_id,
+                    "license_id": license_row["id"],
+                    "branch_code": _branch_code("primary"),
+                    "name": name,
+                    "role": "primary",
+                    "status": "active",
+                    "created_at": now,
+                    "disabled_at": None,
+                }
+                connection.execute(
+                    """INSERT INTO license_branches
+                       (id, license_id, branch_code, name, role, status, created_at)
+                       VALUES (?, ?, ?, ?, 'primary', 'active', ?)""",
+                    (branch_id, license_row["id"], branch_data["branch_code"], name, now),
+                )
+            else:
+                branch_data = dict(branch)
+                if branch["status"] != "active":
+                    raise LicenseAuthorityError(409, "PRIMARY_BRANCH_DISABLED", "La sucursal principal está deshabilitada.")
+                existing = connection.execute(
+                    """SELECT * FROM license_devices WHERE license_id = ?
+                       AND branch_id = ? AND installation_id = ? AND revoked_at IS NULL""",
+                    (license_row["id"], branch["id"], installation_id),
+                ).fetchone()
+                if existing is not None:
+                    device_id = existing["id"]
+                    connection.execute(
+                        """UPDATE license_devices SET token_hash = ?, device_label = ?,
+                           last_validated_at = ? WHERE id = ?""",
+                        (token_digest, label, now, device_id),
+                    )
+                    device_data = {
+                        **dict(existing),
+                        "token_hash": token_digest,
+                        "device_label": label,
+                        "last_validated_at": now,
+                    }
+                    self.authority._event(
+                        connection,
+                        license_row["id"],
+                        "enterprise.primary.reauthenticated",
+                        "mobile",
+                        {"branch_id": branch["id"], "device_id": device_id},
+                    )
+                else:
+                    active_primary_devices = connection.execute(
+                        """SELECT COUNT(*) FROM license_devices
+                           WHERE branch_id = ? AND revoked_at IS NULL""",
+                        (branch["id"],),
+                    ).fetchone()[0]
+                    if active_primary_devices:
+                        raise LicenseAuthorityError(
+                            409,
+                            "PRIMARY_DEVICE_ALREADY_BOUND",
+                            "La licencia ya tiene un dispositivo principal. Usa una invitación para incorporar otro equipo.",
+                        )
+                    device_id = str(uuid.uuid4())
+                    connection.execute(
+                        """INSERT INTO license_devices
+                           (id, license_id, branch_id, installation_id, device_label,
+                            token_hash, activated_at, last_validated_at)
+                           VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                        (device_id, license_row["id"], branch["id"], installation_id,
+                         label, token_digest, now, now),
+                    )
+                    device_data = {
+                        "id": device_id,
+                        "license_id": license_row["id"],
+                        "branch_id": branch["id"],
+                        "installation_id": installation_id,
+                        "device_label": label,
+                        "token_hash": token_digest,
+                        "activated_at": now,
+                        "last_validated_at": now,
+                        "revoked_at": None,
+                    }
+                    self.authority._event(
+                        connection,
+                        license_row["id"],
+                        "enterprise.primary.rebound",
+                        "mobile",
+                        {"branch_id": branch["id"], "device_id": device_id},
+                    )
+
+            if branch is None:
+                device_id = str(uuid.uuid4())
+                connection.execute(
+                    """INSERT INTO license_devices
+                       (id, license_id, branch_id, installation_id, device_label,
+                        token_hash, activated_at, last_validated_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (device_id, license_row["id"], branch_data["id"], installation_id,
+                     label, token_digest, now, now),
+                )
+                device_data = {
+                    "id": device_id,
+                    "license_id": license_row["id"],
+                    "branch_id": branch_data["id"],
+                    "installation_id": installation_id,
+                    "device_label": label,
+                    "token_hash": token_digest,
+                    "activated_at": now,
+                    "last_validated_at": now,
+                    "revoked_at": None,
+                }
+                self.authority._event(
+                    connection,
+                    license_row["id"],
+                    "enterprise.primary.activated",
+                    "mobile",
+                    {"branch_id": branch_data["id"], "device_id": device_id},
+                )
+
+        return self._response(license_row, branch_data, device_data, token)
+
+    def create_invitation(self, activation_token: str, branch_name: str,
+                          expires_hours: int = 24, branch_id: str | None = None) -> dict[str, Any]:
+        if not 1 <= expires_hours <= 72:
+            raise LicenseAuthorityError(422, "INVALID_INVITATION_EXPIRY", "La invitación debe vencer entre 1 y 72 horas.")
+        now_dt = utc_now()
+        now = iso(now_dt)
+        expiry = iso(now_dt + timedelta(hours=expires_hours))
+        with database(self.database_path) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            creator = connection.execute(
+                """SELECT d.*, l.subject, l.revoked_at, l.expires_at, l.not_before,
+                          p.status AS product_status, p.offline_grace_days,
+                          l.revoked_at AS license_revoked_at,
+                          l.branch_limit, l.devices_per_branch, l.id AS license_id,
+                          b.role AS creator_branch_role, b.status AS creator_branch_status
+                   FROM license_devices d
+                   JOIN license_branches b ON b.id = d.branch_id
+                   JOIN licenses l ON l.id = d.license_id
+                   JOIN products p ON p.id = l.product_id
+                   WHERE d.token_hash = ? AND d.revoked_at IS NULL""",
+                (_token_hash(activation_token.strip()),),
+            ).fetchone()
+            if creator is None:
+                raise LicenseAuthorityError(401, "INVALID_ACTIVATION", "El dispositivo no tiene autorización para generar invitaciones.")
+            license_row = dict(creator)
+            license_row["revoked_at"] = creator["license_revoked_at"]
+            state = self.authority._status(license_row, creator["product_status"], now)
+            if state != "active":
+                raise LicenseAuthorityError(403, f"LICENSE_{state.upper()}", "La licencia no permite generar invitaciones.")
+            if creator["creator_branch_role"] != "primary" or creator["creator_branch_status"] != "active":
+                raise LicenseAuthorityError(
+                    403, "PRIMARY_DEVICE_REQUIRED",
+                    "Las invitaciones empresariales solo se generan desde un dispositivo principal activo.",
+                )
+            if branch_id:
+                branch = connection.execute(
+                    "SELECT * FROM license_branches WHERE id = ? AND license_id = ?",
+                    (branch_id, creator["license_id"]),
+                ).fetchone()
+                if branch is None or branch["status"] != "active":
+                    raise LicenseAuthorityError(404, "BRANCH_NOT_FOUND", "No se encontró una sucursal activa de esta empresa.")
+                active_devices = connection.execute(
+                    """SELECT COUNT(*) FROM license_devices
+                       WHERE branch_id = ? AND revoked_at IS NULL""",
+                    (branch_id,),
+                ).fetchone()[0]
+                pending_invites = connection.execute(
+                    """SELECT COUNT(*) FROM license_invitations
+                       WHERE branch_id = ? AND used_at IS NULL AND revoked_at IS NULL
+                         AND expires_at > ?""",
+                    (branch_id, now),
+                ).fetchone()[0]
+                if active_devices + pending_invites >= creator["devices_per_branch"]:
+                    raise LicenseAuthorityError(409, "DEVICE_LIMIT_REACHED", "La sucursal ya alcanzó el límite de dispositivos.")
+                branch_data = dict(branch)
+            else:
+                connection.execute(
+                    """UPDATE license_branches SET status = 'expired'
+                       WHERE license_id = ? AND status = 'pending'
+                         AND id NOT IN (
+                             SELECT branch_id FROM license_invitations
+                             WHERE used_at IS NULL AND revoked_at IS NULL AND expires_at > ?
+                         )""",
+                    (creator["license_id"], now),
+                )
+                active_branches = connection.execute(
+                    """SELECT COUNT(*) FROM license_branches
+                       WHERE license_id = ? AND status IN ('active', 'pending')""",
+                    (creator["license_id"],),
+                ).fetchone()[0]
+                if active_branches >= creator["branch_limit"]:
+                    raise LicenseAuthorityError(409, "BRANCH_LIMIT_REACHED", "La licencia alcanzó el límite de sucursales.")
+                name = branch_name.strip()[:120]
+                if not name:
+                    raise LicenseAuthorityError(422, "INVALID_BRANCH_NAME", "Escribe el nombre de la sucursal.")
+                branch_id = str(uuid.uuid4())
+                branch_data = {
+                    "id": branch_id, "license_id": creator["license_id"],
+                    "branch_code": _branch_code("secondary"), "name": name,
+                    "role": "secondary", "status": "pending", "created_at": now,
+                    "disabled_at": None,
+                }
+                connection.execute(
+                    """INSERT INTO license_branches
+                       (id, license_id, branch_code, name, role, status, created_at)
+                       VALUES (?, ?, ?, ?, 'secondary', 'pending', ?)""",
+                    (branch_id, creator["license_id"], branch_data["branch_code"], name, now),
+                )
+            invitation_code = _new_invitation_code()
+            invitation_id = str(uuid.uuid4())
+            connection.execute(
+                """INSERT INTO license_invitations
+                   (id, license_id, branch_id, token_hash, created_by_device_id,
+                    expires_at, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (invitation_id, creator["license_id"], branch_data["id"],
+                 _token_hash(invitation_code), creator["id"], expiry, now),
+            )
+            self.authority._event(
+                connection, creator["license_id"], "enterprise.invitation.created", "mobile",
+                {"branch_id": branch_data["id"], "invitation_id": invitation_id, "expires_at": expiry},
+            )
+        return {
+            "invitation_code": invitation_code,
+            "branch_id": branch_data["id"],
+            "branch_code": branch_data["branch_code"],
+            "branch_name": branch_data["name"],
+            "expires_at": expiry,
+            "expires_hours": expires_hours,
+        }
+
+    def join_branch(self, invitation_code: str, installation_id: str,
+                    device_label: str) -> dict[str, Any]:
+        compact_code = "".join(invitation_code.upper().split()).replace("-", "")
+        if not compact_code.startswith("INV") or len(compact_code) != 23:
+            raise LicenseAuthorityError(401, "INVALID_INVITATION", "El código de invitación no es válido.")
+        normalized_code = "INV-" + "-".join(
+            compact_code[index:index + 5] for index in range(3, 23, 5)
+        )
+        now_dt = utc_now()
+        now = iso(now_dt)
+        token = secrets.token_urlsafe(48)
+        token_digest = _token_hash(token)
+        installation_id = installation_id.strip()
+        label = device_label.strip()[:120] or "Dispositivo"
+        if not installation_id or len(installation_id) > 128:
+            raise LicenseAuthorityError(422, "INVALID_INSTALLATION", "El identificador del dispositivo no es válido.")
+        with database(self.database_path) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            invite = connection.execute(
+                """SELECT i.*, b.branch_code, b.name AS branch_name, b.role,
+                          b.status AS branch_status, l.subject, l.revoked_at AS license_revoked_at, l.max_activations,
+                          l.branch_limit, l.devices_per_branch,
+                          l.not_before, l.expires_at AS license_expires_at,
+                          p.status AS product_status,
+                          p.offline_grace_days
+                   FROM license_invitations i
+                   JOIN license_branches b ON b.id = i.branch_id
+                   JOIN licenses l ON l.id = i.license_id
+                   JOIN products p ON p.id = l.product_id
+                   WHERE i.token_hash = ?""",
+                (_token_hash(normalized_code),),
+            ).fetchone()
+            if invite is None or invite["used_at"] is not None or invite["revoked_at"] is not None:
+                raise LicenseAuthorityError(401, "INVALID_INVITATION", "La invitación ya fue utilizada, revocada o no existe.")
+            if invite["expires_at"] <= now:
+                raise LicenseAuthorityError(410, "INVITATION_EXPIRED", "La invitación venció. Solicita una nueva.")
+            license_row = dict(invite)
+            license_row["revoked_at"] = invite["license_revoked_at"]
+            license_row["expires_at"] = invite["license_expires_at"]
+            state = self.authority._status(license_row, invite["product_status"], now)
+            if state != "active":
+                raise LicenseAuthorityError(403, f"LICENSE_{state.upper()}", "La licencia empresarial no está activa.")
+            if invite["branch_status"] == "disabled":
+                raise LicenseAuthorityError(403, "BRANCH_DISABLED", "La sucursal está deshabilitada.")
+            already = connection.execute(
+                """SELECT id FROM license_devices
+                   WHERE license_id = ? AND installation_id = ? AND revoked_at IS NULL""",
+                (invite["license_id"], installation_id),
+            ).fetchone()
+            if already is not None:
+                raise LicenseAuthorityError(409, "DEVICE_ALREADY_REGISTERED", "Este teléfono ya está registrado en la empresa.")
+            active_devices = connection.execute(
+                """SELECT COUNT(*) FROM license_devices
+                   WHERE branch_id = ? AND revoked_at IS NULL""",
+                (invite["branch_id"],),
+            ).fetchone()[0]
+            if active_devices >= invite["devices_per_branch"]:
+                raise LicenseAuthorityError(409, "DEVICE_LIMIT_REACHED", "La sucursal ya alcanzó el límite de dispositivos.")
+            device_id = str(uuid.uuid4())
+            connection.execute(
+                """INSERT INTO license_devices
+                   (id, license_id, branch_id, installation_id, device_label,
+                    token_hash, activated_at, last_validated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                (device_id, invite["license_id"], invite["branch_id"], installation_id,
+                 label, token_digest, now, now),
+            )
+            connection.execute(
+                "UPDATE license_invitations SET used_at = ? WHERE id = ? AND used_at IS NULL",
+                (now, invite["id"]),
+            )
+            connection.execute(
+                "UPDATE license_branches SET status = 'active' WHERE id = ?",
+                (invite["branch_id"],),
+            )
+            self.authority._event(
+                connection, invite["license_id"], "enterprise.branch.joined", "mobile",
+                {"branch_id": invite["branch_id"], "device_id": device_id, "invitation_id": invite["id"]},
+            )
+            branch_data = {
+                "id": invite["branch_id"], "license_id": invite["license_id"],
+                "branch_code": invite["branch_code"], "name": invite["branch_name"],
+                "role": invite["role"], "status": "active", "created_at": invite["created_at"],
+            }
+            device_data = {
+                "id": device_id, "installation_id": installation_id,
+                "device_label": label, "token_hash": token_digest,
+            }
+            license_row = {
+                **license_row, "id": invite["license_id"],
+                "product_code": "eshokfix", "product_status": invite["product_status"],
+            }
+        return self._response(license_row, branch_data, device_data, token)
+
+    def verify(self, activation_token: str, installation_id: str) -> dict[str, Any]:
+        token_digest = _token_hash(activation_token.strip())
+        now = iso(utc_now())
+        with database(self.database_path) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                """SELECT d.*, b.branch_code, b.name AS branch_name, b.role,
+                          b.status AS branch_status, l.subject, l.revoked_at AS license_revoked_at,
+                          l.not_before, l.expires_at, l.branch_limit, l.devices_per_branch,
+                          p.status AS product_status, p.name AS product_name
+                   FROM license_devices d
+                   JOIN license_branches b ON b.id = d.branch_id
+                   JOIN licenses l ON l.id = d.license_id
+                   JOIN products p ON p.id = l.product_id
+                   WHERE d.token_hash = ? AND d.revoked_at IS NULL""",
+                (token_digest,),
+            ).fetchone()
+            if row is None:
+                raise LicenseAuthorityError(401, "INVALID_ACTIVATION", "El dispositivo ya no está autorizado.")
+            if row["installation_id"] != installation_id:
+                raise LicenseAuthorityError(403, "INSTALLATION_MISMATCH", "La autorización pertenece a otro dispositivo.")
+            license_row = dict(row)
+            license_row["revoked_at"] = row["license_revoked_at"]
+            state = self.authority._status(license_row, row["product_status"], now)
+            if state != "active" or row["branch_status"] != "active":
+                raise LicenseAuthorityError(403, "LICENSE_NOT_ACTIVE", "La licencia o sucursal ya no está activa.")
+            connection.execute(
+                "UPDATE license_devices SET last_validated_at = ? WHERE id = ?",
+                (now, row["id"]),
+            )
+            self.authority._event(
+                connection, row["license_id"], "enterprise.device.validated", "mobile",
+                {"branch_id": row["branch_id"], "device_id": row["id"]},
+            )
+            license_data = {
+                **license_row, "id": row["license_id"],
+                "product_code": "eshokfix", "product_status": row["product_status"],
+            }
+            branch_data = {
+                "id": row["branch_id"], "license_id": row["license_id"],
+                "branch_code": row["branch_code"], "name": row["branch_name"],
+                "role": row["role"], "status": row["branch_status"],
+            }
+            device_data = dict(row)
+            device_data["last_validated_at"] = now
+        return self._response(license_data, branch_data, device_data, activation_token)
+
+    def topology(self, license_id: str) -> list[dict[str, Any]]:
+        with database(self.database_path) as connection:
+            branches = connection.execute(
+                """SELECT * FROM license_branches WHERE license_id = ?
+                   ORDER BY CASE role WHEN 'primary' THEN 0 ELSE 1 END, created_at""",
+                (license_id,),
+            ).fetchall()
+            result = []
+            for branch in branches:
+                devices = connection.execute(
+                    """SELECT id, installation_id, device_label, activated_at,
+                              last_validated_at, revoked_at
+                       FROM license_devices WHERE branch_id = ? ORDER BY activated_at""",
+                    (branch["id"],),
+                ).fetchall()
+                invitations = connection.execute(
+                    """SELECT id, expires_at, used_at, revoked_at, created_at
+                       FROM license_invitations WHERE branch_id = ? ORDER BY created_at DESC""",
+                    (branch["id"],),
+                ).fetchall()
+                result.append({
+                    **dict(branch),
+                    "devices": [dict(item) for item in devices],
+                    "invitations": [dict(item) for item in invitations],
+                })
+        return result
+
+    def revoke_device(self, license_id: str, device_id: str, actor: str) -> None:
+        now = iso(utc_now())
+        with database(self.database_path) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT id FROM license_devices WHERE id = ? AND license_id = ? AND revoked_at IS NULL",
+                (device_id, license_id),
+            ).fetchone()
+            if row is None:
+                raise LicenseAuthorityError(404, "DEVICE_NOT_FOUND", "No se encontró un dispositivo activo.")
+            connection.execute(
+                "UPDATE license_devices SET revoked_at = ? WHERE id = ?", (now, device_id)
+            )
+            self.authority._event(
+                connection, license_id, "enterprise.device.revoked", actor,
+                {"device_id": device_id},
+            )
+
+    def revoke_branch(self, license_id: str, branch_id: str, actor: str) -> None:
+        now = iso(utc_now())
+        with database(self.database_path) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT id, role FROM license_branches WHERE id = ? AND license_id = ? AND status != 'disabled'",
+                (branch_id, license_id),
+            ).fetchone()
+            if row is None:
+                raise LicenseAuthorityError(404, "BRANCH_NOT_FOUND", "No se encontró una sucursal activa.")
+            if row["role"] == "primary":
+                raise LicenseAuthorityError(
+                    409, "PRIMARY_BRANCH_PROTECTED",
+                    "La sucursal principal no se puede deshabilitar. Revoca la licencia empresarial si necesitas cerrarla.",
+                )
+            connection.execute(
+                "UPDATE license_branches SET status = 'disabled', disabled_at = ? WHERE id = ?",
+                (now, branch_id),
+            )
+            connection.execute(
+                "UPDATE license_devices SET revoked_at = ? WHERE branch_id = ? AND revoked_at IS NULL",
+                (now, branch_id),
+            )
+            connection.execute(
+                "UPDATE license_invitations SET revoked_at = ? WHERE branch_id = ? AND used_at IS NULL AND revoked_at IS NULL",
+                (now, branch_id),
+            )
+            self.authority._event(
+                connection, license_id, "enterprise.branch.revoked", actor,
+                {"branch_id": branch_id},
+            )

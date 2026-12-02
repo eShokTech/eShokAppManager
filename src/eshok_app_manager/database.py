@@ -96,6 +96,55 @@ CREATE INDEX IF NOT EXISTS idx_license_events_license_id
 """
 
 
+ENTERPRISE_LICENSE_SCHEMA = """
+CREATE TABLE IF NOT EXISTS license_branches (
+    id TEXT PRIMARY KEY,
+    license_id TEXT NOT NULL REFERENCES licenses(id) ON DELETE RESTRICT,
+    branch_code TEXT NOT NULL,
+    name TEXT NOT NULL,
+    role TEXT NOT NULL CHECK (role IN ('primary', 'secondary')),
+    status TEXT NOT NULL DEFAULT 'pending'
+        CHECK (status IN ('pending', 'active', 'disabled', 'expired')),
+    created_at TEXT NOT NULL,
+    disabled_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_license_branches_license_id
+    ON license_branches(license_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_license_primary_branch
+    ON license_branches(license_id) WHERE role = 'primary';
+CREATE TABLE IF NOT EXISTS license_devices (
+    id TEXT PRIMARY KEY,
+    license_id TEXT NOT NULL REFERENCES licenses(id) ON DELETE RESTRICT,
+    branch_id TEXT NOT NULL REFERENCES license_branches(id) ON DELETE RESTRICT,
+    installation_id TEXT NOT NULL,
+    device_label TEXT,
+    token_hash TEXT NOT NULL UNIQUE,
+    activated_at TEXT NOT NULL,
+    last_validated_at TEXT NOT NULL,
+    revoked_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_license_devices_branch_id
+    ON license_devices(branch_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_enterprise_active_installation
+    ON license_devices(license_id, installation_id) WHERE revoked_at IS NULL;
+CREATE TABLE IF NOT EXISTS license_invitations (
+    id TEXT PRIMARY KEY,
+    license_id TEXT NOT NULL REFERENCES licenses(id) ON DELETE RESTRICT,
+    branch_id TEXT NOT NULL REFERENCES license_branches(id) ON DELETE RESTRICT,
+    token_hash TEXT NOT NULL UNIQUE,
+    created_by_device_id TEXT NOT NULL REFERENCES license_devices(id) ON DELETE RESTRICT,
+    expires_at TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    used_at TEXT,
+    revoked_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_license_invitations_branch_id
+    ON license_invitations(branch_id);
+CREATE INDEX IF NOT EXISTS idx_license_invitations_expiry
+    ON license_invitations(expires_at);
+"""
+
+
 def connect(path: Path) -> sqlite3.Connection:
     path.parent.mkdir(parents=True, exist_ok=True)
     connection = sqlite3.connect(path, timeout=10)
@@ -120,6 +169,22 @@ def initialize(path: Path) -> None:
 
         connection.executescript(SCHEMA)
         connection.executescript(LICENSE_SCHEMA)
+
+        # Phase 6: enterprise organization topology, branches and device seats.
+        license_columns = {
+            row["name"]
+            for row in connection.execute("PRAGMA table_info(licenses)").fetchall()
+        }
+        if "branch_limit" not in license_columns:
+            connection.execute(
+                "ALTER TABLE licenses ADD COLUMN branch_limit INTEGER NOT NULL DEFAULT 1"
+            )
+        if "devices_per_branch" not in license_columns:
+            connection.execute(
+                "ALTER TABLE licenses ADD COLUMN devices_per_branch INTEGER NOT NULL DEFAULT 1"
+            )
+        connection.executescript(ENTERPRISE_LICENSE_SCHEMA)
+
         applied_at = datetime.now(UTC).isoformat()
         connection.execute(
             "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (1, ?)",
@@ -129,7 +194,11 @@ def initialize(path: Path) -> None:
             "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (2, ?)",
             (applied_at,),
         )
-        connection.execute("PRAGMA user_version = 2")
+        connection.execute(
+            "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (3, ?)",
+            (applied_at,),
+        )
+        connection.execute("PRAGMA user_version = 3")
         connection.commit()
     finally:
         connection.close()

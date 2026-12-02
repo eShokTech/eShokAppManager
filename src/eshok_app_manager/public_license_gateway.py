@@ -9,9 +9,18 @@ from pathlib import Path
 import uvicorn
 from fastapi import FastAPI, HTTPException
 
-from .api import LicenseChallengeRequest, LicenseKeyActivationRequest, LicenseValidationRequest
+from .api import (
+    EnterpriseInvitationRequest,
+    EnterpriseJoinRequest,
+    EnterprisePrimaryActivationRequest,
+    EnterpriseVerifyRequest,
+    LicenseChallengeRequest,
+    LicenseKeyActivationRequest,
+    LicenseValidationRequest,
+)
 from .config import Settings
 from .database import initialize
+from .enterprise_licensing import EnterpriseLicenseService
 from .key_store import Ed25519KeyStore
 from .licensing import LicenseAuthority, LicenseAuthorityError
 
@@ -38,7 +47,9 @@ def create_public_license_app(
     """A deliberately narrow HTTP surface for temporary/remote license traffic.
 
     This gateway does not expose account login, sessions, products, issuance,
-    renewal, revocation, database status, or desktop administration.
+    renewal, revocation, database status, or desktop administration. The gateway
+    additionally exposes the constrained customer-side enterprise activation,
+    one-time branch invitation, join and validation endpoints.
     """
     config = settings or Settings.from_env()
     service_data_dir = _service_data_directory()
@@ -50,6 +61,7 @@ def create_public_license_app(
         config.database_path,
         key_store or Ed25519KeyStore(config.data_dir / "keys"),
     )
+    enterprise = EnterpriseLicenseService(config.database_path, authority)
 
     app = FastAPI(
         title="eShok Public License Gateway",
@@ -91,6 +103,60 @@ def create_public_license_app(
                 payload.license_key,
                 payload.installation_id,
                 payload.device_label,
+            )
+        except LicenseAuthorityError as exc:
+            raise raise_authority_error(exc) from exc
+
+    @app.post("/api/v1/licenses/activate-primary")
+    def activate_enterprise_primary(
+        payload: EnterprisePrimaryActivationRequest,
+    ) -> dict[str, object]:
+        try:
+            return enterprise.activate_primary(
+                payload.product_code,
+                payload.license_key,
+                payload.installation_id,
+                payload.device_label,
+                payload.branch_name,
+            )
+        except LicenseAuthorityError as exc:
+            raise raise_authority_error(exc) from exc
+
+    @app.post("/api/v1/licenses/invitations")
+    def create_enterprise_invitation(
+        payload: EnterpriseInvitationRequest,
+    ) -> dict[str, object]:
+        try:
+            return enterprise.create_invitation(
+                payload.activation_token,
+                payload.branch_name,
+                payload.expires_hours,
+                payload.branch_id,
+            )
+        except LicenseAuthorityError as exc:
+            raise raise_authority_error(exc) from exc
+
+    @app.post("/api/v1/licenses/join")
+    def join_enterprise_branch(
+        payload: EnterpriseJoinRequest,
+    ) -> dict[str, object]:
+        try:
+            return enterprise.join_branch(
+                payload.invitation_code,
+                payload.installation_id,
+                payload.device_label,
+            )
+        except LicenseAuthorityError as exc:
+            raise raise_authority_error(exc) from exc
+
+    @app.post("/api/v1/licenses/verify")
+    def verify_enterprise_device(
+        payload: EnterpriseVerifyRequest,
+    ) -> dict[str, object]:
+        try:
+            return enterprise.verify(
+                payload.activation_token,
+                payload.installation_id,
             )
         except LicenseAuthorityError as exc:
             raise raise_authority_error(exc) from exc

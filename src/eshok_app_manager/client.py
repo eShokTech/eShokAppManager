@@ -210,6 +210,8 @@ class AppManagerClient:
         permissions: list[str] | None = None,
         not_before: str | None = None,
         expires_at: str | None = None,
+        branch_limit: int = 1,
+        devices_per_branch: int = 1,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "product_code": product_code,
@@ -217,6 +219,9 @@ class AppManagerClient:
             "max_activations": max_activations,
             "permissions": permissions if permissions is not None else ["use"],
         }
+        if product_code.strip().lower() == "eshokfix":
+            payload["branch_limit"] = branch_limit
+            payload["devices_per_branch"] = devices_per_branch
         if not_before is not None:
             payload["not_before"] = not_before
         if expires_at is not None:
@@ -273,3 +278,29 @@ class AppManagerClient:
             token=token,
         )
         return self._expect_object(result, "revocación de licencia")
+
+    def revoke_enterprise_branch(
+        self,
+        token: str,
+        license_id: str,
+        branch_id: str,
+    ) -> None:
+        self._request(
+            "POST",
+            f"/api/v1/licenses/{quote(license_id, safe='')}/branches/{quote(branch_id, safe='')}/revoke",
+            payload={},
+            token=token,
+        )
+
+    def revoke_enterprise_device(
+        self,
+        token: str,
+        license_id: str,
+        device_id: str,
+    ) -> None:
+        self._request(
+            "POST",
+            f"/api/v1/licenses/{quote(license_id, safe='')}/devices/{quote(device_id, safe='')}/revoke",
+            payload={},
+            token=token,
+        )
