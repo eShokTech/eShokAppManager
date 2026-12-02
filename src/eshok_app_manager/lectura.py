@@ -4,8 +4,8 @@ import datetime
 import hashlib
 import json
 import re
-import uuid
 from typing import Any
+import uuid
 
 from .database import database
 from .licensing import LicenseAuthority, LicenseAuthorityError, iso, utc_now
