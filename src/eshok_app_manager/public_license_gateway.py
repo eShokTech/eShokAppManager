@@ -22,8 +22,8 @@ from .config import Settings
 from .database import initialize
 from .enterprise_licensing import EnterpriseLicenseService
 from .key_store import Ed25519KeyStore
-from .licensing import LicenseAuthority, LicenseAuthorityError
 from .lectura import LecturaService
+from .licensing import LicenseAuthority, LicenseAuthorityError
 
 PUBLIC_GATEWAY_HOST = "127.0.0.1"
 PUBLIC_GATEWAY_PORT = 8788
@@ -84,7 +84,7 @@ def create_public_license_app(
                     "type": "noise", "sequence": sequence,
                     "origin_device_id": origin_device_id,
                 })
-            except Exception:
+            except (RuntimeError, OSError):
                 stale.append(listener)
         for listener in stale:
             app.state.lectura_listeners.get(license_id, set()).discard(listener)
