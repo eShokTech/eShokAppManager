@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 
+from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from fastapi.testclient import TestClient
 
@@ -33,7 +34,7 @@ def _verify_lease(lease: dict, public_key_b64: str) -> bool:
     try:
         public_key.verify(signature, canonical_document(payload))
         return True
-    except Exception:
+    except (InvalidSignature, ValueError):
         return False
 
 
