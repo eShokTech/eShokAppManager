@@ -108,11 +108,11 @@ try {
     Write-Status "Registro gateway stdout: $GatewayStdoutLog" DarkGray
     Write-Status "Registro gateway stderr: $GatewayStderrLog" DarkGray
 
-    Write-Status "" Gray
+    Write-Host ""
     Write-Status "Abriendo túnel HTTPS temporal para eShok App Manager..." Cyan
     Write-Status "La URL se incorporará automáticamente a las invitaciones de sucursal que generes mientras esta ventana siga abierta." Green
     Write-Status "Mantén esta ventana abierta durante la prueba. Cierra con Ctrl+C para apagar el túnel." Yellow
-    Write-Status "" Gray
+    Write-Host ""
 
     & $CloudflaredPath tunnel --url http://127.0.0.1:8788 2>&1 | ForEach-Object {
         $line = $_.ToString()
