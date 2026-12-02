@@ -761,3 +761,23 @@ def test_generic_license_can_be_released_and_only_revoked_licenses_can_be_delete
         and item["details"].get("deleted_license_id") == issued["id"]
         for item in events
     )
+
+
+
+def test_license_serial_vault_key_is_protected_by_machine_data_protector(tmp_path):
+    protector = TestProtector()
+    from eshok_app_manager.serial_vault import LicenseSerialVault
+
+    vault_path = tmp_path / "keys" / "serial-vault.dpapi"
+    vault = LicenseSerialVault(vault_path, protector)
+    serial = "ESHK-SD8B-DMGH-EMHS-274C"
+
+    encrypted = vault.encrypt(serial)
+    on_disk = vault_path.read_bytes()
+
+    assert b"ESHK-" not in on_disk
+    assert on_disk.startswith(b"test-protected:")
+    assert vault.decrypt(encrypted) == serial
+
+    reloaded = LicenseSerialVault(vault_path, protector)
+    assert reloaded.decrypt(encrypted) == serial
