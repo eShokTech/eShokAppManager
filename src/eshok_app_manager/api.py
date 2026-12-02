@@ -77,6 +77,7 @@ class EnterprisePrimaryActivationRequest(BaseModel):
     installation_id: str = Field(min_length=1, max_length=128)
     device_label: str = Field(default="Dispositivo principal", max_length=120)
     branch_name: str = Field(default="Sucursal principal", min_length=1, max_length=120)
+    recover_existing: bool = False
 
 
 class EnterpriseInvitationRequest(BaseModel):
@@ -437,6 +438,7 @@ def create_app(
                 payload.installation_id,
                 payload.device_label,
                 payload.branch_name,
+                payload.recover_existing,
             )
         except LicenseAuthorityError as exc:
             raise authority_error(exc) from exc
