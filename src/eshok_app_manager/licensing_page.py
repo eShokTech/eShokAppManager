@@ -795,7 +795,6 @@ class LicenseManagerPage(QWidget):
         for row, license_data in enumerate(self.licenses):
             self.license_table.setRowHeight(row, 40)
             status = str(license_data.get("status", "unknown"))
-            is_eshokfix = str(license_data.get("product_code", "")).lower() == "eshokfix"
             fingerprint = str(license_data.get("installation_id") or "")
             fingerprint_short = (
                 fingerprint[:12] + ("…" if len(fingerprint) > 12 else "")
