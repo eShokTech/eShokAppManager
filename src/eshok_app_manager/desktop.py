@@ -433,7 +433,13 @@ class DesktopWindow(QMainWindow):
         self.workspace_content.addWidget(self.license_page)
         self.workspace_content.addWidget(self.audit_page)
         self.workspace_content.addWidget(self.settings_view)
-        self.show_dashboard()
+        self.current_section = "dashboard"
+        self.workspace_content.setCurrentWidget(self.dashboard_view)
+        for key, button in self.nav_buttons.items():
+            selected = key == "dashboard"
+            button.setProperty("selected", selected)
+            button.style().unpolish(button)
+            button.style().polish(button)
 
     def show_section(self, section: str) -> None:
         if self.session is None:
@@ -571,7 +577,6 @@ class DesktopWindow(QMainWindow):
 
     def _return_to_login(self, message: str) -> None:
         self.refresh_timer.stop()
-        tokenless = self.session is None
         self.session = None
         self._clear_workspace_views()
         self.pin_input.clear()
