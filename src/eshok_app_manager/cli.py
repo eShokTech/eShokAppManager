@@ -11,8 +11,8 @@ import uvicorn
 from .api import create_app, create_owner, reset_owner_pin
 from .config import Settings
 from .database import initialize
-from .security import hash_pin
 from .remote_access import save_remote_tunnel_configuration
+from .security import hash_pin
 
 
 def require_local_administrator() -> None:
