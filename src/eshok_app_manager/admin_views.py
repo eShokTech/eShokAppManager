@@ -110,7 +110,7 @@ class DashboardPage(QWidget):
             (
                 ("available", "DISPONIBLES", "#3978BD", "Sin dispositivos vinculados"),
                 ("activated", "ACTIVADAS", "#29966F", "Con equipos autorizados"),
-                ("revoked", "REVOCADAS", "#B65E69", "Bloqueadas por administración"),
+                ("revoked", "BLOQUEADAS", "#B65E69", "Bloqueadas por administración"),
                 ("products", "PRODUCTOS ACTIVOS", "#6C4AB6", "Disponibles para emitir"),
             )
         ):
