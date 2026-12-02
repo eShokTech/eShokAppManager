@@ -106,6 +106,27 @@ def test_lectura_sync_is_shared_idempotent_and_scoped_to_license(tmp_path):
         assert data["changes"][0]["entity_id"] == "SKU-001"
         assert data["changes"][0]["payload"]["price"] == 1250
         assert data["next_cursor"] == sequence
+        assert data["changes"][0]["conflict"] is False
+
+        concurrent = {
+            "operation_id": str(uuid.uuid4()),
+            "entity_type": "catalog.product",
+            "entity_id": "SKU-001",
+            "action": "upsert",
+            "base_sequence": 0,
+            "payload": {"name": "Pantalla A55 revisada", "price": 1190},
+        }
+        conflict_push = client.post(
+            "/api/v1/lectura/operations",
+            json={
+                "activation_token": secondary["activation_token"],
+                "installation_id": "lectura-secondary",
+                "operation": concurrent,
+            },
+        )
+        assert conflict_push.status_code == 200, conflict_push.text
+        assert conflict_push.json()["conflict"] is True
+        assert conflict_push.json()["conflict_with_sequence"] == sequence
 
         # The originating device does not receive its own operation back.
         own_pull = client.post(
