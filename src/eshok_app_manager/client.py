@@ -365,11 +365,12 @@ class AppManagerClient:
         token: str,
         license_id: str,
         branch_id: str,
+        reason: str = "",
     ) -> None:
         self._request(
             "POST",
             f"/api/v1/licenses/{quote(license_id, safe='')}/branches/{quote(branch_id, safe='')}/revoke",
-            payload={},
+            payload={"reason": reason} if reason else {},
             token=token,
         )
 
@@ -378,10 +379,11 @@ class AppManagerClient:
         token: str,
         license_id: str,
         device_id: str,
+        reason: str = "",
     ) -> None:
         self._request(
             "POST",
             f"/api/v1/licenses/{quote(license_id, safe='')}/devices/{quote(device_id, safe='')}/revoke",
-            payload={},
+            payload={"reason": reason} if reason else {},
             token=token,
         )
