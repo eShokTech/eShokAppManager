@@ -10,7 +10,6 @@ from typing import Any
 from .database import database
 from .licensing import LicenseAuthority, LicenseAuthorityError, iso, utc_now
 
-
 MAX_OPERATION_BYTES = 256 * 1024
 ENTITY_TYPE = re.compile(r"^[a-z][a-z0-9_.-]{0,63}$")
 
