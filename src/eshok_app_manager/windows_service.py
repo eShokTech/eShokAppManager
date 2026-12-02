@@ -307,19 +307,20 @@ class EShokAppManagerService(win32serviceutil.ServiceFramework):
                             if sys.platform == "win32"
                             else 0
                         )
+                        tunnel_environment = os.environ.copy()
+                        tunnel_environment["TUNNEL_TOKEN"] = remote.token
                         process = subprocess.Popen(
                             [
                                 str(remote.cloudflared_path),
                                 "tunnel",
                                 "--no-autoupdate",
                                 "run",
-                                "--token",
-                                remote.token,
                             ],
                             stdin=subprocess.DEVNULL,
                             stdout=log,
                             stderr=subprocess.STDOUT,
                             cwd=str(data_directory),
+                            env=tunnel_environment,
                             creationflags=creation_flags,
                         )
                         self.tunnel_process = process
