@@ -197,9 +197,72 @@ class AppManagerClient:
         )
         return self._expect_object(result, "producto")
 
-    def list_licenses(self, token: str) -> list[dict[str, Any]]:
-        result = self._request("GET", "/api/v1/licenses", token=token)
+    def list_licenses(
+        self,
+        token: str,
+        limit: int = 500,
+        offset: int = 0,
+        status_filter: str | None = None,
+    ) -> list[dict[str, Any]]:
+        from urllib.parse import urlencode
+
+        query: dict[str, Any] = {"limit": limit, "offset": offset}
+        if status_filter:
+            query["status_filter"] = status_filter
+        result = self._request(
+            "GET",
+            f"/api/v1/licenses?{urlencode(query)}",
+            token=token,
+        )
         return self._expect_list(result, "licencias")
+
+    def admin_dashboard(self, token: str) -> dict[str, Any]:
+        result = self._request("GET", "/api/v1/admin/dashboard", token=token)
+        return self._expect_object(result, "resumen administrativo")
+
+    def list_admin_events(self, token: str, limit: int = 200) -> list[dict[str, Any]]:
+        from urllib.parse import urlencode
+
+        result = self._request(
+            "GET",
+            f"/api/v1/admin/events?{urlencode({'limit': limit})}",
+            token=token,
+        )
+        return self._expect_list(result, "eventos administrativos")
+
+    def reveal_license_key(self, token: str, license_id: str, pin: str) -> dict[str, Any]:
+        result = self._request(
+            "POST",
+            f"/api/v1/licenses/{quote(license_id, safe='')}/reveal-key",
+            payload={"pin": pin},
+            token=token,
+        )
+        return self._expect_object(result, "clave de licencia")
+
+    def release_license(self, token: str, license_id: str, reason: str) -> dict[str, Any]:
+        result = self._request(
+            "POST",
+            f"/api/v1/licenses/{quote(license_id, safe='')}/release",
+            payload={"reason": reason},
+            token=token,
+        )
+        return self._expect_object(result, "liberación de licencia")
+
+    def delete_license(self, token: str, license_id: str, reason: str) -> None:
+        self._request(
+            "DELETE",
+            f"/api/v1/licenses/{quote(license_id, safe='')}",
+            payload={"confirm": True, "reason": reason},
+            token=token,
+        )
+
+    def change_pin(self, token: str, current_pin: str, new_pin: str) -> None:
+        self._request(
+            "POST",
+            "/api/v1/auth/change-pin",
+            payload={"current_pin": current_pin, "new_pin": new_pin},
+            token=token,
+        )
 
     def create_license(
         self,
