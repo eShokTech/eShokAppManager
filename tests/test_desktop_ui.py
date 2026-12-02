@@ -29,7 +29,7 @@ def create_window(monkeypatch: pytest.MonkeyPatch, tmp_path) -> DesktopWindow:
     return DesktopWindow()
 
 
-def test_desktop_login_opens_dashboard_and_logout_returns_to_login(
+def test_desktop_login_opens_admin_workspace_and_logout_returns_to_login(
     qapp: QApplication,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path,
@@ -54,19 +54,35 @@ def test_desktop_login_opens_dashboard_and_logout_returns_to_login(
             "authenticated_as": "admin",
         }
     )
+    window.client.admin_dashboard = Mock(
+        return_value={
+            "licenses": {"total": 3, "available": 1, "activated": 2, "revoked": 0},
+            "active_products": 2,
+            "recent_events": [],
+        }
+    )
     window.client.logout = Mock()
 
     window.pin_input.setText("001234")
     window.handle_login()
 
     assert window.session == session
-    assert window.stack.currentWidget() is window.dashboard_page
+    assert window.stack.currentWidget() is window.workspace_page
+    assert window.current_section == "dashboard"
     assert window.status_pill.text() == "EN LÍNEA"
-    assert window.service_value.text() == "RUNNING"
-    assert window.database_value.text() == "CONNECTED"
-    assert window.accounts_value.text() == "1"
-    assert window.sessions_value.text() == "1"
+    assert window.dashboard_view.metric_values["available"].text() == "1"
+    assert window.dashboard_view.metric_values["activated"].text() == "2"
+    assert window.dashboard_view.metric_values["products"].text() == "2"
+    assert window.audit_page is not None
+    assert window.settings_view is not None
+    assert set(window.nav_buttons) == {"dashboard", "licenses", "events", "settings"}
 
+    window.show_section("licenses")
+    assert window.workspace_content.currentWidget() is window.license_page
+    window.show_section("events")
+    assert window.workspace_content.currentWidget() is window.audit_page
+    window.show_section("settings")
+    assert window.workspace_content.currentWidget() is window.settings_view
     window.handle_logout()
 
     window.client.logout.assert_called_once_with("session-token")
