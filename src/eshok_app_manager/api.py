@@ -15,7 +15,7 @@ from .config import Settings
 from .database import database, initialize
 from .key_store import Ed25519KeyStore
 from .licensing import LicenseAuthority, LicenseAuthorityError, iso
-from .enterprise_licensing import EnterpriseLicenseService
+from .enterprise_licensing import EnterpriseLicenseService, public_gateway_url
 from .security import hash_token, issue_token, verify_pin
 
 MAX_LOGIN_ATTEMPTS = 5
@@ -446,12 +446,16 @@ def create_app(
         payload: EnterpriseInvitationRequest,
     ) -> dict[str, Any]:
         try:
-            return app.state.enterprise_licenses.create_invitation(
+            invitation = app.state.enterprise_licenses.create_invitation(
                 payload.activation_token,
                 payload.branch_name,
                 payload.expires_hours,
                 payload.branch_id,
             )
+            connection_url = public_gateway_url(config.data_dir)
+            if connection_url:
+                invitation["connection_url"] = connection_url
+            return invitation
         except LicenseAuthorityError as exc:
             raise authority_error(exc) from exc
 
