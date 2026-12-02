@@ -428,6 +428,8 @@ def create_app(
     ) -> list[dict[str, Any]]:
         rows = app.state.license_authority.list_licenses()
         if status_filter:
+            if status_filter == "blocked":
+                status_filter = "revoked"
             if status_filter not in {"available", "activated", "revoked", "expired", "pending", "suspended"}:
                 raise HTTPException(status_code=400, detail="Filtro de estado inválido.")
             if status_filter == "available":
@@ -566,11 +568,13 @@ def create_app(
     def revoke_enterprise_branch(
         license_id: str,
         branch_id: str,
+        payload: EnterpriseRevokeRequest | None = None,
         account: dict[str, Any] = Depends(administrator),  # noqa: B008
     ) -> None:
         try:
             app.state.enterprise_licenses.revoke_branch(
-                license_id, branch_id, account["username"]
+                license_id, branch_id, account["username"],
+                payload.reason if payload else None,
             )
         except LicenseAuthorityError as exc:
             raise authority_error(exc) from exc
@@ -579,11 +583,13 @@ def create_app(
     def revoke_enterprise_device(
         license_id: str,
         device_id: str,
+        payload: EnterpriseRevokeRequest | None = None,
         account: dict[str, Any] = Depends(administrator),  # noqa: B008
     ) -> None:
         try:
             app.state.enterprise_licenses.revoke_device(
-                license_id, device_id, account["username"]
+                license_id, device_id, account["username"],
+                payload.reason if payload else None,
             )
         except LicenseAuthorityError as exc:
             raise authority_error(exc) from exc
