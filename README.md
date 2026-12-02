@@ -9,7 +9,8 @@ Plataforma central del ecosistema eShok, alojada íntegramente en la PC del admi
 - Fase 2: consola de escritorio conectada al servicio Windows existente.
 - Fase 3: autoridad local de licencias, firma Ed25519, activaciones y revocación.
 - Fase 4: módulo visual de productos y licencias en la consola de escritorio.
-- Fase 5: SDK Dart independiente para activar y validar licencias; integración con productos pendiente.
+- Fase 5: SDK Dart independiente para activar y validar licencias.
+- Fase 6: licencias empresariales centralizadas en App Manager, con clave ESHK, sucursales, dispositivos, invitaciones de un solo uso y leases Ed25519 para eShokFix.
 
 ## Requisitos
 
@@ -145,9 +146,9 @@ Authorization: Bearer <sesion-administradora>
 }
 ~~~
 
-Emite una licencia con POST /api/v1/licenses. El servidor devuelve un documento firmado y una **clave comercial de 16 caracteres**, presentada como `XXXX-XXXX-XXXX-XXXX`. Usa el alfabeto Base32 `23456789ABCDEFGHJKLMNPQRSTUVWXYZ` (80 bits aleatorios, sin I/O ni 0/1 ambiguos). La clave se muestra una sola vez y la base de datos solo conserva su hash. Entrégala al cliente por un canal privado.
+Emite una licencia con POST /api/v1/licenses. El servidor devuelve un documento firmado y una **clave comercial `ESHK-XXXX-XXXX-XXXX-XXXX`**. Los 16 caracteres aleatorios usan el alfabeto Base32 `23456789ABCDEFGHJKLMNPQRSTUVWXYZ` (80 bits, sin I/O ni 0/1 ambiguos). La clave representa a la empresa completa y App Manager la conserva únicamente como hash. La clave se muestra una sola vez y la base de datos solo conserva su hash. Entrégala al cliente por un canal privado.
 
-El cliente activa sin conocer el UUID mediante POST /api/v1/licenses/activate, enviando `product_code`, `license_key` e identificador estable de instalación. La autoridad resuelve internamente el UUID y devuelve el token, el documento firmado y el comprobante de validación. Para validar posteriormente se usa POST /api/v1/licenses/{license_id}/validate con el token de activación; ese UUID queda en el almacenamiento seguro del cliente y nunca se pide al usuario. La ruta anterior por UUID se conserva temporalmente para compatibilidad con SDKs y claves `EAM1-` ya emitidas.
+Los productos genéricos activan mediante POST /api/v1/licenses/activate, enviando `product_code`, `license_key` e identificador estable de instalación. eShokFix usa exclusivamente el flujo empresarial: POST /api/v1/licenses/activate-primary, POST /api/v1/licenses/invitations, POST /api/v1/licenses/join y POST /api/v1/licenses/verify. App Manager controla la empresa, las sucursales y los dispositivos; el teléfono no recibe ni necesita el UUID interno para activar. Para validar posteriormente se usa POST /api/v1/licenses/{license_id}/validate con el token de activación; ese UUID queda en el almacenamiento seguro del cliente y nunca se pide al usuario. La ruta anterior por UUID se conserva temporalmente para compatibilidad con SDKs y claves `EAM1-` ya emitidas.
 
 Si una clave se expuso o debe entregarse de nuevo, la consola permite **Nueva clave** sobre una licencia existente. POST /api/v1/licenses/{license_id}/reissue-key rota el hash y muestra una clave nueva una sola vez. La clave anterior deja de autorizar nuevas activaciones, pero los dispositivos ya activados conservan sus tokens y siguen validando. Esto permite migrar licencias antiguas sin modificar sus UUID, documentos firmados, activaciones ni vencimientos.
 
@@ -168,7 +169,7 @@ La revocación se aplica al siguiente contacto online del cliente. Ningún siste
 
 La consola de escritorio incluye el módulo **Productos y licencias** dentro de la misma ventana principal. Al entrar, la navegación cambia de sección dentro de la ventana existente; no abre una ventana flotante ni inicia otro servidor. El módulo consume la API local existente y no requiere servicios cloud.
 
-Desde la pestaña **Productos** puedes registrar productos y configurar su gracia offline de 0 a 30 días. Desde **Licencias** puedes emitir y consultar licencias, revisar titular, estado, activaciones y vigencia, renovar o revocar una licencia.
+Desde la pestaña **Productos** puedes registrar productos y configurar su gracia offline de 0 a 30 días. Desde **Licencias** puedes emitir y consultar licencias, revisar titular, estado y vigencia, renovar o revocar una licencia. Al elegir eShokFix, el formulario muestra límites de sucursales y dispositivos por sucursal en lugar de activaciones genéricas; los demás productos conservan su límite de activaciones.
 
 Al emitir una licencia, el código de activación se muestra dentro de la misma pantalla, con opción de copiarlo y ocultarlo. El código es un secreto de alta entropía: se revela únicamente en esa respuesta, no se guarda en la base de datos ni se vuelve a solicitar en las consultas posteriores. Cópialo y entrégalo al cliente por un canal privado; al ocultarlo o salir del módulo desaparece y no puede recuperarse desde la lista.
 
@@ -214,6 +215,7 @@ python -m ruff check src tests
 - [Arquitectura](docs/PHASE-0-ARCHITECTURE.md)
 - [Contratos API](docs/PROTOCOL-CONTRACTS.md)
 - [Seguridad](docs/SECURITY-MODEL.md)
+- [Licencias empresariales centralizadas](docs/PHASE-6-ENTERPRISE-LICENSES.md)
 - [Decisiones](docs/DECISIONS.md)
 
 
