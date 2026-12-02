@@ -13,9 +13,9 @@ from . import __version__
 from .app_updates import AppUpdateError, download_latest_mobile_apk, latest_mobile_release
 from .config import Settings
 from .database import database, initialize
+from .enterprise_licensing import EnterpriseLicenseService, public_gateway_url
 from .key_store import Ed25519KeyStore
 from .licensing import LicenseAuthority, LicenseAuthorityError, iso
-from .enterprise_licensing import EnterpriseLicenseService, public_gateway_url
 from .security import hash_token, issue_token, verify_pin
 
 MAX_LOGIN_ATTEMPTS = 5
