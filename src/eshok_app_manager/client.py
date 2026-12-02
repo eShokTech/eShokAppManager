@@ -209,11 +209,12 @@ class AppManagerClient:
         query: dict[str, Any] = {"limit": limit, "offset": offset}
         if status_filter:
             query["status_filter"] = status_filter
-        result = self._request(
-            "GET",
-            f"/api/v1/licenses?{urlencode(query)}",
-            token=token,
+        path = (
+            "/api/v1/licenses"
+            if limit == 500 and offset == 0 and not status_filter
+            else f"/api/v1/licenses?{urlencode(query)}"
         )
+        result = self._request("GET", path, token=token)
         return self._expect_list(result, "licencias")
 
     def admin_dashboard(self, token: str) -> dict[str, Any]:
@@ -295,11 +296,12 @@ class AppManagerClient:
         payload: dict[str, Any] = {
             "product_code": product_code,
             "subject": subject,
-            "sale_note": sale_note,
-            "payment_confirmed": payment_confirmed,
             "max_activations": max_activations,
             "permissions": permissions if permissions is not None else ["use"],
         }
+        if sale_note.strip() or payment_confirmed:
+            payload["sale_note"] = sale_note
+            payload["payment_confirmed"] = payment_confirmed
         if product_code.strip().lower() == "eshokfix":
             payload["branch_limit"] = branch_limit
             payload["devices_per_branch"] = devices_per_branch
