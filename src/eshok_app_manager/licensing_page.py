@@ -37,7 +37,7 @@ _STATUS_LABELS = {
     "active": "Activa",
     "pending": "Pendiente",
     "expired": "Vencida",
-    "revoked": "Revocada",
+    "revoked": "Bloqueada",
     "suspended": "Suspendida",
 }
 
@@ -586,9 +586,9 @@ class LicenseManagerPage(QWidget):
         self.renew_panel.hide()
         layout.addWidget(self.renew_panel)
 
-        self.revoke_panel, revoke_layout = self._card("Revocar licencia")
+        self.revoke_panel, revoke_layout = self._card("Bloquear licencia")
         revoke_description = QLabel(
-            "La revocación se aplicará cuando el cliente vuelva a validar online."
+            "El bloqueo impedirá nuevas activaciones y se aplicará en la siguiente validación online del cliente."
         )
         revoke_description.setObjectName("mutedText")
         revoke_description.setWordWrap(True)
@@ -597,7 +597,7 @@ class LicenseManagerPage(QWidget):
         self.revoke_reason_input = QLineEdit()
         self.revoke_reason_input.setMaxLength(500)
         self.revoke_reason_input.setPlaceholderText("Motivo de la revocación")
-        self.revoke_confirm_button = QPushButton("Confirmar revocación")
+        self.revoke_confirm_button = QPushButton("Confirmar bloqueo")
         self.revoke_confirm_button.setObjectName("primaryButton")
         self.revoke_confirm_button.clicked.connect(self.revoke_license)
         revoke_cancel = QPushButton("Cancelar")
@@ -1535,7 +1535,7 @@ class LicenseManagerPage(QWidget):
             return
         confirmation = QMessageBox.question(
             self,
-            "Confirmar revocación",
+            "Confirmar bloqueo",
             "La licencia quedará revocada. Los clientes conocerán el cambio "
             "cuando vuelvan a conectarse. ¿Deseas continuar?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
@@ -1556,6 +1556,6 @@ class LicenseManagerPage(QWidget):
         else:
             self.revoke_panel.hide()
             self.refresh_all(silent=True)
-            self._set_feedback("Licencia revocada correctamente.")
+            self._set_feedback("Licencia bloqueada correctamente.")
         finally:
             self.revoke_confirm_button.setEnabled(True)
