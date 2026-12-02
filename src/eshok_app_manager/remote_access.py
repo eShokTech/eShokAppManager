@@ -161,7 +161,7 @@ def read_remote_tunnel_configuration(
         data_protector = protector or WindowsDPAPIProtector()
         token = data_protector.unprotect(token_blob).decode("utf-8")
         github_token = data_protector.unprotect(github_blob).decode("utf-8")
-    except Exception as exc:
+    except (OSError, RuntimeError, ValueError, TypeError) as exc:
         raise RemoteAccessError(
             "Windows no pudo descifrar el token DPAPI del túnel remoto."
         ) from exc
