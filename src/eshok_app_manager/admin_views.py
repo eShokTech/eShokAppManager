@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+# isort: skip_file
+
 from collections.abc import Callable
 from typing import Any
 
