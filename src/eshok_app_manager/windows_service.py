@@ -271,14 +271,19 @@ class EShokAppManagerService(win32serviceutil.ServiceFramework):
 
     def SvcStop(self):
         self.ReportServiceStatus(win32service.SERVICE_STOP_PENDING)
-        if self.server:
-            self.server.should_exit = True
-        if self.remote_server:
-            self.remote_server.should_exit = True
-        self.tunnel_stop.set()
-        if self.tunnel_process and self.tunnel_process.poll() is None:
+        server = getattr(self, "server", None)
+        if server is not None:
+            server.should_exit = True
+        remote_server = getattr(self, "remote_server", None)
+        if remote_server is not None:
+            remote_server.should_exit = True
+        tunnel_stop = getattr(self, "tunnel_stop", None)
+        if tunnel_stop is not None:
+            tunnel_stop.set()
+        tunnel_process = getattr(self, "tunnel_process", None)
+        if tunnel_process is not None and tunnel_process.poll() is None:
             try:
-                self.tunnel_process.terminate()
+                tunnel_process.terminate()
             except OSError:
                 pass
         win32event.SetEvent(self.stop_event)
@@ -449,15 +454,21 @@ class EShokAppManagerService(win32serviceutil.ServiceFramework):
                 f"eShok App Manager: servicio iniciado; datos={settings.data_dir}"
             )
             self.server.run()
-            self.tunnel_stop.set()
-            if self.tunnel_process and self.tunnel_process.poll() is None:
-                self.tunnel_process.terminate()
-            if self.remote_server:
-                self.remote_server.should_exit = True
-            if self.remote_thread and self.remote_thread.is_alive():
-                self.remote_thread.join(timeout=10)
-            if self.tunnel_thread and self.tunnel_thread.is_alive():
-                self.tunnel_thread.join(timeout=10)
+            tunnel_stop = getattr(self, "tunnel_stop", None)
+            if tunnel_stop is not None:
+                tunnel_stop.set()
+            tunnel_process = getattr(self, "tunnel_process", None)
+            if tunnel_process is not None and tunnel_process.poll() is None:
+                tunnel_process.terminate()
+            remote_server = getattr(self, "remote_server", None)
+            if remote_server is not None:
+                remote_server.should_exit = True
+            remote_thread = getattr(self, "remote_thread", None)
+            if remote_thread is not None and remote_thread.is_alive():
+                remote_thread.join(timeout=10)
+            tunnel_thread = getattr(self, "tunnel_thread", None)
+            if tunnel_thread is not None and tunnel_thread.is_alive():
+                tunnel_thread.join(timeout=10)
             servicemanager.LogInfoMsg("eShok App Manager: servicio detenido")
         except Exception as exc:
             servicemanager.LogErrorMsg(
