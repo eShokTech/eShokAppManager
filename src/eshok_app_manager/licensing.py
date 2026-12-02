@@ -702,6 +702,12 @@ class LicenseAuthority:
                     "INVALID_ACTIVATION",
                     "La activación no existe o fue revocada.",
                 )
+            if row["product_code"].strip().lower() == "eshokfix":
+                raise LicenseAuthorityError(
+                    409,
+                    "ENTERPRISE_VALIDATION_REQUIRED",
+                    "eShokFix debe validar sus dispositivos mediante la autorización empresarial de App Manager.",
+                )
 
             state = self._status(dict(row), row["product_status"], now)
             if state != "active":
