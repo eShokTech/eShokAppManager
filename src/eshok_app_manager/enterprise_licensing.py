@@ -565,11 +565,16 @@ class EnterpriseLicenseService:
         with database(self.database_path) as connection:
             connection.execute("BEGIN IMMEDIATE")
             row = connection.execute(
-                "SELECT id FROM license_branches WHERE id = ? AND license_id = ? AND status != 'disabled'",
+                "SELECT id, role FROM license_branches WHERE id = ? AND license_id = ? AND status != 'disabled'",
                 (branch_id, license_id),
             ).fetchone()
             if row is None:
                 raise LicenseAuthorityError(404, "BRANCH_NOT_FOUND", "No se encontró una sucursal activa.")
+            if row["role"] == "primary":
+                raise LicenseAuthorityError(
+                    409, "PRIMARY_BRANCH_PROTECTED",
+                    "La sucursal principal no se puede deshabilitar. Revoca la licencia empresarial si necesitas cerrarla.",
+                )
             connection.execute(
                 "UPDATE license_branches SET status = 'disabled', disabled_at = ? WHERE id = ?",
                 (now, branch_id),
