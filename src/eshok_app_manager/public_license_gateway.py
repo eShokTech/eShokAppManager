@@ -118,6 +118,7 @@ def create_public_license_app(
                 payload.installation_id,
                 payload.device_label,
                 payload.branch_name,
+                payload.recover_existing,
             )
         except LicenseAuthorityError as exc:
             raise raise_authority_error(exc) from exc
