@@ -55,7 +55,7 @@ def generate_license_key() -> str:
 
 def format_license_key(value: str) -> str:
     """Return the canonical ESHK-XXXX-XXXX-XXXX-XXXX display format."""
-    compact = re.sub(r"[-\\s]", "", value.strip()).upper()
+    compact = "".join(value.strip().upper().split()).replace("-", "")
     if compact.startswith("ESHK") and len(compact) == LICENSE_KEY_LENGTH + 4:
         compact = compact[4:]
     if not _LICENSE_KEY_PATTERN.fullmatch(compact):
@@ -72,7 +72,7 @@ def activation_code_hashes(value: str) -> tuple[str, ...]:
     if not raw:
         return ()
 
-    compact = re.sub(r"[-\\s]", "", raw).upper()
+    compact = "".join(raw.upper().split()).replace("-", "")
     if compact.startswith("ESHK") and len(compact) == LICENSE_KEY_LENGTH + 4:
         compact = compact[4:]
 
