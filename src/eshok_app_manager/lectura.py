@@ -122,7 +122,7 @@ class LecturaService:
             connection.execute("BEGIN IMMEDIATE")
             existing = connection.execute(
                 """SELECT sequence, device_id, entity_type, entity_id, action,
-                          payload_json, base_sequence
+                          payload_json, base_sequence, conflict_with_sequence
                    FROM lectura_operations
                    WHERE license_id = ? AND operation_id = ?""",
                 (device["license_id"], operation_id),
@@ -141,9 +141,16 @@ class LecturaService:
                         409, "OPERATION_ID_REUSED",
                         "El identificador de operación ya pertenece a otra operación.",
                     )
+                conflict_with = existing["conflict_with_sequence"]
                 return {
-                    "sequence": int(existing["sequence"]), "duplicate": True,
-                    "license_id": device["license_id"], "device_id": device["id"],
+                    "sequence": int(existing["sequence"]),
+                    "duplicate": True,
+                    "conflict": conflict_with is not None,
+                    "conflict_with_sequence": (
+                        int(conflict_with) if conflict_with is not None else None
+                    ),
+                    "license_id": device["license_id"],
+                    "device_id": device["id"],
                 }
             server_cursor = int(connection.execute(
                 "SELECT COALESCE(MAX(sequence), 0) FROM lectura_operations WHERE license_id = ?",
