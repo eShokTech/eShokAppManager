@@ -346,6 +346,8 @@ class LicenseAuthority:
         actor: str,
         branch_limit: int = 1,
         devices_per_branch: int = 1,
+        sale_note: str = "",
+        payment_confirmed: bool = False,
     ) -> dict[str, Any]:
         pair = self._key_pair()
         now = utc_now()
@@ -356,6 +358,11 @@ class LicenseAuthority:
             raise ValueError("La expiración debe ser posterior al inicio de vigencia.")
 
         normalized_subject = subject.strip()
+        normalized_sale_note = sale_note.strip()[:2000]
+        if not payment_confirmed:
+            raise ValueError("Debes confirmar que recibiste el pago antes de emitir la licencia.")
+        if not normalized_subject:
+            normalized_subject = "Sin etiqueta"
         if not 1 <= branch_limit <= 100 or not 1 <= devices_per_branch <= 100:
             raise ValueError("Los límites de sucursales y dispositivos deben estar entre 1 y 100.")
         if product_code.strip().lower() == "eshokfix":
@@ -419,16 +426,21 @@ class LicenseAuthority:
             connection.execute(
                 """INSERT INTO licenses(
                        id, product_id, license_code_hash, license_code_ciphertext,
-                       subject, max_activations, permissions_json, issued_at, not_before,
-                       expires_at, document_json, signature, key_id, branch_limit,
-                       devices_per_branch
-                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                       subject, sale_note, payment_confirmed, payment_confirmed_at,
+                       payment_confirmed_by, max_activations, permissions_json,
+                       issued_at, not_before, expires_at, document_json, signature,
+                       key_id, branch_limit, devices_per_branch
+                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     license_id,
                     product["id"],
                     code_hash,
                     self.serial_vault.encrypt(license_key),
                     normalized_subject,
+                    normalized_sale_note,
+                    1,
+                    issued_at,
+                    actor,
                     max_activations,
                     json.dumps(normalized_permissions, ensure_ascii=False),
                     issued_at,
@@ -451,6 +463,8 @@ class LicenseAuthority:
                     "max_activations": max_activations,
                     "branch_limit": branch_limit,
                     "devices_per_branch": devices_per_branch,
+                    "payment_confirmed": True,
+                    "payment_confirmed_by": actor,
                     "license_key_format": "ESHK-XXXX-XXXX-XXXX-XXXX",
                 },
             )
@@ -1097,6 +1111,10 @@ class LicenseAuthority:
             "product_code": row["product_code"],
             "product_name": row["product_name"],
             "subject": row["subject"],
+            "sale_note": row.get("sale_note", ""),
+            "payment_confirmed": row.get("payment_confirmed"),
+            "payment_confirmed_at": row.get("payment_confirmed_at"),
+            "payment_confirmed_by": row.get("payment_confirmed_by"),
             "max_activations": row["max_activations"],
             "branch_limit": row.get("branch_limit", 1),
             "devices_per_branch": row.get("devices_per_branch", 1),
