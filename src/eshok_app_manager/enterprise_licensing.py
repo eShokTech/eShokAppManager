@@ -612,7 +612,13 @@ class EnterpriseLicenseService:
                 })
         return result
 
-    def revoke_device(self, license_id: str, device_id: str, actor: str) -> None:
+    def revoke_device(
+        self,
+        license_id: str,
+        device_id: str,
+        actor: str,
+        reason: str | None = None,
+    ) -> None:
         now = iso(utc_now())
         with database(self.database_path) as connection:
             connection.execute("BEGIN IMMEDIATE")
@@ -627,10 +633,16 @@ class EnterpriseLicenseService:
             )
             self.authority._event(
                 connection, license_id, "enterprise.device.revoked", actor,
-                {"device_id": device_id},
+                {"device_id": device_id, "reason": (reason or "").strip()[:500]},
             )
 
-    def revoke_branch(self, license_id: str, branch_id: str, actor: str) -> None:
+    def revoke_branch(
+        self,
+        license_id: str,
+        branch_id: str,
+        actor: str,
+        reason: str | None = None,
+    ) -> None:
         now = iso(utc_now())
         with database(self.database_path) as connection:
             connection.execute("BEGIN IMMEDIATE")
@@ -659,5 +671,5 @@ class EnterpriseLicenseService:
             )
             self.authority._event(
                 connection, license_id, "enterprise.branch.revoked", actor,
-                {"branch_id": branch_id},
+                {"branch_id": branch_id, "reason": (reason or "").strip()[:500]},
             )
