@@ -1,11 +1,11 @@
 from __future__ import annotations
 
+import datetime
 import hashlib
 import json
 import re
+import typing
 import uuid
-from datetime import UTC, datetime
-from typing import Any
 
 from .database import database
 from .licensing import LicenseAuthority, LicenseAuthorityError, iso, utc_now
@@ -26,7 +26,7 @@ class LecturaService:
         self.database_path = database_path
         self.authority = authority
 
-    def authorize_device(self, activation_token: str, installation_id: str) -> dict[str, Any]:
+    def authorize_device(self, activation_token: str, installation_id: str) -> dict[str, typing.Any]:
         token = activation_token.strip()
         installation = installation_id.strip()
         if not token or not installation:
@@ -105,7 +105,7 @@ class LecturaService:
                 413, "OPERATION_TOO_LARGE", "La operación supera el límite de 256 KB."
             )
 
-        created_at = datetime.now(UTC).isoformat()
+        created_at = datetime.datetime.now(datetime.UTC).isoformat()
         with database(self.database_path) as connection:
             connection.execute("BEGIN IMMEDIATE")
             existing = connection.execute(
