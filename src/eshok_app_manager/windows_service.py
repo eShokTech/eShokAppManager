@@ -403,6 +403,9 @@ class EShokAppManagerService(win32serviceutil.ServiceFramework):
 
             remote = read_remote_tunnel_configuration()
             if remote is not None:
+                # Service processes may inherit a stale environment block.
+                # Use the machine-DPAPI token saved by the remote setup instead.
+                settings = replace(settings, github_token=remote.github_token)
                 from .public_license_gateway import (
                     PUBLIC_GATEWAY_HOST,
                     PUBLIC_GATEWAY_PORT,
