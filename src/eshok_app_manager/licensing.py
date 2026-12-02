@@ -765,12 +765,28 @@ class LicenseAuthority:
                        WHERE id = ?""",
                     (now, normalized_reason[:500], license_id),
                 )
+                connection.execute(
+                    """UPDATE license_branches
+                       SET status = 'disabled', disabled_at = COALESCE(disabled_at, ?)
+                       WHERE license_id = ? AND status != 'disabled'""",
+                    (now, license_id),
+                )
+                connection.execute(
+                    """UPDATE license_devices SET revoked_at = ?
+                       WHERE license_id = ? AND revoked_at IS NULL""",
+                    (now, license_id),
+                )
+                connection.execute(
+                    """UPDATE license_invitations SET revoked_at = ?
+                       WHERE license_id = ? AND used_at IS NULL AND revoked_at IS NULL""",
+                    (now, license_id),
+                )
                 self._event(
                     connection,
                     license_id,
                     "license.revoked",
                     actor,
-                    {"reason": normalized_reason[:500]},
+                    {"reason": normalized_reason[:500], "enterprise_devices_revoked": True},
                 )
         return self.get_license(license_id)
 
