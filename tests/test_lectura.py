@@ -88,7 +88,12 @@ def test_lectura_sync_is_shared_idempotent_and_scoped_to_license(tmp_path):
 
         repeated = client.post("/api/v1/lectura/operations", json=push_body)
         assert repeated.status_code == 200, repeated.text
-        assert repeated.json() == {"sequence": sequence, "duplicate": True}
+        assert repeated.json() == {
+            "sequence": sequence,
+            "duplicate": True,
+            "conflict": False,
+            "conflict_with_sequence": None,
+        }
 
         # An operation UUID cannot be replayed by another device to suppress its write.
         cross_device_replay = client.post(
@@ -142,6 +147,20 @@ def test_lectura_sync_is_shared_idempotent_and_scoped_to_license(tmp_path):
         assert conflict_push.status_code == 200, conflict_push.text
         assert conflict_push.json()["conflict"] is True
         assert conflict_push.json()["conflict_with_sequence"] == sequence
+
+        # An acknowledged retry must preserve the conflict marker after a lost response.
+        conflict_retry = client.post(
+            "/api/v1/lectura/operations",
+            json={
+                "activation_token": secondary["activation_token"],
+                "installation_id": "lectura-secondary",
+                "operation": concurrent,
+            },
+        )
+        assert conflict_retry.status_code == 200, conflict_retry.text
+        assert conflict_retry.json()["duplicate"] is True
+        assert conflict_retry.json()["conflict"] is True
+        assert conflict_retry.json()["conflict_with_sequence"] == sequence
 
         # The other device receives the concurrent operation and its conflict marker.
         primary_pull = client.post(
