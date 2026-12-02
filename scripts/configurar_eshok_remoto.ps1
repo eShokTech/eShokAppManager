@@ -47,7 +47,35 @@ if ($Service.Status -ne "Running") {
     throw "El servicio no quedó iniciado. Revisa el Visor de eventos de Windows."
 }
 
+$BaseUrl = $PublicUrl.TrimEnd("/")
+$GatewayReady = $false
+for ($Attempt = 1; $Attempt -le 30; $Attempt++) {
+    try {
+        $Health = Invoke-RestMethod -Uri "$BaseUrl/healthz" -TimeoutSec 5
+        if ($Health.status -eq "ok" -and $Health.service -eq "eshok-public-license-gateway") {
+            $GatewayReady = $true
+            break
+        }
+    } catch {
+        Start-Sleep -Seconds 2
+    }
+}
+if (-not $GatewayReady) {
+    throw "El servicio inició, pero el gateway HTTPS no respondió. Comprueba que el Public Hostname de Cloudflare apunte a http://127.0.0.1:8788 y que el túnel esté conectado."
+}
+
+try {
+    $Manifest = Invoke-RestMethod -Uri "$BaseUrl/api/v1/apps/eshokfix/updates/latest" -TimeoutSec 25
+} catch {
+    throw "El gateway HTTPS responde, pero no pudo consultar el release privado de eShokFix. Comprueba el token GitHub Contents: Read-only guardado por el asistente. Detalle: $($_.Exception.Message)"
+}
+if ([int]$Manifest.version_code -le 0 -or [int64]$Manifest.asset_size -le 1024 -or -not $Manifest.download_url) {
+    throw "El gateway respondió, pero el manifiesto de actualización está incompleto."
+}
+
 Write-Host ""
-Write-Host "Conexión remota persistente configurada." -ForegroundColor Green
+Write-Host "Conexión remota persistente verificada." -ForegroundColor Green
 Write-Host "URL pública: $PublicUrl"
+Write-Host "Gateway HTTPS: OK"
+Write-Host "Actualización eShokFix: $($Manifest.version) (build $($Manifest.version_code))"
 Write-Host "El servicio mantendrá el túnel activo en segundo plano; no necesitas ADB ni una ventana de túnel."
