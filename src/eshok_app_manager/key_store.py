@@ -138,6 +138,11 @@ class Ed25519KeyStore:
     def exists(self) -> bool:
         return self.path.is_file()
 
+    @property
+    def data_protector(self) -> DataProtector:
+        """Expose the same DPAPI protector for other local secrets."""
+        return self._protector
+
     @staticmethod
     def _secure_ntfs_path(path: Path) -> None:
         if os.name != "nt":
