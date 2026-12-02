@@ -101,7 +101,7 @@ def test_create_license_omits_optional_expiry_when_perpetual(
 
     result = client.create_license(
         "session-token",
-        "eshokfix",
+        "genericapp",
         "Cliente de prueba",
         max_activations=2,
         permissions=["use", "updates"],
@@ -112,7 +112,7 @@ def test_create_license_omits_optional_expiry_when_perpetual(
     assert captured["path"] == "/api/v1/licenses"
     assert captured["token"] == "session-token"
     assert captured["payload"] == {
-        "product_code": "eshokfix",
+        "product_code": "genericapp",
         "subject": "Cliente de prueba",
         "max_activations": 2,
         "permissions": ["use", "updates"],
