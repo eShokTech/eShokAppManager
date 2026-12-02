@@ -4,8 +4,8 @@ import datetime
 import hashlib
 import json
 import re
-import typing
 import uuid
+from typing import Any
 
 from .database import database
 from .licensing import LicenseAuthority, LicenseAuthorityError, iso, utc_now
@@ -26,7 +26,7 @@ class LecturaService:
         self.database_path = database_path
         self.authority = authority
 
-    def authorize_device(self, activation_token: str, installation_id: str) -> dict[str, typing.Any]:
+    def authorize_device(self, activation_token: str, installation_id: str) -> dict[str, Any]:
         token = activation_token.strip()
         installation = installation_id.strip()
         if not token or not installation:
@@ -87,19 +87,25 @@ class LecturaService:
             raise LicenseAuthorityError(
                 422, "INVALID_PAYLOAD", "El contenido de la operación debe ser un objeto."
             )
-        try:
-            base_sequence = int(operation.get("base_sequence", 0))
-        except (ValueError, TypeError) as exc:
+        raw_base_sequence = operation.get("base_sequence", 0)
+        if isinstance(raw_base_sequence, bool) or not isinstance(raw_base_sequence, int):
             raise LicenseAuthorityError(
-                422, "INVALID_BASE_SEQUENCE", "La versión base debe ser un cursor numérico."
-            ) from exc
+                422, "INVALID_BASE_SEQUENCE", "La versión base debe ser un cursor entero."
+            )
+        base_sequence = raw_base_sequence
         if base_sequence < 0:
             raise LicenseAuthorityError(
                 422, "INVALID_BASE_SEQUENCE", "La versión base no puede ser negativa."
             )
-        payload_json = json.dumps(
-            payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")
-        )
+        try:
+            payload_json = json.dumps(
+                payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+                allow_nan=False,
+            )
+        except (TypeError, ValueError) as exc:
+            raise LicenseAuthorityError(
+                422, "INVALID_PAYLOAD", "El contenido debe ser JSON válido y finito."
+            ) from exc
         if len(payload_json.encode("utf-8")) > MAX_OPERATION_BYTES:
             raise LicenseAuthorityError(
                 413, "OPERATION_TOO_LARGE", "La operación supera el límite de 256 KB."
@@ -118,6 +124,14 @@ class LecturaService:
                     "sequence": int(existing["sequence"]), "duplicate": True,
                     "license_id": device["license_id"], "device_id": device["id"],
                 }
+            server_cursor = int(connection.execute(
+                "SELECT COALESCE(MAX(sequence), 0) FROM lectura_operations WHERE license_id = ?",
+                (device["license_id"],),
+            ).fetchone()[0])
+            if base_sequence > server_cursor:
+                raise LicenseAuthorityError(
+                    422, "INVALID_BASE_SEQUENCE", "La versión base supera el cursor del servidor."
+                )
             current = connection.execute(
                 """SELECT sequence FROM lectura_operations
                    WHERE license_id = ? AND entity_type = ? AND entity_id = ?
@@ -153,6 +167,14 @@ class LecturaService:
             raise LicenseAuthorityError(422, "INVALID_CURSOR", "El cursor no puede ser negativo.")
         limit = max(1, min(int(limit), 500))
         with database(self.database_path) as connection:
+            latest = int(connection.execute(
+                "SELECT COALESCE(MAX(sequence), 0) FROM lectura_operations WHERE license_id = ?",
+                (device["license_id"],),
+            ).fetchone()[0])
+            if after > latest:
+                raise LicenseAuthorityError(
+                    422, "INVALID_CURSOR", "El cursor supera la última operación del servidor."
+                )
             rows = connection.execute(
                 """SELECT sequence, branch_id, device_id, operation_id, entity_type,
                           entity_id, action, payload_json, base_sequence,
@@ -162,10 +184,6 @@ class LecturaService:
                    ORDER BY sequence ASC LIMIT ?""",
                 (device["license_id"], after, limit),
             ).fetchall()
-            latest = connection.execute(
-                "SELECT COALESCE(MAX(sequence), 0) FROM lectura_operations WHERE license_id = ?",
-                (device["license_id"],),
-            ).fetchone()[0]
         # Advance over every scanned row, including operations created by this
         # device. Only remote operations are returned to the caller.
         changes = [
