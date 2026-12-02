@@ -154,6 +154,47 @@ def test_lectura_sync_is_shared_idempotent_and_scoped_to_license(tmp_path):
         assert own_pull.json()["changes"] == []
         assert own_pull.json()["next_cursor"] == conflict_push.json()["sequence"]
 
+        # Future cursors must not be accepted, or clients could skip future operations.
+        future_cursor = client.post(
+            "/api/v1/lectura/changes",
+            json={
+                "activation_token": secondary["activation_token"],
+                "installation_id": "lectura-secondary",
+                "after": conflict_push.json()["sequence"] + 100,
+            },
+        )
+        assert future_cursor.status_code == 422
+        assert future_cursor.json()["detail"]["code"] == "INVALID_CURSOR"
+
+        malformed_cursor = client.post(
+            "/api/v1/lectura/changes",
+            json={
+                "activation_token": secondary["activation_token"],
+                "installation_id": "lectura-secondary",
+                "after": "not-a-number",
+            },
+        )
+        assert malformed_cursor.status_code == 422
+        assert malformed_cursor.json()["detail"]["code"] == "INVALID_CURSOR"
+
+        future_base = client.post(
+            "/api/v1/lectura/operations",
+            json={
+                "activation_token": secondary["activation_token"],
+                "installation_id": "lectura-secondary",
+                "operation": {
+                    "operation_id": str(uuid.uuid4()),
+                    "entity_type": "catalog.product",
+                    "entity_id": "SKU-FUTURE",
+                    "action": "upsert",
+                    "base_sequence": conflict_push.json()["sequence"] + 100,
+                    "payload": {"name": "No debe entrar"},
+                },
+            },
+        )
+        assert future_base.status_code == 422
+        assert future_base.json()["detail"]["code"] == "INVALID_BASE_SEQUENCE"
+
 
 def test_lectura_rejects_invalid_or_revoked_device_and_bad_operations(tmp_path):
     settings = Settings(data_dir=tmp_path)
