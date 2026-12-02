@@ -152,6 +152,7 @@ def test_lectura_sync_is_shared_idempotent_and_scoped_to_license(tmp_path):
         )
         assert own_pull.status_code == 200
         assert own_pull.json()["changes"] == []
+        assert own_pull.json()["next_cursor"] == conflict_push.json()["sequence"]
 
 
 def test_lectura_rejects_invalid_or_revoked_device_and_bad_operations(tmp_path):
