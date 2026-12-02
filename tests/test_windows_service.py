@@ -460,3 +460,47 @@ def test_remove_service_data_directory_deletes_only_its_value(monkeypatch):
 )
 def test_service_command_parser_skips_option_values(arguments, expected):
     assert windows_service.service_command_from_argv(arguments) == expected
+
+
+
+def test_service_stop_does_not_prepare_or_copy_host_dlls(monkeypatch):
+    monkeypatch.setattr(
+        windows_service.sys,
+        "argv",
+        ["eshok-manager-service.exe", "stop"],
+    )
+    prepare_host = Mock()
+    monkeypatch.setattr(windows_service, "prepare_service_host", prepare_host)
+    handle = Mock(return_value=0)
+    monkeypatch.setattr(windows_service.win32serviceutil, "HandleCommandLine", handle)
+
+    assert windows_service.main() == 0
+
+    prepare_host.assert_not_called()
+    handle.assert_called_once_with(
+        windows_service.EShokAppManagerService,
+        customOptionHandler=windows_service.persist_service_data_directory,
+    )
+
+
+@pytest.mark.parametrize("command", ["install", "update", "start", "restart", "debug"])
+def test_service_setup_commands_prepare_host_before_handling(monkeypatch, command):
+    monkeypatch.setattr(
+        windows_service.sys,
+        "argv",
+        ["eshok-manager-service.exe", command],
+    )
+    calls = []
+    monkeypatch.setattr(
+        windows_service,
+        "prepare_service_host",
+        lambda: calls.append("prepare"),
+    )
+    monkeypatch.setattr(
+        windows_service.win32serviceutil,
+        "HandleCommandLine",
+        lambda *_args, **_kwargs: calls.append("handle") or 0,
+    )
+
+    assert windows_service.main() == 0
+    assert calls == ["prepare", "handle"]
