@@ -748,7 +748,41 @@ class LicenseAuthority:
                               AS active_devices,
                           (SELECT COUNT(*) FROM license_branches b
                            WHERE b.license_id = l.id AND b.status = 'active')
-                              AS active_branches
+                              AS active_branches,
+                          COALESCE(
+                              (SELECT d.device_label FROM license_devices d
+                               WHERE d.license_id = l.id AND d.revoked_at IS NULL
+                               ORDER BY d.last_validated_at DESC LIMIT 1),
+                              (SELECT a.device_label FROM license_activations a
+                               WHERE a.license_id = l.id AND a.deactivated_at IS NULL
+                               ORDER BY a.last_validated_at DESC LIMIT 1)
+                          ) AS device_label,
+                          COALESCE(
+                              (SELECT d.installation_id FROM license_devices d
+                               WHERE d.license_id = l.id AND d.revoked_at IS NULL
+                               ORDER BY d.last_validated_at DESC LIMIT 1),
+                              (SELECT a.installation_id FROM license_activations a
+                               WHERE a.license_id = l.id AND a.deactivated_at IS NULL
+                               ORDER BY a.last_validated_at DESC LIMIT 1)
+                          ) AS installation_id,
+                          COALESCE(
+                              (SELECT d.activated_at FROM license_devices d
+                               WHERE d.license_id = l.id AND d.revoked_at IS NULL
+                               ORDER BY d.activated_at LIMIT 1),
+                              (SELECT a.activated_at FROM license_activations a
+                               WHERE a.license_id = l.id AND a.deactivated_at IS NULL
+                               ORDER BY a.activated_at LIMIT 1)
+                          ) AS activated_at,
+                          COALESCE(
+                              (SELECT d.last_validated_at FROM license_devices d
+                               WHERE d.license_id = l.id AND d.revoked_at IS NULL
+                               ORDER BY d.last_validated_at DESC LIMIT 1),
+                              (SELECT a.last_validated_at FROM license_activations a
+                               WHERE a.license_id = l.id AND a.deactivated_at IS NULL
+                               ORDER BY a.last_validated_at DESC LIMIT 1)
+                          ) AS last_validated_at,
+                          l.sale_note, l.payment_confirmed, l.payment_confirmed_at,
+                          l.payment_confirmed_by
                    FROM licenses l JOIN products p ON p.id = l.product_id
                    ORDER BY l.issued_at DESC"""
             ).fetchall()
