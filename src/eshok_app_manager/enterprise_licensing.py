@@ -28,7 +28,7 @@ def public_gateway_url(data_directory: Path) -> str | None:
     """Return the current HTTPS tunnel URL advertised by the local gateway launcher."""
     url_file = data_directory / "public_license_gateway_url.txt"
     try:
-        value = url_file.read_text(encoding="utf-8").strip()
+        value = url_file.read_text(encoding="utf-8-sig").strip()
     except FileNotFoundError:
         return None
     if not value:
