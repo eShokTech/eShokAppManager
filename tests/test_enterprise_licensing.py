@@ -4,9 +4,9 @@ from fastapi.testclient import TestClient
 
 from eshok_app_manager.api import create_app, create_owner
 from eshok_app_manager.config import Settings
+from eshok_app_manager.enterprise_licensing import public_gateway_url
 from eshok_app_manager.key_store import Ed25519KeyStore
 from eshok_app_manager.security import hash_pin
-from eshok_app_manager.enterprise_licensing import public_gateway_url
 
 
 class TestProtector:
