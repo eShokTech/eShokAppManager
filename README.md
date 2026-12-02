@@ -94,7 +94,7 @@ La conexión remota utiliza un **Cloudflare Tunnel con nombre** y un hostname pr
 1. En Cloudflare, crea un túnel con nombre para la PC que aloja App Manager.
 2. Añade un Public Hostname HTTPS, por ejemplo \`app-manager.tudominio.com\`, con el servicio de origen \`http://127.0.0.1:8788\`.
 3. Instala \`cloudflared.exe\` en Windows. La ruta debe ser accesible por LocalSystem; el asistente copiará el ejecutable a \`C:\Program Files\eShok\AppManager\`.
-4. Ejecuta \`CONFIGURAR_ESHOK_REMOTO.bat\` como administrador. Introduce la URL pública y el token del túnel cuando se soliciten. El token se protege con Windows DPAPI Machine en la clave de configuración del servicio.
+4. Ejecuta `CONFIGURAR_ESHOK_REMOTO.bat` como administrador. Introduce la URL pública, el token del túnel y un token fine-grained de GitHub limitado a `eShokTech/eShokFixMobile` con permiso **Contents: Read-only**. Ambos secretos se protegen con Windows DPAPI Machine en la clave de configuración del servicio.
 5. El asistente reinicia \`eShokAppManager\`. Desde ese momento el servicio inicia y supervisa el gateway HTTPS y \`cloudflared\` en segundo plano, y reintenta automáticamente si el conector se cae.
 6. En la pantalla **Activación empresarial** de eShokFix, guarda esa misma URL HTTPS en **Conexión de App Manager**. La app la reutiliza para activar, validar, sincronizar y buscar actualizaciones.
 
@@ -220,31 +220,14 @@ python -m ruff check src tests
 
 ## Actualizaciones privadas de eShokFix Mobile
 
-App Manager sirve el manifiesto y el APK firmado desde su API local. El código fuente y las publicaciones de `eShokTech/eShokFixMobile` permanecen privados; el teléfono no recibe ni almacena credenciales de GitHub.
+App Manager sirve el manifiesto y el APK release firmado desde el gateway HTTPS remoto. El teléfono no recibe credenciales de GitHub y no necesita ADB.
 
-Para habilitar la descarga, configura una vez en Windows un token fine-grained de GitHub limitado al repositorio `eShokTech/eShokFixMobile`, con permiso **Contents: Read-only**. No uses un token con permisos de escritura ni un token personal clásico con acceso amplio.
+El asistente \`CONFIGURAR_ESHOK_REMOTO.bat\` solicita una sola vez un token fine-grained de GitHub limitado al repositorio \`eShokTech/eShokFixMobile\`, con permiso **Contents: Read-only**. Ese token se cifra con Windows DPAPI Machine junto al token del túnel; el servicio lo descifra al arrancar. No guardes el token en código, archivos .env, scripts ni en eShokFix Mobile.
 
-En PowerShell como Administrador, guarda el token como variable de entorno de máquina y reinicia el servicio para que lo herede:
+Con el túnel nombrado y el gateway activos, el teléfono consulta estas rutas desde cualquier red:
 
-```powershell
-$secure = Read-Host "GitHub read-only token for eShokFixMobile" -AsSecureString
-$ptr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
-try {
-    $token = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($ptr)
-    [Environment]::SetEnvironmentVariable("ESHOK_APP_MANAGER_GITHUB_TOKEN", $token, "Machine")
-} finally {
-    [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($ptr)
-    Remove-Variable token -ErrorAction SilentlyContinue
-    Remove-Variable secure -ErrorAction SilentlyContinue
-}
-Restart-Service -Name "eShokAppManager"
-```
+- \`GET /api/v1/apps/eshokfix/updates/latest\`
+- \`GET /api/v1/apps/eshokfix/updates/latest/apk\`
 
-El token se mantiene en la PC y solo permite leer contenido/releases de ese repositorio. No lo pegues en eShokFix Mobile, en el código fuente ni en GitHub Actions logs. Para retirarlo, elimina la variable de entorno de máquina y reinicia el servicio.
+El gateway usa el token de solo lectura para consultar la última publicación privada, valida el manifiesto y descarga el APK firmado a la carpeta de datos de App Manager. El teléfono verifica tamaño y formato de APK antes de abrir el instalador de Android. No se publica ningún token en el cliente.
 
-Con el gateway HTTPS remoto activo, eShokFix Mobile consulta desde cualquier red (sin ADB):
-
-- `GET /api/v1/apps/eshokfix/updates/latest`
-- `GET /api/v1/apps/eshokfix/updates/latest/apk`
-
-La API local valida la etiqueta de release, el nombre del APK y su tamaño antes de ofrecerlo. El teléfono verifica de nuevo el tamaño y la cabecera ZIP antes de abrir el instalador de Android. La API continúa limitada a loopback; no se abre ningún puerto en el firewall ni se expone el servicio a Internet.
