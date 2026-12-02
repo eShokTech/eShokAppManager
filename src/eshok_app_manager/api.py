@@ -16,7 +16,7 @@ from .database import database, initialize
 from .enterprise_licensing import EnterpriseLicenseService, public_gateway_url
 from .key_store import Ed25519KeyStore
 from .licensing import LicenseAuthority, LicenseAuthorityError, iso
-from .security import hash_token, issue_token, verify_pin
+from .security import hash_pin, hash_token, issue_token, verify_pin
 
 MAX_LOGIN_ATTEMPTS = 5
 LOGIN_LOCKOUT_MINUTES = 15
@@ -104,6 +104,23 @@ class EnterpriseRevokeRequest(BaseModel):
 
 class LicenseRenewRequest(BaseModel):
     expires_at: datetime
+
+class RevealLicenseKeyRequest(BaseModel):
+    pin: str = Field(min_length=6, max_length=6, pattern=r"^[0-9]{6}$")
+
+
+class PinChangeRequest(BaseModel):
+    current_pin: str = Field(min_length=6, max_length=6, pattern=r"^[0-9]{6}$")
+    new_pin: str = Field(min_length=6, max_length=6, pattern=r"^[0-9]{6}$")
+
+
+class LicenseReleaseRequest(BaseModel):
+    reason: str = Field(min_length=5, max_length=500)
+
+
+class LicenseDeleteRequest(BaseModel):
+    confirm: bool
+    reason: str = Field(min_length=5, max_length=500)
 
 
 class LicenseRevokeRequest(BaseModel):
@@ -319,6 +336,29 @@ def create_app(
                 "DELETE FROM sessions WHERE token_hash = ?", (hash_token(token),)
             )
 
+    @app.post("/api/v1/auth/change-pin", status_code=status.HTTP_204_NO_CONTENT)
+    def change_pin(
+        payload: PinChangeRequest,
+        account: dict[str, Any] = Depends(administrator),  # noqa: B008
+    ) -> None:
+        with database(config.database_path) as connection:
+            row = connection.execute(
+                "SELECT pin_hash FROM accounts WHERE id = ?",
+                (account["id"],),
+            ).fetchone()
+            if row is None or not verify_pin(row["pin_hash"], payload.current_pin):
+                raise HTTPException(status_code=401, detail="El PIN actual es incorrecto.")
+            if payload.current_pin == payload.new_pin:
+                raise HTTPException(status_code=422, detail="El nuevo PIN debe ser diferente al actual.")
+            connection.execute(
+                "UPDATE accounts SET pin_hash = ? WHERE id = ?",
+                (hash_pin(payload.new_pin), account["id"]),
+            )
+            connection.execute(
+                "DELETE FROM sessions WHERE account_id = ?",
+                (account["id"],),
+            )
+
     @app.get("/api/v1/server/status")
     def server_status(account: dict[str, Any] = Depends(current_account)) -> dict[str, Any]:  # noqa: B008
         with database(config.database_path) as connection:
@@ -379,9 +419,32 @@ def create_app(
 
     @app.get("/api/v1/licenses")
     def licenses(
+        limit: int = 500,
+        offset: int = 0,
+        status_filter: str | None = None,
         account: dict[str, Any] = Depends(administrator),  # noqa: B008
     ) -> list[dict[str, Any]]:
-        return app.state.license_authority.list_licenses()
+        rows = app.state.license_authority.list_licenses()
+        if status_filter:
+            if status_filter not in {"available", "activated", "revoked", "expired", "pending", "suspended"}:
+                raise HTTPException(status_code=400, detail="Filtro de estado inválido.")
+            if status_filter == "available":
+                rows = [
+                    row for row in rows
+                    if row["status"] == "active"
+                    and row.get("active_devices", 0) + row.get("active_activations", 0) == 0
+                ]
+            elif status_filter == "activated":
+                rows = [
+                    row for row in rows
+                    if row["status"] == "active"
+                    and row.get("active_devices", 0) + row.get("active_activations", 0) > 0
+                ]
+            else:
+                rows = [row for row in rows if row["status"] == status_filter]
+        safe_limit = min(max(limit, 1), 500)
+        safe_offset = max(offset, 0)
+        return rows[safe_offset:safe_offset + safe_limit]
 
     @app.post("/api/v1/licenses", status_code=status.HTTP_201_CREATED)
     def issue_license(
@@ -422,6 +485,10 @@ def create_app(
             details["active_devices"] = sum(
                 1 for branch in branches
                 for device in branch["devices"] if device["revoked_at"] is None
+            )
+            details["events"] = app.state.license_authority.list_events(
+                limit=100,
+                license_id=license_id,
             )
             return details
         except LicenseAuthorityError as exc:
@@ -585,6 +652,110 @@ def create_app(
             raise authority_error(exc) from exc
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.post("/api/v1/licenses/{license_id}/reveal-key")
+    def reveal_license_key(
+        license_id: str,
+        payload: RevealLicenseKeyRequest,
+        account: dict[str, Any] = Depends(administrator),  # noqa: B008
+    ) -> dict[str, Any]:
+        with database(config.database_path) as connection:
+            row = connection.execute(
+                "SELECT pin_hash FROM accounts WHERE id = ?",
+                (account["id"],),
+            ).fetchone()
+            if row is None or not verify_pin(row["pin_hash"], payload.pin):
+                try:
+                    app.state.license_authority._event(
+                        connection,
+                        license_id,
+                        "license.key_reveal_denied",
+                        account["username"],
+                        {"reason": "incorrect_pin"},
+                    )
+                except Exception:
+                    pass
+                raise HTTPException(status_code=401, detail="El PIN administrativo es incorrecto.")
+        try:
+            return app.state.license_authority.reveal_license_key(
+                license_id,
+                account["username"],
+            )
+        except LicenseAuthorityError as exc:
+            raise authority_error(exc) from exc
+
+    @app.post("/api/v1/licenses/{license_id}/release")
+    def release_license(
+        license_id: str,
+        payload: LicenseReleaseRequest,
+        account: dict[str, Any] = Depends(administrator),  # noqa: B008
+    ) -> dict[str, Any]:
+        try:
+            return app.state.license_authority.release_license(
+                license_id,
+                payload.reason,
+                account["username"],
+            )
+        except LicenseAuthorityError as exc:
+            raise authority_error(exc) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.delete("/api/v1/licenses/{license_id}", status_code=status.HTTP_204_NO_CONTENT)
+    def delete_revoked_license(
+        license_id: str,
+        payload: LicenseDeleteRequest,
+        account: dict[str, Any] = Depends(administrator),  # noqa: B008
+    ) -> None:
+        if not payload.confirm:
+            raise HTTPException(status_code=400, detail="La eliminación requiere confirmación explícita.")
+        try:
+            app.state.license_authority.delete_revoked_license(
+                license_id,
+                payload.reason,
+                account["username"],
+            )
+        except LicenseAuthorityError as exc:
+            raise authority_error(exc) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.get("/api/v1/admin/dashboard")
+    def admin_dashboard(
+        account: dict[str, Any] = Depends(administrator),  # noqa: B008
+    ) -> dict[str, Any]:
+        licenses = app.state.license_authority.list_licenses()
+        products = app.state.license_authority.list_products()
+        counts = {
+            "total": len(licenses),
+            "available": sum(
+                1 for item in licenses
+                if item["status"] == "active"
+                and item.get("active_devices", 0) + item.get("active_activations", 0) == 0
+            ),
+            "activated": sum(
+                1 for item in licenses
+                if item["status"] == "active"
+                and item.get("active_devices", 0) + item.get("active_activations", 0) > 0
+            ),
+            "revoked": sum(1 for item in licenses if item["status"] == "revoked"),
+            "expired": sum(1 for item in licenses if item["status"] == "expired"),
+            "pending": sum(1 for item in licenses if item["status"] == "pending"),
+        }
+        return {
+            "licenses": counts,
+            "active_products": sum(1 for product in products if product["status"] == "active"),
+            "admin": account["username"],
+            "server_time": iso_datetime(utc_now()),
+            "recent_events": app.state.license_authority.list_events(limit=8),
+        }
+
+    @app.get("/api/v1/admin/events")
+    def admin_events(
+        limit: int = 200,
+        account: dict[str, Any] = Depends(administrator),  # noqa: B008
+    ) -> list[dict[str, Any]]:
+        return app.state.license_authority.list_events(limit=limit)
 
     @app.post("/api/v1/licenses/{license_id}/revoke")
     def revoke_license(
