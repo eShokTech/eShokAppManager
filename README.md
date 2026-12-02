@@ -62,11 +62,21 @@ $env:ESHOK_APP_MANAGER_DATA = "C:\ProgramData\eShok\AppManager"
 eshok-manager-service --startup auto update
 ~~~
 
-Para detener o desinstalar:
+Para detener, iniciar o desinstalar:
 
 ~~~powershell
-eshok-manager-service stop
+Stop-Service -Name eShokAppManager -Force
+Start-Service -Name eShokAppManager
 eshok-manager-service remove
+~~~
+
+También se pueden utilizar los comandos `eshok-manager-service stop` y `eshok-manager-service start`. Los comandos `stop` y `remove` no preparan ni copian DLL: esa preparación se reserva para instalar, actualizar o iniciar el host. Así no se intenta sobrescribir una DLL que Windows ya tiene cargada por un servicio en ejecución.
+
+Comprueba el estado y la API:
+
+~~~powershell
+Get-Service -Name eShokAppManager
+Invoke-RestMethod http://127.0.0.1:8787/healthz
 ~~~
 
 El servicio utiliza la carpeta de datos guardada durante la instalación/actualización. Cerrar la consola gráfica no detiene el servicio Windows.
