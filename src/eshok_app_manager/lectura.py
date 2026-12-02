@@ -166,6 +166,8 @@ class LecturaService:
                 "SELECT COALESCE(MAX(sequence), 0) FROM lectura_operations WHERE license_id = ?",
                 (device["license_id"],),
             ).fetchone()[0]
+        # Advance over every scanned row, including operations created by this
+        # device. Only remote operations are returned to the caller.
         changes = [
             {
                 "sequence": int(row["sequence"]),
@@ -182,11 +184,13 @@ class LecturaService:
                 "created_at": row["created_at"],
             }
             for row in rows
+            if row["device_id"] != device["id"]
         ]
+        scanned_cursor = int(rows[-1]["sequence"]) if rows else after
         return {
             "service": "lectura-eshok",
             "changes": changes,
-            "next_cursor": changes[-1]["sequence"] if changes else after,
+            "next_cursor": scanned_cursor,
             "server_cursor": int(latest),
-            "has_more": bool(changes and changes[-1]["sequence"] < latest),
+            "has_more": scanned_cursor < int(latest),
         }
