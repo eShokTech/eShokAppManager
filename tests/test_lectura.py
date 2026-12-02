@@ -210,6 +210,36 @@ def test_lectura_sync_is_shared_idempotent_and_scoped_to_license(tmp_path):
         assert future_base.status_code == 422
         assert future_base.json()["detail"]["code"] == "INVALID_BASE_SEQUENCE"
 
+        # WebSocket is authenticated and emits a lightweight notification on new writes.
+        with client.websocket_connect("/api/v1/lectura/listen") as socket:
+            socket.send_json({
+                "activation_token": secondary["activation_token"],
+                "installation_id": "lectura-secondary",
+            })
+            ready = socket.receive_json()
+            assert ready == {"type": "ready", "service": "lectura-eshok"}
+            socket.send_text("ping")
+            assert socket.receive_text() == "pong"
+            notified_operation = {
+                "operation_id": str(uuid.uuid4()),
+                "entity_type": "catalog.product",
+                "entity_id": "SKU-NOTIFY",
+                "action": "upsert",
+                "payload": {"name": "Notificación"},
+            }
+            notified = client.post(
+                "/api/v1/lectura/operations",
+                json={
+                    "activation_token": primary["activation_token"],
+                    "installation_id": "lectura-primary",
+                    "operation": notified_operation,
+                },
+            )
+            assert notified.status_code == 200, notified.text
+            noise = socket.receive_json()
+            assert noise["type"] == "noise"
+            assert noise["sequence"] == notified.json()["sequence"]
+
 
 def test_lectura_rejects_invalid_or_revoked_device_and_bad_operations(tmp_path):
     settings = Settings(data_dir=tmp_path)
