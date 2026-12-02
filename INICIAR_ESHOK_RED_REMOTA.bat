@@ -1,17 +1,9 @@
 @echo off
 setlocal
 cd /d "%~dp0"
-title eShok App Manager - Prueba entre redes
-
-set "SCRIPT=%~dp0scripts\iniciar_eshok_red_remota.ps1"
-if not exist "%SCRIPT%" (
-    echo ERROR: No se encontro "%SCRIPT%"
-    echo Actualiza el repositorio y extrae todos los archivos nuevos.
-    echo.
-    pause
-    exit /b 1
-)
-
-powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%SCRIPT%"
+title eShok App Manager - Acceso remoto permanente
+echo El Quick Tunnel temporal fue retirado del flujo de produccion.
+echo Se abrira el asistente para configurar la conexion HTTPS permanente.
+echo Esta configuracion se realiza una sola vez y no requiere ADB.
 echo.
-pause
+call "%~dp0CONFIGURAR_ESHOK_REMOTO.bat"
