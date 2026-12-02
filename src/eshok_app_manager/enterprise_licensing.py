@@ -19,6 +19,7 @@ from .licensing import (
 )
 
 CHECK_INTERVAL_DAYS = 8
+LEASE_VALIDITY_DAYS = CHECK_INTERVAL_DAYS + 1
 
 
 def _token_hash(value: str) -> str:
@@ -80,7 +81,7 @@ class EnterpriseLicenseService:
     def _lease(self, license_row: dict[str, Any], branch: dict[str, Any],
                device: dict[str, Any], now: datetime | None = None) -> dict[str, Any]:
         instant = now or utc_now()
-        lease_expiry = instant + timedelta(days=CHECK_INTERVAL_DAYS)
+        lease_expiry = instant + timedelta(days=LEASE_VALIDITY_DAYS)
         license_expiry = (
             datetime.fromisoformat(license_row["expires_at"])
             if license_row.get("expires_at") else None
@@ -283,8 +284,10 @@ class EnterpriseLicenseService:
                 """SELECT d.*, l.subject, l.revoked_at, l.expires_at, l.not_before,
                           p.status AS product_status, p.offline_grace_days,
                           l.revoked_at AS license_revoked_at,
-                          l.branch_limit, l.devices_per_branch, l.id AS license_id
+                          l.branch_limit, l.devices_per_branch, l.id AS license_id,
+                          b.role AS creator_branch_role, b.status AS creator_branch_status
                    FROM license_devices d
+                   JOIN license_branches b ON b.id = d.branch_id
                    JOIN licenses l ON l.id = d.license_id
                    JOIN products p ON p.id = l.product_id
                    WHERE d.token_hash = ? AND d.revoked_at IS NULL""",
@@ -297,6 +300,11 @@ class EnterpriseLicenseService:
             state = self.authority._status(license_row, creator["product_status"], now)
             if state != "active":
                 raise LicenseAuthorityError(403, f"LICENSE_{state.upper()}", "La licencia no permite generar invitaciones.")
+            if creator["creator_branch_role"] != "primary" or creator["creator_branch_status"] != "active":
+                raise LicenseAuthorityError(
+                    403, "PRIMARY_DEVICE_REQUIRED",
+                    "Las invitaciones empresariales solo se generan desde un dispositivo principal activo.",
+                )
             if branch_id:
                 branch = connection.execute(
                     "SELECT * FROM license_branches WHERE id = ? AND license_id = ?",
