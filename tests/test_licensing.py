@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import os
 from datetime import UTC, datetime, timedelta
 
@@ -12,7 +13,12 @@ from eshok_app_manager.api import create_app, create_owner
 from eshok_app_manager.config import Settings
 from eshok_app_manager.database import database
 from eshok_app_manager.key_store import Ed25519KeyStore
-from eshok_app_manager.licensing import verify_license_document, verify_signed_document
+from eshok_app_manager.licensing import (
+    activation_code_hashes,
+    format_license_key,
+    verify_license_document,
+    verify_signed_document,
+)
 from eshok_app_manager.security import hash_pin
 
 
@@ -471,3 +477,25 @@ def test_reissuing_commercial_key_invalidates_old_key_but_keeps_active_devices(l
     )
     assert existing_device_validation.status_code == 200
     assert existing_device_validation.json()["valid"] is True
+
+
+
+def test_all_products_receive_the_same_eshk_customer_key_format(licensing_client):
+    client, headers, _key_store, _settings = licensing_client
+    for product_code in ("eshokfix", "genericapp"):
+        create_product(client, headers, code=product_code)
+        issued = issue_license(client, headers, product_code=product_code)
+        assert issued["license_key"].startswith("ESHK-")
+        groups = issued["license_key"].split("-")
+        assert len(groups) == 5
+        assert groups[0] == "ESHK"
+        assert all(len(group) == 4 for group in groups[1:])
+
+
+def test_prefixing_a_legacy_key_preserves_its_original_activation_hash():
+    legacy_key = "SD8B-DMGH-EMHS-274C"
+    canonical_key = f"ESHK-{legacy_key}"
+    assert format_license_key(legacy_key) == canonical_key
+    assert format_license_key(canonical_key) == canonical_key
+    legacy_hash = hashlib.sha256(legacy_key.encode("utf-8")).hexdigest()
+    assert legacy_hash in activation_code_hashes(canonical_key)

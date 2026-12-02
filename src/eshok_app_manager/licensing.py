@@ -45,27 +45,53 @@ _LICENSE_KEY_PATTERN = re.compile(
 
 
 def generate_license_key() -> str:
-    """Generate ESHK-prefixed 80-bit customer keys."""
+    """Generate the canonical customer key for every eShok product."""
     compact = "".join(
         secrets.choice(LICENSE_KEY_ALPHABET)
         for _ in range(LICENSE_KEY_LENGTH)
     )
-    return "ESHK-" + "-".join(
-        compact[index:index + 4] for index in range(0, 16, 4)
+    return format_license_key(compact)
+
+
+def format_license_key(value: str) -> str:
+    """Return the canonical ESHK-XXXX-XXXX-XXXX-XXXX display format."""
+    compact = "".join(value.strip().upper().split()).replace("-", "")
+    if compact.startswith("ESHK") and len(compact) == LICENSE_KEY_LENGTH + 4:
+        compact = compact[4:]
+    if not _LICENSE_KEY_PATTERN.fullmatch(compact):
+        return value.strip()
+    grouped = "-".join(
+        compact[index:index + 4] for index in range(0, LICENSE_KEY_LENGTH, 4)
     )
+    return f"ESHK-{grouped}"
 
 
 def activation_code_hashes(value: str) -> tuple[str, ...]:
-    """Normalize ESHK commercial keys and retain hashes for already issued legacy codes."""
+    """Accept canonical keys and hashes produced by older unprefixed issuers."""
     raw = value.strip()
     if not raw:
         return ()
-    compact = re.sub(r"[-\s]", "", raw).upper()
-    compact = compact.removeprefix("ESHK")
+
+    compact = "".join(raw.upper().split()).replace("-", "")
+    if compact.startswith("ESHK") and len(compact) == LICENSE_KEY_LENGTH + 4:
+        compact = compact[4:]
+
+    candidates: list[str] = []
     if _LICENSE_KEY_PATTERN.fullmatch(compact):
-        return (hashlib.sha256(compact.encode("ascii")).hexdigest(),)
-    # Preserve the exact hash for older EAM1 and pre-prefix keys already issued.
-    return (hashlib.sha256(raw.encode("utf-8")).hexdigest(),)
+        grouped = "-".join(
+            compact[index:index + 4]
+            for index in range(0, LICENSE_KEY_LENGTH, 4)
+        )
+        candidates.extend(
+            (
+                hashlib.sha256(compact.encode("ascii")).hexdigest(),
+                hashlib.sha256(grouped.encode("ascii")).hexdigest(),
+            )
+        )
+    # Older issuers stored the exact four-group value without the ESHK prefix.
+    # Include the original hash so prefixing an existing key never invalidates it.
+    candidates.append(hashlib.sha256(raw.encode("utf-8")).hexdigest())
+    return tuple(dict.fromkeys(candidates))
 
 
 def canonical_document(document: dict[str, Any]) -> bytes:
@@ -343,7 +369,7 @@ class LicenseAuthority:
             raise ValueError("La licencia debe incluir permisos válidos.")
 
         license_id = str(uuid.uuid4())
-        license_key = generate_license_key()
+        license_key = format_license_key(generate_license_key())
         code_hash = activation_code_hashes(license_key)[0]
         issued_at = iso(now)
 
@@ -432,7 +458,7 @@ class LicenseAuthority:
 
     def reissue_license_key(self, license_id: str, actor: str) -> dict[str, Any]:
         """Rotate a license's one-time activation key without disturbing active devices."""
-        license_key = generate_license_key()
+        license_key = format_license_key(generate_license_key())
         code_hash = activation_code_hashes(license_key)[0]
         with database(self.database_path) as connection:
             connection.execute("BEGIN IMMEDIATE")

@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
 )
 
 from .client import APIError, AppManagerClient
+from .licensing import format_license_key
 
 _STATUS_LABELS = {
     "active": "Activa",
@@ -86,8 +87,8 @@ class LicenseManagerPage(QWidget):
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         content = QWidget()
         layout = QVBoxLayout(content)
-        layout.setContentsMargins(28, 25, 28, 25)
-        layout.setSpacing(16)
+        layout.setContentsMargins(20, 16, 20, 16)
+        layout.setSpacing(12)
 
         header = QFrame()
         header.setObjectName("topBar")
@@ -111,15 +112,16 @@ class LicenseManagerPage(QWidget):
         header_layout.addWidget(self.refresh_button)
         layout.addWidget(header)
 
-        title = QLabel("Productos y licencias")
+        title = QLabel("Centro de licencias")
         title.setObjectName("pageTitle")
         description = QLabel(
-            "Administra productos, emite licencias y controla sus activaciones "
-            "desde esta misma pantalla."
+            "Emite claves, supervisa empresas y controla el uso de tus productos desde un solo lugar."
         )
         description.setObjectName("mutedText")
         layout.addWidget(title)
         layout.addWidget(description)
+        self.overview_metrics = self._build_overview_metrics()
+        layout.addWidget(self.overview_metrics["container"])
 
         self.tabs = QTabWidget()
         self.tabs.addTab(self._build_licenses_tab(), "Licencias")
@@ -148,17 +150,116 @@ class LicenseManagerPage(QWidget):
         layout.addWidget(heading)
         return frame, layout
 
+    def _build_overview_metrics(self) -> dict[str, Any]:
+        container = QFrame()
+        container.setObjectName("licenseOverview")
+        row = QHBoxLayout(container)
+        row.setContentsMargins(0, 2, 0, 2)
+        row.setSpacing(10)
+        metrics: dict[str, Any] = {"container": container}
+        cards = (
+            ("total", "LICENCIAS EMITIDAS", "Todas las claves"),
+            ("active", "LICENCIAS ACTIVAS", "Con autorización vigente"),
+            ("attention", "REQUIEREN ATENCIÓN", "Pendientes, vencidas o revocadas"),
+            ("products", "PRODUCTOS ACTIVOS", "Disponibles para emitir"),
+        )
+        for key, title, hint in cards:
+            card = QFrame()
+            card.setObjectName("overviewMetric")
+            card.setMinimumWidth(0)
+            card_layout = QVBoxLayout(card)
+            card_layout.setContentsMargins(13, 10, 13, 10)
+            card_layout.setSpacing(3)
+            label = QLabel(title)
+            label.setObjectName("metricLabel")
+            value = QLabel("0")
+            value.setObjectName("metricValue")
+            helper = QLabel(hint)
+            helper.setObjectName("metricHint")
+            helper.setWordWrap(True)
+            card_layout.addWidget(label)
+            card_layout.addWidget(value)
+            card_layout.addWidget(helper)
+            row.addWidget(card, 1)
+            metrics[key] = value
+        self.setStyleSheet(self.styleSheet() + """
+            QFrame#licenseOverview { background: transparent; }
+            QFrame#overviewMetric {
+                background: #FFFFFF;
+                border: 1px solid #E8E2EF;
+                border-radius: 13px;
+            }
+            QLabel#metricLabel {
+                color: #756A81;
+                font-size: 9px;
+                font-weight: 700;
+                letter-spacing: 0.6px;
+            }
+            QLabel#metricValue {
+                color: #30253E;
+                font-size: 25px;
+                font-weight: 800;
+            }
+            QLabel#metricHint {
+                color: #8C8298;
+                font-size: 10px;
+            }
+            QTableWidget#licenseTable {
+                background: #FFFFFF;
+                alternate-background-color: #F8F6FB;
+                border: 1px solid #E8E2EF;
+                border-radius: 12px;
+                gridline-color: #EEEAF3;
+                selection-background-color: #E8E0F3;
+                selection-color: #30253E;
+            }
+            QTableWidget#licenseTable::item { padding: 7px; }
+            QTableWidget#licenseTable QHeaderView::section {
+                background: #F5F1FA;
+                color: #59496F;
+                border: 0;
+                border-bottom: 1px solid #E8E2EF;
+                padding: 9px 7px;
+                font-weight: 700;
+            }
+        """)
+        return metrics
+
+    def _update_overview_metrics(self) -> None:
+        total = len(self.licenses)
+        active = sum(item.get("status") == "active" for item in self.licenses)
+        attention = sum(
+            item.get("status") in {"pending", "expired", "revoked", "suspended"}
+            for item in self.licenses
+        )
+        products = sum(item.get("status") == "active" for item in self.products)
+        self.overview_metrics["total"].setText(str(total))
+        self.overview_metrics["active"].setText(str(active))
+        self.overview_metrics["attention"].setText(str(attention))
+        self.overview_metrics["products"].setText(str(products))
+
     def _build_licenses_tab(self) -> QWidget:
         page = QWidget()
         layout = QVBoxLayout(page)
-        layout.setContentsMargins(8, 14, 8, 8)
-        layout.setSpacing(12)
+        layout.setContentsMargins(4, 8, 4, 8)
+        layout.setSpacing(10)
+
+        table_heading = QHBoxLayout()
+        section_title = QLabel("Licencias emitidas")
+        section_title.setObjectName("sectionTitle")
+        section_hint = QLabel("Selecciona una fila para administrar sus detalles")
+        section_hint.setObjectName("mutedText")
+        table_heading.addWidget(section_title)
+        table_heading.addStretch(1)
+        table_heading.addWidget(section_hint)
+        layout.addLayout(table_heading)
 
         toolbar = QHBoxLayout()
         self.license_search = QLineEdit()
         self.license_search.setPlaceholderText(
-            "Buscar por producto, titular o estado..."
+            "Buscar empresa, producto, estado o UUID..."
         )
+        self.license_search.setMinimumWidth(160)
         self.license_search.textChanged.connect(self.filter_licenses)
         toolbar.addWidget(self.license_search, 1)
         self.issue_toggle_button = QPushButton("Nueva licencia")
@@ -259,15 +360,16 @@ class LicenseManagerPage(QWidget):
         layout.addWidget(self.activation_panel)
 
         self.license_table = QTableWidget(0, 7)
+        self.license_table.setObjectName("licenseTable")
         self.license_table.setHorizontalHeaderLabels(
             [
                 "Producto",
-                "Titular",
+                "Empresa / titular",
                 "Estado",
-                "Sucursales y equipos",
+                "Uso de licencia",
                 "Emitida",
-                "Vencimiento",
-                "ID de licencia (UUID)",
+                "Vigencia",
+                "ID interno",
             ]
         )
         self.license_table.setSelectionBehavior(
@@ -280,10 +382,16 @@ class LicenseManagerPage(QWidget):
             QTableWidget.EditTrigger.NoEditTriggers
         )
         self.license_table.verticalHeader().setVisible(False)
+        self.license_table.setAlternatingRowColors(True)
+        self.license_table.setShowGrid(False)
+        self.license_table.verticalHeader().setDefaultSectionSize(42)
+        self.license_table.setColumnHidden(4, True)
+        self.license_table.setColumnHidden(6, True)
         self.license_table.horizontalHeader().setSectionResizeMode(
             QHeaderView.ResizeMode.Stretch
         )
-        self.license_table.setMinimumHeight(210)
+        self.license_table.setMinimumHeight(144)
+        self.license_table.setMaximumHeight(380)
         self.license_table.itemSelectionChanged.connect(self.update_action_state)
         layout.addWidget(self.license_table)
 
@@ -541,6 +649,7 @@ class LicenseManagerPage(QWidget):
 
         self.populate_products()
         self.populate_issue_products()
+        self._update_overview_metrics()
         self.populate_licenses()
         self.update_action_state()
         if not silent:
@@ -583,6 +692,7 @@ class LicenseManagerPage(QWidget):
         self.license_table.blockSignals(True)
         self.license_table.setRowCount(len(self.licenses))
         for row, license_data in enumerate(self.licenses):
+            self.license_table.setRowHeight(row, 42)
             status = str(license_data.get("status", "unknown"))
             values = (
                 str(
@@ -614,6 +724,8 @@ class LicenseManagerPage(QWidget):
             if license_data.get("id") == selected_id:
                 self.license_table.selectRow(row)
         self.license_table.blockSignals(False)
+        visible_rows = min(len(self.licenses), 7)
+        self.license_table.setFixedHeight(max(144, min(380, 44 + visible_rows * 42)))
         self.filter_licenses(self.license_search.text())
         self.update_action_state()
 
@@ -765,6 +877,8 @@ class LicenseManagerPage(QWidget):
             self.issue_button.setEnabled(True)
 
         activation_code = issued.get("license_key") or issued.get("activation_code")
+        if isinstance(activation_code, str) and activation_code:
+            activation_code = format_license_key(activation_code)
         self.refresh_all(silent=True)
         self.issue_panel.hide()
         self.issue_toggle_button.setText("Nueva licencia")
@@ -1055,6 +1169,8 @@ class LicenseManagerPage(QWidget):
             self._set_feedback(str(exc), error=True)
         else:
             key = issued.get("license_key") or issued.get("activation_code")
+            if isinstance(key, str) and key:
+                key = format_license_key(key)
             if not isinstance(key, str) or not key:
                 self._set_feedback(
                     "El servidor no devolvió la nueva clave. No repitas la operación hasta revisar el detalle.",
