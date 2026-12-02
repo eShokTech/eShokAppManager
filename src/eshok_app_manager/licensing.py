@@ -159,7 +159,8 @@ class LicenseAuthority:
         self.database_path = database_path
         self.key_store = key_store
         self.serial_vault = LicenseSerialVault(
-            database_path.parent.parent / "keys" / "license-recovery.key"
+            database_path.parent.parent / "keys" / "license-recovery.key",
+            key_store.data_protector,
         )
 
     def _key_pair(self) -> SigningKeyPair:
