@@ -218,9 +218,10 @@ class AppManagerClient:
             "subject": subject,
             "max_activations": max_activations,
             "permissions": permissions if permissions is not None else ["use"],
-            "branch_limit": branch_limit,
-            "devices_per_branch": devices_per_branch,
         }
+        if product_code.strip().lower() == "eshokfix":
+            payload["branch_limit"] = branch_limit
+            payload["devices_per_branch"] = devices_per_branch
         if not_before is not None:
             payload["not_before"] = not_before
         if expires_at is not None:
