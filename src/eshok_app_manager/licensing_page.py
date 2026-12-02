@@ -767,12 +767,6 @@ class LicenseManagerPage(QWidget):
             self.license_table.setRowHeight(row, 40)
             status = str(license_data.get("status", "unknown"))
             is_eshokfix = str(license_data.get("product_code", "")).lower() == "eshokfix"
-            capacity = (
-                f"{license_data.get('active_branches', 0)}/{license_data.get('branch_limit', 1)} suc. · "
-                f"{license_data.get('active_devices', 0)}/{license_data.get('branch_limit', 1) * license_data.get('devices_per_branch', 1)} eq."
-                if is_eshokfix
-                else f"{license_data.get('active_activations', 0)}/{license_data.get('max_activations', 1)}"
-            )
             fingerprint = str(license_data.get("installation_id") or "")
             fingerprint_short = (
                 fingerprint[:12] + ("…" if len(fingerprint) > 12 else "")
@@ -1039,8 +1033,11 @@ class LicenseManagerPage(QWidget):
         if not isinstance(document, dict):
             document = {}
         self.current_license_id = str(details.get("id") or selected.get("id") or "")
+        self.current_details = details
         self.enterprise_branches = details.get("enterprise_branches", [])
         status = str(details.get("status", "unknown"))
+        is_eshokfix = str(details.get("product_code", "")).lower() == "eshokfix"
+        payment_confirmed = details.get("payment_confirmed") is True
         values = {
             "license_id": str(details.get("id") or selected.get("id") or "—"),
             "product": (
@@ -1055,47 +1052,46 @@ class LicenseManagerPage(QWidget):
             "activations": (
                 f"{details.get('active_devices', 0)} / "
                 f"{details.get('branch_limit', 1) * details.get('devices_per_branch', 1)} equipos"
-                if details.get("product_code") == "eshokfix"
+                if is_eshokfix
                 else f"{details.get('active_activations', 0)} / {details.get('max_activations', 1)}"
             ),
             "branches": (
                 f"{details.get('active_branches', 0)} / {details.get('branch_limit', 1)}"
-                if details.get("product_code") == "eshokfix" else "No aplica"
+                if is_eshokfix else "No aplica"
             ),
             "branch_capacity": (
                 f"{details.get('devices_per_branch', 1)} equipos por sucursal"
-                if details.get("product_code") == "eshokfix" else "No aplica"
+                if is_eshokfix else "No aplica"
             ),
             "branch_names": (
                 ", ".join(
                     str(branch.get("name", "Sucursal"))
                     + (" (pendiente)" if branch.get("status") == "pending" else "")
                     + (" (deshabilitada)" if branch.get("status") == "disabled" else "")
-                    for branch in details.get("enterprise_branches", [])
+                    for branch in self.enterprise_branches
                 ) or "Sin sucursales"
-                if details.get("product_code") == "eshokfix" else "No aplica"
+                if is_eshokfix else "No aplica"
             ),
             "permissions": ", ".join(
                 str(value) for value in document.get("permissions", [])
             ) or "—",
             "key_id": str(details.get("key_id", "—")),
             "revocation_reason": str(details.get("revocation_reason") or "—"),
-        }
             "sale_note": str(details.get("sale_note") or "—"),
             "payment": (
                 str(details.get("payment_confirmed_by") or "No registrado")
                 + " · " + _format_datetime(details.get("payment_confirmed_at"))
-                if details.get("payment_confirmed") else "No confirmado"
+                if payment_confirmed else "No confirmado"
             ),
             "device": str(details.get("device_label") or "Sin activar"),
             "fingerprint": str(details.get("installation_id") or "—"),
             "last_validated": _format_datetime(details.get("last_validated_at")),
         }
-        self.current_details = details
         for key, value in values.items():
             self.detail_labels[key].setText(value)
         self.copy_license_id_button.setEnabled(values["license_id"] != "—")
         self.reveal_key_button.setEnabled(True)
+
         events = details.get("events", [])
         self.events_table.setRowCount(len(events))
         for row, event in enumerate(events):
@@ -1107,45 +1103,39 @@ class LicenseManagerPage(QWidget):
             )
             for column, value in enumerate(event_values):
                 self.events_table.setItem(row, column, QTableWidgetItem(value))
-        self.events_table.setFixedHeight(
-            max(52, min(180, 30 + len(events) * 28))
-        )
-        is_eshokfix = details.get("product_code") == "eshokfix"
+        self.events_table.setFixedHeight(max(52, min(180, 30 + len(events) * 28)))
+
         self.enterprise_management_panel.setVisible(is_eshokfix)
-        if is_eshokfix:
-            self.branch_table.blockSignals(True)
-            self.branch_table.setRowCount(len(self.enterprise_branches))
-            for row, branch in enumerate(self.enterprise_branches):
-                active_devices = sum(
-                    1 for device in branch.get("devices", [])
-                    if device.get("revoked_at") is None
-                )
-                state = {
-                    "active": "Activa",
-                    "pending": "Pendiente",
-                    "disabled": "Deshabilitada",
-                    "expired": "Vencida",
-                }.get(str(branch.get("status")), str(branch.get("status", "—")))
-                values_for_row = (
-                    str(branch.get("name", "Sucursal")),
-                    str(branch.get("branch_code", "—")),
-                    state,
-                    f"{active_devices} / {details.get('devices_per_branch', 1)}",
-                )
-                for column, value in enumerate(values_for_row):
-                    item = QTableWidgetItem(value)
-                    if column == 0:
-                        item.setData(Qt.ItemDataRole.UserRole, branch.get("id"))
-                    self.branch_table.setItem(row, column, item)
-            self.branch_table.blockSignals(False)
-            if self.enterprise_branches:
-                self.branch_table.selectRow(0)
-            else:
-                self.device_table.setRowCount(0)
-            self.populate_enterprise_devices()
+        self.branch_table.blockSignals(True)
+        self.branch_table.setRowCount(len(self.enterprise_branches) if is_eshokfix else 0)
+        for row, branch in enumerate(self.enterprise_branches if is_eshokfix else []):
+            active_devices = sum(
+                1 for device in branch.get("devices", [])
+                if device.get("revoked_at") is None
+            )
+            state = {
+                "active": "Activa",
+                "pending": "Pendiente",
+                "disabled": "Deshabilitada",
+                "expired": "Vencida",
+            }.get(str(branch.get("status")), str(branch.get("status", "—")))
+            values_for_row = (
+                str(branch.get("name", "Sucursal")),
+                str(branch.get("branch_code", "—")),
+                state,
+                f"{active_devices} / {details.get('devices_per_branch', 1)}",
+            )
+            for column, value in enumerate(values_for_row):
+                item = QTableWidgetItem(value)
+                if column == 0:
+                    item.setData(Qt.ItemDataRole.UserRole, branch.get("id"))
+                self.branch_table.setItem(row, column, item)
+        self.branch_table.blockSignals(False)
+        if is_eshokfix and self.enterprise_branches:
+            self.branch_table.selectRow(0)
         else:
-            self.branch_table.setRowCount(0)
             self.device_table.setRowCount(0)
+        self.populate_enterprise_devices()
         self.branch_table.setFixedHeight(
             max(52, min(160, 30 + self.branch_table.rowCount() * 28))
         )
@@ -1327,7 +1317,7 @@ class LicenseManagerPage(QWidget):
                 pin,
             )
         except APIError as exc:
-            if exc.status_code == 409 and "no se puede reconstruir" in str(exc).lower():
+            if exc.status_code == 409 and "reconstruir" in str(exc).lower():
                 answer = QMessageBox.question(
                     self,
                     "Serie anterior no recuperable",
