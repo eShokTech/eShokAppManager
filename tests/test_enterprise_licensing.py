@@ -345,7 +345,7 @@ def test_public_gateway_url_requires_clean_https_address(tmp_path):
 
 def test_enterprise_license_key_requires_prefix_and_rejects_over_capacity(tmp_path):
     client, _settings = _setup(tmp_path)
-    headers, _issued = _issue(client, branch_limit=11, devices_per_branch=10)
+    headers, _issued = _issue(client, branch_limit=10, devices_per_branch=10)
     too_large = client.post(
         "/api/v1/licenses",
         headers=headers,
