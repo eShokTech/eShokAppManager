@@ -119,7 +119,8 @@ try {
         Write-Host $line
         if ($line -match 'https://[a-zA-Z0-9-]+\.trycloudflare\.com') {
             $publicUrl = $matches[0]
-            [System.IO.File]::WriteAllText($PublicUrlFile, $publicUrl, [System.Text.Encoding]::UTF8)
+            $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+            [System.IO.File]::WriteAllText($PublicUrlFile, $publicUrl, $utf8NoBom)
             Write-Status "URL de App Manager registrada para las invitaciones: $publicUrl" Green
         }
     }
