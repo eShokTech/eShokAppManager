@@ -248,6 +248,20 @@ class AppManagerClient:
         )
         return self._expect_object(result, "liberación de licencia")
 
+    def release_enterprise_branch(
+        self,
+        token: str,
+        license_id: str,
+        branch_id: str,
+        reason: str,
+    ) -> None:
+        self._request(
+            "POST",
+            f"/api/v1/licenses/{quote(license_id, safe='')}/branches/{quote(branch_id, safe='')}/revoke",
+            payload={},
+            token=token,
+        )
+
     def delete_license(self, token: str, license_id: str, reason: str) -> None:
         self._request(
             "DELETE",
