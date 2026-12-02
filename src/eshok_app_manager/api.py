@@ -101,7 +101,7 @@ class EnterpriseVerifyRequest(BaseModel):
 
 
 class EnterpriseRevokeRequest(BaseModel):
-    reason: str = Field(min_length=1, max_length=500)
+    reason: str = Field(default="", max_length=500)
 
 
 class LicenseRenewRequest(BaseModel):
