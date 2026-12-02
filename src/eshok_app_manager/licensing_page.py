@@ -999,9 +999,7 @@ class LicenseManagerPage(QWidget):
         device_row = self.device_table.currentRow()
         if branch_row < 0 or device_row < 0 or not self.current_license_id:
             return
-        branch_item = self.branch_table.item(branch_row, 0)
         device_item = self.device_table.item(device_row, 0)
-        branch_id = branch_item.data(Qt.ItemDataRole.UserRole) if branch_item else None
         device_id = device_item.data(Qt.ItemDataRole.UserRole) if device_item else None
         device_label = device_item.text() if device_item else "dispositivo"
         if not device_id:
