@@ -79,14 +79,18 @@ def main() -> None:
         try:
             require_local_administrator()
             token = getpass.getpass("Cloudflare Tunnel token (no se mostrará): ").strip()
+            github_token = settings.github_token or getpass.getpass(
+                "GitHub fine-grained token (Contents: Read-only, no se mostrará): "
+            ).strip()
             save_remote_tunnel_configuration(
                 public_url=args.public_url,
                 token=token,
+                github_token=github_token,
                 cloudflared_path=args.cloudflared_path,
             )
         except (PermissionError, ValueError, OSError, RuntimeError) as exc:
             parser.error(str(exc))
-        print("Conexión remota guardada y protegida con DPAPI de Windows.")
+        print("Conexión remota y token de actualizaciones guardados con DPAPI de Windows.")
         print("Reinicia el servicio eShokAppManager para levantar el túnel permanente.")
     elif args.command == "run":
         if args.port is not None and not 1 <= args.port <= 65535:
