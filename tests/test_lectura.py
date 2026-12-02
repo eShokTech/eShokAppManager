@@ -128,13 +128,26 @@ def test_lectura_sync_is_shared_idempotent_and_scoped_to_license(tmp_path):
         assert conflict_push.json()["conflict"] is True
         assert conflict_push.json()["conflict_with_sequence"] == sequence
 
-        # The originating device does not receive its own operation back.
-        own_pull = client.post(
+        # The other device receives the concurrent operation and its conflict marker.
+        primary_pull = client.post(
             "/api/v1/lectura/changes",
             json={
                 "activation_token": primary["activation_token"],
                 "installation_id": "lectura-primary",
-                "after": 0,
+                "after": sequence,
+            },
+        )
+        assert primary_pull.status_code == 200
+        assert len(primary_pull.json()["changes"]) == 1
+        assert primary_pull.json()["changes"][0]["conflict"] is True
+
+        # A device does not receive its own operation back.
+        own_pull = client.post(
+            "/api/v1/lectura/changes",
+            json={
+                "activation_token": secondary["activation_token"],
+                "installation_id": "lectura-secondary",
+                "after": sequence,
             },
         )
         assert own_pull.status_code == 200
