@@ -338,8 +338,8 @@ def test_database_records_phase_three_migration(licensing_client):
         ]
         user_version = connection.execute("PRAGMA user_version").fetchone()[0]
 
-    assert versions == [1, 2, 3]
-    assert user_version == 3
+    assert versions == [1, 2, 3, 4, 5]
+    assert user_version == 5
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows DPAPI and NTFS ACL are Windows-specific")
@@ -732,7 +732,8 @@ def test_generic_license_can_be_released_and_only_revoked_licenses_can_be_delete
     assert release.json()["released_activations"] == 1
     assert release.json()["active_activations"] == 0
 
-    not_revoked = client.delete(
+    not_revoked = client.request(
+        "DELETE",
         f"/api/v1/licenses/{issued['id']}",
         headers=headers,
         json={"confirm": True, "reason": "Limpieza administrativa"},
@@ -746,7 +747,8 @@ def test_generic_license_can_be_released_and_only_revoked_licenses_can_be_delete
     )
     assert revoked.status_code == 200
 
-    deleted = client.delete(
+    deleted = client.request(
+        "DELETE",
         f"/api/v1/licenses/{issued['id']}",
         headers=headers,
         json={"confirm": True, "reason": "Eliminación autorizada"},
