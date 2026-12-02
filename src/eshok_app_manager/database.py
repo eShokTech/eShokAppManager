@@ -112,6 +112,8 @@ CREATE TABLE IF NOT EXISTS lectura_operations (
     entity_id TEXT NOT NULL,
     action TEXT NOT NULL CHECK (action IN ('upsert', 'delete')),
     payload_json TEXT NOT NULL,
+    base_sequence INTEGER NOT NULL DEFAULT 0,
+    conflict_with_sequence INTEGER,
     created_at TEXT NOT NULL,
     UNIQUE (license_id, operation_id)
 );
