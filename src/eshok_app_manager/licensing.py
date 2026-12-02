@@ -347,7 +347,7 @@ class LicenseAuthority:
         branch_limit: int = 1,
         devices_per_branch: int = 1,
         sale_note: str = "",
-        payment_confirmed: bool = False,
+        payment_confirmed: bool = True,
     ) -> dict[str, Any]:
         pair = self._key_pair()
         now = utc_now()
@@ -1146,7 +1146,7 @@ class LicenseAuthority:
             "product_name": row["product_name"],
             "subject": row["subject"],
             "sale_note": row.get("sale_note", ""),
-            "payment_confirmed": row.get("payment_confirmed"),
+            "payment_confirmed": row.get("payment_confirmed") == 1,
             "payment_confirmed_at": row.get("payment_confirmed_at"),
             "payment_confirmed_by": row.get("payment_confirmed_by"),
             "max_activations": row["max_activations"],
