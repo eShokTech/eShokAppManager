@@ -341,7 +341,7 @@ class EShokAppManagerService(win32serviceutil.ServiceFramework):
                                 "eShok App Manager: cloudflared terminó con código "
                                 f"{process.returncode}; se reintentará automáticamente."
                             )
-                except Exception as exc:
+                except OSError as exc:
                     servicemanager.LogErrorMsg(
                         f"eShok App Manager: no se pudo iniciar cloudflared: {exc!r}"
                     )
