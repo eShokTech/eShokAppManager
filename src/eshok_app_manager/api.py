@@ -73,7 +73,7 @@ class LicenseValidationRequest(BaseModel):
 
 class EnterprisePrimaryActivationRequest(BaseModel):
     product_code: str = Field(default="eshokfix", min_length=2, max_length=64)
-    license_key: str = Field(min_length=20, max_length=40)
+    license_key: str = Field(min_length=16, max_length=64)
     installation_id: str = Field(min_length=1, max_length=128)
     device_label: str = Field(default="Dispositivo principal", max_length=120)
     branch_name: str = Field(default="Sucursal principal", min_length=1, max_length=120)
