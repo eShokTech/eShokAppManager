@@ -275,10 +275,14 @@ class AppManagerClient:
         expires_at: str | None = None,
         branch_limit: int = 1,
         devices_per_branch: int = 1,
+        sale_note: str = "",
+        payment_confirmed: bool = False,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "product_code": product_code,
             "subject": subject,
+            "sale_note": sale_note,
+            "payment_confirmed": payment_confirmed,
             "max_activations": max_activations,
             "permissions": permissions if permissions is not None else ["use"],
         }
