@@ -124,14 +124,22 @@ def prepare_service_host() -> None:
         raise FileNotFoundError(
             f"No se encontró {pywintypes_source.name} en pywin32_system32."
         )
-    shutil.copy2(pywintypes_source, scripts / pywintypes_source.name)
+    pywintypes_target = scripts / pywintypes_source.name
+    if not pywintypes_target.is_file() or not filecmp.cmp(
+        pywintypes_source, pywintypes_target, shallow=False
+    ):
+        shutil.copy2(pywintypes_source, pywintypes_target)
 
     python_dll_source = Path(sys.base_prefix) / f"python{version}.dll"
     if not python_dll_source.is_file():
         raise FileNotFoundError(
             f"No se encontró {python_dll_source.name} en la instalación base de Python."
         )
-    shutil.copy2(python_dll_source, scripts / python_dll_source.name)
+    python_dll_target = scripts / python_dll_source.name
+    if not python_dll_target.is_file() or not filecmp.cmp(
+        python_dll_source, python_dll_target, shallow=False
+    ):
+        shutil.copy2(python_dll_source, python_dll_target)
 
 
 def persist_service_data_directory(*_options: object) -> None:
@@ -338,8 +346,12 @@ def service_command_from_argv(arguments: list[str]) -> str | None:
 
 
 def main():
-    prepare_service_host()
     command = service_command_from_argv(sys.argv[1:])
+    # Stop/remove are control-plane operations; touching pythonservice.dll
+    # before asking the SCM to stop a running process can fail with WinError 32.
+    # The host files are prepared during install/update and checked on start.
+    if command in {"install", "update", "start", "restart", "debug"}:
+        prepare_service_host()
     result = win32serviceutil.HandleCommandLine(
         EShokAppManagerService,
         customOptionHandler=persist_service_data_directory,
