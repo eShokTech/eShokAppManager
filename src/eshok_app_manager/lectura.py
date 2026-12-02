@@ -87,6 +87,16 @@ class LecturaService:
             raise LicenseAuthorityError(
                 422, "INVALID_PAYLOAD", "El contenido de la operación debe ser un objeto."
             )
+        try:
+            base_sequence = int(operation.get("base_sequence", 0))
+        except (ValueError, TypeError) as exc:
+            raise LicenseAuthorityError(
+                422, "INVALID_BASE_SEQUENCE", "La versión base debe ser un cursor numérico."
+            ) from exc
+        if base_sequence < 0:
+            raise LicenseAuthorityError(
+                422, "INVALID_BASE_SEQUENCE", "La versión base no puede ser negativa."
+            )
         payload_json = json.dumps(
             payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")
         )
@@ -108,17 +118,29 @@ class LecturaService:
                     "sequence": int(existing["sequence"]), "duplicate": True,
                     "license_id": device["license_id"], "device_id": device["id"],
                 }
+            current = connection.execute(
+                """SELECT sequence FROM lectura_operations
+                   WHERE license_id = ? AND entity_type = ? AND entity_id = ?
+                   ORDER BY sequence DESC LIMIT 1""",
+                (device["license_id"], entity_type, entity_id),
+            ).fetchone()
+            current_sequence = int(current["sequence"]) if current else 0
+            conflict_with = current_sequence if current_sequence > base_sequence else None
             cursor = connection.execute(
                 """INSERT INTO lectura_operations
                    (license_id, branch_id, device_id, operation_id, entity_type,
-                    entity_id, action, payload_json, created_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    entity_id, action, payload_json, base_sequence,
+                    conflict_with_sequence, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (device["license_id"], device["branch_id"], device["id"],
-                 operation_id, entity_type, entity_id, action, payload_json, created_at),
+                 operation_id, entity_type, entity_id, action, payload_json,
+                 base_sequence, conflict_with, created_at),
             )
             sequence = int(cursor.lastrowid)
         return {
             "sequence": sequence, "duplicate": False,
+            "conflict": conflict_with is not None,
+            "conflict_with_sequence": conflict_with,
             "license_id": device["license_id"], "device_id": device["id"],
         }
 
@@ -133,7 +155,8 @@ class LecturaService:
         with database(self.database_path) as connection:
             rows = connection.execute(
                 """SELECT sequence, branch_id, device_id, operation_id, entity_type,
-                          entity_id, action, payload_json, created_at
+                          entity_id, action, payload_json, base_sequence,
+                          conflict_with_sequence, created_at
                    FROM lectura_operations
                    WHERE license_id = ? AND sequence > ? AND device_id != ?
                    ORDER BY sequence ASC LIMIT ?""",
@@ -153,6 +176,9 @@ class LecturaService:
                 "entity_id": row["entity_id"],
                 "action": row["action"],
                 "payload": json.loads(row["payload_json"]),
+                "base_sequence": int(row["base_sequence"]),
+                "conflict": row["conflict_with_sequence"] is not None,
+                "conflict_with_sequence": row["conflict_with_sequence"],
                 "created_at": row["created_at"],
             }
             for row in rows
