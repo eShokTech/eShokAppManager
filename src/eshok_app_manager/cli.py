@@ -12,6 +12,7 @@ from .api import create_app, create_owner, reset_owner_pin
 from .config import Settings
 from .database import initialize
 from .security import hash_pin
+from .remote_access import save_remote_tunnel_configuration
 
 
 def require_local_administrator() -> None:
@@ -45,6 +46,12 @@ def main() -> None:
         help="Restablece localmente el PIN del propietario e invalida todas las sesiones",
     )
     recovery.add_argument("--username", required=True)
+    remote = sub.add_parser(
+        "configure-remote",
+        help="Configura una conexión HTTPS persistente de Cloudflare Tunnel para el servicio Windows",
+    )
+    remote.add_argument("--public-url", required=True)
+    remote.add_argument("--cloudflared-path", required=True)
     run = sub.add_parser("run", help="Inicia el servidor local")
     run.add_argument("--port", type=int, default=None)
     args = parser.parse_args()
@@ -68,6 +75,19 @@ def main() -> None:
             parser.error(str(exc))
         reset_owner_pin(settings.database_path, args.username, pin_hash)
         print("PIN restablecido. Todas las sesiones anteriores fueron cerradas.")
+    elif args.command == "configure-remote":
+        try:
+            require_local_administrator()
+            token = getpass.getpass("Cloudflare Tunnel token (no se mostrará): ").strip()
+            save_remote_tunnel_configuration(
+                public_url=args.public_url,
+                token=token,
+                cloudflared_path=args.cloudflared_path,
+            )
+        except (PermissionError, ValueError, OSError, RuntimeError) as exc:
+            parser.error(str(exc))
+        print("Conexión remota guardada y protegida con DPAPI de Windows.")
+        print("Reinicia el servicio eShokAppManager para levantar el túnel permanente.")
     elif args.command == "run":
         if args.port is not None and not 1 <= args.port <= 65535:
             parser.error("El puerto debe estar entre 1 y 65535.")
