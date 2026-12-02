@@ -686,6 +686,20 @@ class LicenseAuthority:
         now = iso(validated_at)
         token_hash = hashlib.sha256(activation_token.strip().encode("utf-8")).hexdigest()
         with database(self.database_path) as connection:
+            product = connection.execute(
+                """SELECT p.code FROM licenses l
+                   JOIN products p ON p.id = l.product_id WHERE l.id = ?""",
+                (license_id,),
+            ).fetchone()
+            if product is None:
+                raise LicenseAuthorityError(404, "LICENSE_NOT_FOUND", "No se encontró la licencia.")
+            if product["code"].strip().lower() == "eshokfix":
+                raise LicenseAuthorityError(
+                    409,
+                    "ENTERPRISE_VALIDATION_REQUIRED",
+                    "eShokFix debe validar sus dispositivos mediante la autorización empresarial de App Manager.",
+                )
+
             row = connection.execute(
                 """SELECT l.*, p.code AS product_code, p.name AS product_name,
                           p.status AS product_status, p.offline_grace_days,
@@ -702,13 +716,6 @@ class LicenseAuthority:
                     "INVALID_ACTIVATION",
                     "La activación no existe o fue revocada.",
                 )
-            if row["product_code"].strip().lower() == "eshokfix":
-                raise LicenseAuthorityError(
-                    409,
-                    "ENTERPRISE_VALIDATION_REQUIRED",
-                    "eShokFix debe validar sus dispositivos mediante la autorización empresarial de App Manager.",
-                )
-
             state = self._status(dict(row), row["product_status"], now)
             if state != "active":
                 return {
