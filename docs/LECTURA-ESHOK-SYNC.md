@@ -49,11 +49,7 @@ No se comparte el archivo SQLite del teléfono ni se permite que App Manager int
 
 ## Red y nombres gratuitos
 
-El servicio puede usar un hostname DDNS gratuito integrado en el instalador. Dynu ofrece hostnames/subdominios gratuitos y actualización de IP; dynv6 ofrece hostnames dinámicos, especialmente para IPv6. La conexión directa solo funcionará si el ISP permite tráfico entrante y la PC es alcanzable (IPv4 pública con port-forwarding o IPv6 global con firewall correctamente configurado). CGNAT puede impedir la conexión directa.
-
-Si no hay entrada directa, se necesita un relay/túnel. Cloudflare Quick Tunnel no es producción: el hostname cambia al reiniciarlo y no tiene SLA. Cloudflare Tunnel con hostname publicado estable requiere un dominio incorporado a Cloudflare. Por tanto, el proveedor DDNS no es una solución universal por sí solo.
-
-La API administrativa local de App Manager (8787) no debe publicarse. Solo el gateway restringido (8788) se expone, con TLS obligatorio, autenticación por dispositivo, límites de tamaño, validación de licencias y reglas de firewall explícitas.
+El servicio puede usar un hostname DDNS gratuito integrado en el instalador. Dynu ofrece hostnames/subdominios gratuitos y actualización de IP; dynv6 ofrece hostnames dinámicos, especialmente para IPv6. undefined
 
 ## Estado de esta entrega
 
