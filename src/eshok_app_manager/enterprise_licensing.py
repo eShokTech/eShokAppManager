@@ -160,7 +160,7 @@ class EnterpriseLicenseService:
 
     def activate_primary(self, product_code: str, license_key: str,
                          installation_id: str, device_label: str,
-                         branch_name: str) -> dict[str, Any]:
+                         branch_name: str, recover_existing: bool = False) -> dict[str, Any]:
         license_row = self._license_by_key(product_code, license_key)
         installation_id = installation_id.strip()
         label = device_label.strip()[:120] or "Dispositivo principal"
@@ -199,11 +199,17 @@ class EnterpriseLicenseService:
                 branch_data = dict(branch)
                 if branch["status"] != "active":
                     raise LicenseAuthorityError(409, "PRIMARY_BRANCH_DISABLED", "La sucursal principal está deshabilitada.")
-                existing = connection.execute(
-                    """SELECT * FROM license_devices WHERE license_id = ?
-                       AND branch_id = ? AND installation_id = ? AND revoked_at IS NULL""",
-                    (license_row["id"], branch["id"], installation_id),
-                ).fetchone()
+
+                active_devices = connection.execute(
+                    """SELECT * FROM license_devices
+                       WHERE license_id = ? AND branch_id = ? AND revoked_at IS NULL
+                       ORDER BY activated_at, id""",
+                    (license_row["id"], branch["id"]),
+                ).fetchall()
+                existing = next(
+                    (item for item in active_devices if item["installation_id"] == installation_id),
+                    None,
+                )
                 if existing is not None:
                     device_id = existing["id"]
                     connection.execute(
@@ -224,18 +230,50 @@ class EnterpriseLicenseService:
                         "mobile",
                         {"branch_id": branch["id"], "device_id": device_id},
                     )
-                else:
-                    active_primary_devices = connection.execute(
-                        """SELECT COUNT(*) FROM license_devices
-                           WHERE branch_id = ? AND revoked_at IS NULL""",
-                        (branch["id"],),
-                    ).fetchone()[0]
-                    if active_primary_devices:
+                elif recover_existing and len(active_devices) == 1:
+                    # Explicit recovery replaces the one occupied primary seat.
+                    # The former installation token stops working; no extra seat is created.
+                    previous = dict(active_devices[0])
+                    device_id = previous["id"]
+                    connection.execute(
+                        """UPDATE license_devices
+                           SET installation_id = ?, token_hash = ?, device_label = ?,
+                               last_validated_at = ?
+                           WHERE id = ? AND revoked_at IS NULL""",
+                        (installation_id, token_digest, label, now, device_id),
+                    )
+                    device_data = {
+                        **previous,
+                        "installation_id": installation_id,
+                        "token_hash": token_digest,
+                        "device_label": label,
+                        "last_validated_at": now,
+                    }
+                    self.authority._event(
+                        connection,
+                        license_row["id"],
+                        "enterprise.primary.recovered",
+                        "mobile",
+                        {
+                            "branch_id": branch["id"],
+                            "device_id": device_id,
+                            "previous_installation_id": previous["installation_id"],
+                            "replacement_installation_id": installation_id,
+                        },
+                    )
+                elif active_devices:
+                    if recover_existing:
                         raise LicenseAuthorityError(
                             409,
-                            "PRIMARY_DEVICE_ALREADY_BOUND",
-                            "La licencia ya tiene un dispositivo principal. Usa una invitación para incorporar otro equipo.",
+                            "PRIMARY_DEVICE_RECOVERY_AMBIGUOUS",
+                            "Hay varios dispositivos activos en la sucursal principal. Revoca o selecciona el equipo que se reemplazará desde App Manager.",
                         )
+                    raise LicenseAuthorityError(
+                        409,
+                        "PRIMARY_DEVICE_ALREADY_BOUND",
+                        "La licencia ya tiene un dispositivo principal. Usa una invitación para incorporar otro equipo.",
+                    )
+                else:
                     device_id = str(uuid.uuid4())
                     connection.execute(
                         """INSERT INTO license_devices
