@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
+    QInputDialog,
     QMessageBox,
     QPushButton,
     QScrollArea,
@@ -24,6 +25,7 @@ from PySide6.QtWidgets import (
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
+    QTextEdit,
     QVBoxLayout,
     QWidget,
 )
@@ -79,6 +81,9 @@ class LicenseManagerPage(QWidget):
         self.on_back = on_back
         self.products: list[dict[str, Any]] = []
         self.licenses: list[dict[str, Any]] = []
+        self.license_offset = 0
+        self.more_licenses_available = False
+        self.current_details: dict[str, Any] | None = None
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -90,38 +95,15 @@ class LicenseManagerPage(QWidget):
         layout.setContentsMargins(20, 16, 20, 16)
         layout.setSpacing(12)
 
-        header = QFrame()
-        header.setObjectName("topBar")
-        header_layout = QHBoxLayout(header)
-        header_layout.setContentsMargins(18, 12, 18, 12)
-        back_button = QPushButton("← Resumen")
-        back_button.clicked.connect(self.on_back)
-        brand_column = QVBoxLayout()
-        brand = QLabel("eShok App Manager")
-        brand.setObjectName("sectionTitle")
-        subtitle = QLabel("Centro de administración local")
-        subtitle.setObjectName("mutedText")
-        brand_column.addWidget(brand)
-        brand_column.addWidget(subtitle)
-        header_layout.addWidget(back_button)
-        header_layout.addSpacing(8)
-        header_layout.addLayout(brand_column)
-        header_layout.addStretch(1)
-        self.refresh_button = QPushButton("Actualizar")
-        self.refresh_button.clicked.connect(self.refresh_all)
-        header_layout.addWidget(self.refresh_button)
-        layout.addWidget(header)
-
-        title = QLabel("Centro de licencias")
+        title = QLabel("Licencias")
         title.setObjectName("pageTitle")
         description = QLabel(
-            "Emite claves, supervisa empresas y controla el uso de tus productos desde un solo lugar."
+            "Consulta, genera, libera, bloquea y administra licencias de todos los productos eShok."
         )
         description.setObjectName("mutedText")
         layout.addWidget(title)
         layout.addWidget(description)
         self.overview_metrics = self._build_overview_metrics()
-        layout.addWidget(self.overview_metrics["container"])
 
         self.tabs = QTabWidget()
         self.tabs.addTab(self._build_licenses_tab(), "Licencias")
@@ -257,12 +239,22 @@ class LicenseManagerPage(QWidget):
         toolbar = QHBoxLayout()
         self.license_search = QLineEdit()
         self.license_search.setPlaceholderText(
-            "Buscar empresa, producto, estado o UUID..."
+            "Buscar cliente, producto, dispositivo, huella o UUID..."
         )
-        self.license_search.setMinimumWidth(160)
+        self.license_search.setMinimumWidth(180)
         self.license_search.textChanged.connect(self.filter_licenses)
         toolbar.addWidget(self.license_search, 1)
-        self.issue_toggle_button = QPushButton("Nueva licencia")
+        self.license_status_input = QComboBox()
+        self.license_status_input.addItem("Todas", "all")
+        self.license_status_input.addItem("Disponibles", "available")
+        self.license_status_input.addItem("Activadas", "activated")
+        self.license_status_input.addItem("Bloqueadas", "blocked")
+        self.license_status_input.addItem("Vencidas", "expired")
+        self.license_status_input.currentIndexChanged.connect(
+            lambda _index: self.load_licenses(reset=True)
+        )
+        toolbar.addWidget(self.license_status_input)
+        self.issue_toggle_button = QPushButton("Generar licencia")
         self.issue_toggle_button.setObjectName("primaryButton")
         self.issue_toggle_button.clicked.connect(self.toggle_issue_form)
         toolbar.addWidget(self.issue_toggle_button)
@@ -280,6 +272,14 @@ class LicenseManagerPage(QWidget):
         self.issue_activations_input.setValue(1)
         self.issue_permissions_input = QLineEdit("use,updates")
         self.issue_permissions_input.setPlaceholderText("use,updates")
+        self.issue_sale_note_input = QTextEdit()
+        self.issue_sale_note_input.setPlaceholderText(
+            "Nota de venta: forma de pago, folio, referencia o acuerdo (opcional)"
+        )
+        self.issue_sale_note_input.setMaximumHeight(66)
+        self.issue_payment_confirmed_input = QCheckBox(
+            "Confirmo que recibí el pago y autorizo emitir esta licencia"
+        )
         self.issue_no_expiry_input = QCheckBox(
             "La licencia no tendrá fecha de vencimiento"
         )
@@ -315,6 +315,9 @@ class LicenseManagerPage(QWidget):
         issue_grid.addWidget(self.issue_no_expiry_input, 4, 2)
         issue_grid.addWidget(QLabel("Válida hasta"), 6, 0)
         issue_grid.addWidget(self.issue_expiry_input, 7, 0)
+        issue_grid.addWidget(QLabel("Nota de venta"), 8, 0)
+        issue_grid.addWidget(self.issue_sale_note_input, 9, 0, 1, 3)
+        issue_grid.addWidget(self.issue_payment_confirmed_input, 10, 0, 1, 3)
         issue_layout.addLayout(issue_grid)
 
         issue_actions = QHBoxLayout()
@@ -359,17 +362,18 @@ class LicenseManagerPage(QWidget):
         self.activation_panel.hide()
         layout.addWidget(self.activation_panel)
 
-        self.license_table = QTableWidget(0, 7)
+        self.license_table = QTableWidget(0, 8)
         self.license_table.setObjectName("licenseTable")
         self.license_table.setHorizontalHeaderLabels(
             [
+                "Cliente / empresa",
                 "Producto",
-                "Empresa / titular",
                 "Estado",
-                "Uso de licencia",
-                "Emitida",
-                "Vigencia",
+                "Dispositivo principal",
+                "Creada",
+                "Última actividad",
                 "ID interno",
+                "Huella",
             ]
         )
         self.license_table.setSelectionBehavior(
@@ -385,34 +389,48 @@ class LicenseManagerPage(QWidget):
         self.license_table.setAlternatingRowColors(True)
         self.license_table.setShowGrid(False)
         self.license_table.verticalHeader().setDefaultSectionSize(42)
-        self.license_table.setColumnHidden(4, True)
         self.license_table.setColumnHidden(6, True)
         self.license_table.horizontalHeader().setSectionResizeMode(
             QHeaderView.ResizeMode.Stretch
         )
         self.license_table.setMinimumHeight(144)
-        self.license_table.setMaximumHeight(380)
+        self.license_table.setMaximumHeight(410)
         self.license_table.itemSelectionChanged.connect(self.update_action_state)
+        self.license_table.cellDoubleClicked.connect(
+            lambda _row, _column: self.show_license_details()
+        )
         layout.addWidget(self.license_table)
 
         actions = QHBoxLayout()
-        self.details_button = QPushButton("Ver detalles")
+        self.details_button = QPushButton("Ver detalle")
         self.details_button.clicked.connect(self.show_license_details)
+        self.release_button = QPushButton("Liberar")
+        self.release_button.clicked.connect(self.release_selected)
+        self.block_button = QPushButton("Bloquear")
+        self.block_button.clicked.connect(self.show_revoke_form)
         self.reissue_key_button = QPushButton("Nueva clave")
         self.reissue_key_button.clicked.connect(self.show_reissue_key_form)
         self.renew_button = QPushButton("Renovar")
         self.renew_button.clicked.connect(self.show_renew_form)
-        self.revoke_button = QPushButton("Revocar")
-        self.revoke_button.clicked.connect(self.show_revoke_form)
+        self.delete_blocked_button = QPushButton("Eliminar bloqueada")
+        self.delete_blocked_button.clicked.connect(self.delete_selected)
+        self.load_more_button = QPushButton("Cargar siguientes 100")
+        self.load_more_button.clicked.connect(lambda: self.load_licenses(reset=False))
         for button in (
             self.details_button,
+            self.release_button,
+            self.block_button,
             self.reissue_key_button,
             self.renew_button,
-            self.revoke_button,
+            self.delete_blocked_button,
         ):
             button.setEnabled(False)
             actions.addWidget(button)
         actions.addStretch(1)
+        self.license_count_label = QLabel("0 licencias")
+        self.license_count_label.setObjectName("mutedText")
+        actions.addWidget(self.license_count_label)
+        actions.addWidget(self.load_more_button)
         layout.addLayout(actions)
 
         self.reissue_panel, reissue_layout = self._card("Generar una nueva clave de licencia")
@@ -442,18 +460,23 @@ class LicenseManagerPage(QWidget):
         detail_fields = (
             ("license_id", "ID de licencia"),
             ("product", "Producto"),
-            ("subject", "Titular"),
+            ("subject", "Cliente / empresa"),
             ("status", "Estado"),
-            ("issued", "Emitida"),
+            ("issued", "Creada"),
             ("starts", "Válida desde"),
             ("expires", "Vencimiento"),
-            ("activations", "Activaciones / equipos"),
+            ("activations", "Dispositivos activos"),
             ("branches", "Sucursales activas"),
             ("branch_capacity", "Capacidad por sucursal"),
             ("branch_names", "Sucursales registradas"),
             ("permissions", "Permisos"),
             ("key_id", "Identificador de firma"),
-            ("revocation_reason", "Motivo de revocación"),
+            ("revocation_reason", "Motivo de bloqueo"),
+            ("sale_note", "Nota de venta"),
+            ("payment", "Pago confirmado por"),
+            ("device", "Dispositivo principal"),
+            ("fingerprint", "Huella de instalación"),
+            ("last_validated", "Última validación"),
         )
         for index, (key, label_text) in enumerate(detail_fields):
             row, column = divmod(index, 2)
@@ -482,7 +505,8 @@ class LicenseManagerPage(QWidget):
         self.branch_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.branch_table.verticalHeader().setVisible(False)
         self.branch_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        self.branch_table.setMaximumHeight(150)
+        self.branch_table.setMaximumHeight(160)
+        self.branch_table.setMinimumHeight(52)
         self.branch_table.itemSelectionChanged.connect(self.populate_enterprise_devices)
         enterprise_layout.addWidget(self.branch_table)
         enterprise_layout.addWidget(QLabel("Dispositivos registrados en la sucursal seleccionada"))
@@ -496,12 +520,13 @@ class LicenseManagerPage(QWidget):
         self.device_table.verticalHeader().setVisible(False)
         self.device_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.device_table.setMaximumHeight(170)
+        self.device_table.setMinimumHeight(52)
         self.device_table.itemSelectionChanged.connect(self.update_enterprise_action_state)
         enterprise_layout.addWidget(self.device_table)
         enterprise_actions = QHBoxLayout()
-        self.revoke_branch_button = QPushButton("Deshabilitar sucursal")
+        self.revoke_branch_button = QPushButton("Liberar sucursal secundaria")
         self.revoke_branch_button.clicked.connect(self.revoke_selected_enterprise_branch)
-        self.revoke_device_button = QPushButton("Revocar dispositivo")
+        self.revoke_device_button = QPushButton("Liberar dispositivo")
         self.revoke_device_button.clicked.connect(self.revoke_selected_enterprise_device)
         enterprise_actions.addWidget(self.revoke_branch_button)
         enterprise_actions.addWidget(self.revoke_device_button)
@@ -509,6 +534,27 @@ class LicenseManagerPage(QWidget):
         enterprise_layout.addLayout(enterprise_actions)
         details_layout.addWidget(self.enterprise_management_panel)
         self.enterprise_management_panel.hide()
+
+        self.events_table = QTableWidget(0, 4)
+        self.events_table.setHorizontalHeaderLabels(
+            ["Fecha", "Operación", "Administrador", "Detalle"]
+        )
+        self.events_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.events_table.verticalHeader().setVisible(False)
+        self.events_table.horizontalHeader().setSectionResizeMode(
+            QHeaderView.ResizeMode.Stretch
+        )
+        self.events_table.setMaximumHeight(180)
+        self.events_table.setMinimumHeight(52)
+        details_layout.addWidget(QLabel("Historial de esta licencia"))
+        details_layout.addWidget(self.events_table)
+
+        details_actions = QHBoxLayout()
+        self.reveal_key_button = QPushButton("Consultar número de serie")
+        self.reveal_key_button.clicked.connect(self.reveal_selected_license_key)
+        details_actions.addWidget(self.reveal_key_button)
+        details_actions.addStretch(1)
+        details_layout.addLayout(details_actions)
 
         self.copy_license_id_button = QPushButton("Copiar ID de licencia")
         self.copy_license_id_button.setEnabled(False)
