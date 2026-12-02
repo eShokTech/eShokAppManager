@@ -6,7 +6,9 @@ import json
 import secrets
 import uuid
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from .database import database
 from .licensing import (
@@ -20,6 +22,29 @@ from .licensing import (
 
 CHECK_INTERVAL_DAYS = 8
 LEASE_VALIDITY_DAYS = CHECK_INTERVAL_DAYS + 1
+
+
+def public_gateway_url(data_directory: Path) -> str | None:
+    """Return the current HTTPS tunnel URL advertised by the local gateway launcher."""
+    url_file = data_directory / "public_license_gateway_url.txt"
+    try:
+        value = url_file.read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        return None
+    if not value:
+        return None
+    parsed = urlsplit(value)
+    if (
+        parsed.scheme != "https"
+        or not parsed.hostname
+        or parsed.username
+        or parsed.password
+        or parsed.query
+        or parsed.fragment
+        or parsed.path not in {"", "/"}
+    ):
+        return None
+    return f"https://{parsed.netloc}"
 
 
 def _token_hash(value: str) -> str:
