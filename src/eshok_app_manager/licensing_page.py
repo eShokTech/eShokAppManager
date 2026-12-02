@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
+    QTextEdit,
     QVBoxLayout,
     QWidget,
 )
@@ -35,7 +36,7 @@ _STATUS_LABELS = {
     "active": "Activa",
     "pending": "Pendiente",
     "expired": "Vencida",
-    "revoked": "Revocada",
+    "revoked": "Bloqueada",
     "suspended": "Suspendida",
 }
 
@@ -79,6 +80,9 @@ class LicenseManagerPage(QWidget):
         self.on_back = on_back
         self.products: list[dict[str, Any]] = []
         self.licenses: list[dict[str, Any]] = []
+        self.license_offset = 0
+        self.more_licenses_available = False
+        self.current_details: dict[str, Any] | None = None
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -90,38 +94,15 @@ class LicenseManagerPage(QWidget):
         layout.setContentsMargins(20, 16, 20, 16)
         layout.setSpacing(12)
 
-        header = QFrame()
-        header.setObjectName("topBar")
-        header_layout = QHBoxLayout(header)
-        header_layout.setContentsMargins(18, 12, 18, 12)
-        back_button = QPushButton("← Resumen")
-        back_button.clicked.connect(self.on_back)
-        brand_column = QVBoxLayout()
-        brand = QLabel("eShok App Manager")
-        brand.setObjectName("sectionTitle")
-        subtitle = QLabel("Centro de administración local")
-        subtitle.setObjectName("mutedText")
-        brand_column.addWidget(brand)
-        brand_column.addWidget(subtitle)
-        header_layout.addWidget(back_button)
-        header_layout.addSpacing(8)
-        header_layout.addLayout(brand_column)
-        header_layout.addStretch(1)
-        self.refresh_button = QPushButton("Actualizar")
-        self.refresh_button.clicked.connect(self.refresh_all)
-        header_layout.addWidget(self.refresh_button)
-        layout.addWidget(header)
-
-        title = QLabel("Centro de licencias")
+        title = QLabel("Licencias")
         title.setObjectName("pageTitle")
         description = QLabel(
-            "Emite claves, supervisa empresas y controla el uso de tus productos desde un solo lugar."
+            "Consulta, genera, libera, bloquea y administra licencias de todos los productos eShok."
         )
         description.setObjectName("mutedText")
         layout.addWidget(title)
         layout.addWidget(description)
         self.overview_metrics = self._build_overview_metrics()
-        layout.addWidget(self.overview_metrics["container"])
 
         self.tabs = QTabWidget()
         self.tabs.addTab(self._build_licenses_tab(), "Licencias")
@@ -257,12 +238,22 @@ class LicenseManagerPage(QWidget):
         toolbar = QHBoxLayout()
         self.license_search = QLineEdit()
         self.license_search.setPlaceholderText(
-            "Buscar empresa, producto, estado o UUID..."
+            "Buscar cliente, producto, dispositivo, huella o UUID..."
         )
-        self.license_search.setMinimumWidth(160)
+        self.license_search.setMinimumWidth(180)
         self.license_search.textChanged.connect(self.filter_licenses)
         toolbar.addWidget(self.license_search, 1)
-        self.issue_toggle_button = QPushButton("Nueva licencia")
+        self.license_status_input = QComboBox()
+        self.license_status_input.addItem("Todas", "all")
+        self.license_status_input.addItem("Disponibles", "available")
+        self.license_status_input.addItem("Activadas", "activated")
+        self.license_status_input.addItem("Bloqueadas", "blocked")
+        self.license_status_input.addItem("Vencidas", "expired")
+        self.license_status_input.currentIndexChanged.connect(
+            lambda _index: self.load_licenses(reset=True)
+        )
+        toolbar.addWidget(self.license_status_input)
+        self.issue_toggle_button = QPushButton("Generar licencia")
         self.issue_toggle_button.setObjectName("primaryButton")
         self.issue_toggle_button.clicked.connect(self.toggle_issue_form)
         toolbar.addWidget(self.issue_toggle_button)
@@ -280,6 +271,14 @@ class LicenseManagerPage(QWidget):
         self.issue_activations_input.setValue(1)
         self.issue_permissions_input = QLineEdit("use,updates")
         self.issue_permissions_input.setPlaceholderText("use,updates")
+        self.issue_sale_note_input = QTextEdit()
+        self.issue_sale_note_input.setPlaceholderText(
+            "Nota de venta: forma de pago, folio, referencia o acuerdo (opcional)"
+        )
+        self.issue_sale_note_input.setMaximumHeight(66)
+        self.issue_payment_confirmed_input = QCheckBox(
+            "Confirmo que recibí el pago y autorizo emitir esta licencia"
+        )
         self.issue_no_expiry_input = QCheckBox(
             "La licencia no tendrá fecha de vencimiento"
         )
@@ -315,6 +314,9 @@ class LicenseManagerPage(QWidget):
         issue_grid.addWidget(self.issue_no_expiry_input, 4, 2)
         issue_grid.addWidget(QLabel("Válida hasta"), 6, 0)
         issue_grid.addWidget(self.issue_expiry_input, 7, 0)
+        issue_grid.addWidget(QLabel("Nota de venta"), 8, 0)
+        issue_grid.addWidget(self.issue_sale_note_input, 9, 0, 1, 3)
+        issue_grid.addWidget(self.issue_payment_confirmed_input, 10, 0, 1, 3)
         issue_layout.addLayout(issue_grid)
 
         issue_actions = QHBoxLayout()
@@ -334,8 +336,8 @@ class LicenseManagerPage(QWidget):
             "Clave de licencia · se muestra una sola vez"
         )
         activation_description = QLabel(
-            "Copia la clave ESHK-XXXX-XXXX-XXXX-XXXX y entrégala al cliente por un canal privado. "
-            "App Manager conserva únicamente su hash; la clave completa se muestra una sola vez."
+            "Clave ESHK-XXXX-XXXX-XXXX-XXXX. App Manager conserva un hash para validar "
+            "y una copia cifrada local que solo se revela después de confirmar el PIN."
         )
         activation_description.setObjectName("mutedText")
         activation_description.setWordWrap(True)
@@ -359,17 +361,18 @@ class LicenseManagerPage(QWidget):
         self.activation_panel.hide()
         layout.addWidget(self.activation_panel)
 
-        self.license_table = QTableWidget(0, 7)
+        self.license_table = QTableWidget(0, 8)
         self.license_table.setObjectName("licenseTable")
         self.license_table.setHorizontalHeaderLabels(
             [
+                "Cliente / empresa",
                 "Producto",
-                "Empresa / titular",
                 "Estado",
-                "Uso de licencia",
-                "Emitida",
-                "Vigencia",
+                "Dispositivo principal",
+                "Creada",
+                "Última actividad",
                 "ID interno",
+                "Huella",
             ]
         )
         self.license_table.setSelectionBehavior(
@@ -385,34 +388,48 @@ class LicenseManagerPage(QWidget):
         self.license_table.setAlternatingRowColors(True)
         self.license_table.setShowGrid(False)
         self.license_table.verticalHeader().setDefaultSectionSize(42)
-        self.license_table.setColumnHidden(4, True)
         self.license_table.setColumnHidden(6, True)
         self.license_table.horizontalHeader().setSectionResizeMode(
             QHeaderView.ResizeMode.Stretch
         )
         self.license_table.setMinimumHeight(144)
-        self.license_table.setMaximumHeight(380)
+        self.license_table.setMaximumHeight(410)
         self.license_table.itemSelectionChanged.connect(self.update_action_state)
+        self.license_table.cellDoubleClicked.connect(
+            lambda _row, _column: self.show_license_details()
+        )
         layout.addWidget(self.license_table)
 
         actions = QHBoxLayout()
-        self.details_button = QPushButton("Ver detalles")
+        self.details_button = QPushButton("Ver detalle")
         self.details_button.clicked.connect(self.show_license_details)
+        self.release_button = QPushButton("Liberar")
+        self.release_button.clicked.connect(self.release_selected)
+        self.block_button = QPushButton("Bloquear")
+        self.block_button.clicked.connect(self.show_revoke_form)
         self.reissue_key_button = QPushButton("Nueva clave")
         self.reissue_key_button.clicked.connect(self.show_reissue_key_form)
         self.renew_button = QPushButton("Renovar")
         self.renew_button.clicked.connect(self.show_renew_form)
-        self.revoke_button = QPushButton("Revocar")
-        self.revoke_button.clicked.connect(self.show_revoke_form)
+        self.delete_blocked_button = QPushButton("Eliminar bloqueada")
+        self.delete_blocked_button.clicked.connect(self.delete_selected)
+        self.load_more_button = QPushButton("Cargar siguientes 100")
+        self.load_more_button.clicked.connect(lambda: self.load_licenses(reset=False))
         for button in (
             self.details_button,
+            self.release_button,
+            self.block_button,
             self.reissue_key_button,
             self.renew_button,
-            self.revoke_button,
+            self.delete_blocked_button,
         ):
             button.setEnabled(False)
             actions.addWidget(button)
         actions.addStretch(1)
+        self.license_count_label = QLabel("0 licencias")
+        self.license_count_label.setObjectName("mutedText")
+        actions.addWidget(self.license_count_label)
+        actions.addWidget(self.load_more_button)
         layout.addLayout(actions)
 
         self.reissue_panel, reissue_layout = self._card("Generar una nueva clave de licencia")
@@ -442,18 +459,23 @@ class LicenseManagerPage(QWidget):
         detail_fields = (
             ("license_id", "ID de licencia"),
             ("product", "Producto"),
-            ("subject", "Titular"),
+            ("subject", "Cliente / empresa"),
             ("status", "Estado"),
-            ("issued", "Emitida"),
+            ("issued", "Creada"),
             ("starts", "Válida desde"),
             ("expires", "Vencimiento"),
-            ("activations", "Activaciones / equipos"),
+            ("activations", "Dispositivos activos"),
             ("branches", "Sucursales activas"),
             ("branch_capacity", "Capacidad por sucursal"),
             ("branch_names", "Sucursales registradas"),
             ("permissions", "Permisos"),
             ("key_id", "Identificador de firma"),
-            ("revocation_reason", "Motivo de revocación"),
+            ("revocation_reason", "Motivo de bloqueo"),
+            ("sale_note", "Nota de venta"),
+            ("payment", "Pago confirmado por"),
+            ("device", "Dispositivo principal"),
+            ("fingerprint", "Huella de instalación"),
+            ("last_validated", "Última validación"),
         )
         for index, (key, label_text) in enumerate(detail_fields):
             row, column = divmod(index, 2)
@@ -482,7 +504,8 @@ class LicenseManagerPage(QWidget):
         self.branch_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.branch_table.verticalHeader().setVisible(False)
         self.branch_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        self.branch_table.setMaximumHeight(150)
+        self.branch_table.setMaximumHeight(160)
+        self.branch_table.setMinimumHeight(52)
         self.branch_table.itemSelectionChanged.connect(self.populate_enterprise_devices)
         enterprise_layout.addWidget(self.branch_table)
         enterprise_layout.addWidget(QLabel("Dispositivos registrados en la sucursal seleccionada"))
@@ -496,12 +519,13 @@ class LicenseManagerPage(QWidget):
         self.device_table.verticalHeader().setVisible(False)
         self.device_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.device_table.setMaximumHeight(170)
+        self.device_table.setMinimumHeight(52)
         self.device_table.itemSelectionChanged.connect(self.update_enterprise_action_state)
         enterprise_layout.addWidget(self.device_table)
         enterprise_actions = QHBoxLayout()
-        self.revoke_branch_button = QPushButton("Deshabilitar sucursal")
+        self.revoke_branch_button = QPushButton("Liberar sucursal secundaria")
         self.revoke_branch_button.clicked.connect(self.revoke_selected_enterprise_branch)
-        self.revoke_device_button = QPushButton("Revocar dispositivo")
+        self.revoke_device_button = QPushButton("Liberar dispositivo")
         self.revoke_device_button.clicked.connect(self.revoke_selected_enterprise_device)
         enterprise_actions.addWidget(self.revoke_branch_button)
         enterprise_actions.addWidget(self.revoke_device_button)
@@ -509,6 +533,34 @@ class LicenseManagerPage(QWidget):
         enterprise_layout.addLayout(enterprise_actions)
         details_layout.addWidget(self.enterprise_management_panel)
         self.enterprise_management_panel.hide()
+
+        self.events_table = QTableWidget(0, 4)
+        self.events_table.setHorizontalHeaderLabels(
+            ["Fecha", "Operación", "Administrador", "Detalle"]
+        )
+        self.events_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.events_table.verticalHeader().setVisible(False)
+        self.events_table.horizontalHeader().setSectionResizeMode(
+            QHeaderView.ResizeMode.Stretch
+        )
+        self.events_table.setMaximumHeight(180)
+        self.events_table.setMinimumHeight(52)
+        details_layout.addWidget(QLabel("Historial de esta licencia"))
+        details_layout.addWidget(self.events_table)
+
+        details_actions = QHBoxLayout()
+        self.reveal_key_pin_input = QLineEdit()
+        self.reveal_key_pin_input.setMaxLength(6)
+        self.reveal_key_pin_input.setEchoMode(QLineEdit.EchoMode.Password)
+        self.reveal_key_pin_input.setPlaceholderText("PIN de administrador")
+        self.reveal_key_pin_input.setFixedWidth(190)
+        self.reveal_key_pin_input.setInputMethodHints(Qt.InputMethodHint.ImhDigitsOnly)
+        self.reveal_key_button = QPushButton("Consultar número de serie")
+        self.reveal_key_button.clicked.connect(self.reveal_selected_license_key)
+        details_actions.addWidget(self.reveal_key_pin_input)
+        details_actions.addWidget(self.reveal_key_button)
+        details_actions.addStretch(1)
+        details_layout.addLayout(details_actions)
 
         self.copy_license_id_button = QPushButton("Copiar ID de licencia")
         self.copy_license_id_button.setEnabled(False)
@@ -519,6 +571,29 @@ class LicenseManagerPage(QWidget):
         )
         self.details_panel.hide()
         layout.addWidget(self.details_panel)
+
+        self.pending_inline_action: tuple[str, str, str] | None = None
+        self.inline_action_panel, inline_action_layout = self._card("Confirmar acción")
+        self.inline_action_description = QLabel("")
+        self.inline_action_description.setObjectName("mutedText")
+        self.inline_action_description.setWordWrap(True)
+        self.inline_action_reason_input = QLineEdit()
+        self.inline_action_reason_input.setMaxLength(500)
+        self.inline_action_reason_input.setPlaceholderText("Motivo (mínimo cinco caracteres)")
+        inline_action_layout.addWidget(self.inline_action_description)
+        inline_action_layout.addWidget(self.inline_action_reason_input)
+        inline_action_buttons = QHBoxLayout()
+        inline_action_buttons.addStretch(1)
+        cancel_inline_action = QPushButton("Cancelar")
+        cancel_inline_action.clicked.connect(self.cancel_inline_action)
+        self.inline_action_confirm_button = QPushButton("Confirmar")
+        self.inline_action_confirm_button.setObjectName("primaryButton")
+        self.inline_action_confirm_button.clicked.connect(self.confirm_inline_action)
+        inline_action_buttons.addWidget(cancel_inline_action)
+        inline_action_buttons.addWidget(self.inline_action_confirm_button)
+        inline_action_layout.addLayout(inline_action_buttons)
+        self.inline_action_panel.hide()
+        layout.addWidget(self.inline_action_panel)
 
         self.renew_panel, renew_layout = self._card("Renovar licencia")
         renew_row = QHBoxLayout()
@@ -540,9 +615,9 @@ class LicenseManagerPage(QWidget):
         self.renew_panel.hide()
         layout.addWidget(self.renew_panel)
 
-        self.revoke_panel, revoke_layout = self._card("Revocar licencia")
+        self.revoke_panel, revoke_layout = self._card("Bloquear licencia")
         revoke_description = QLabel(
-            "La revocación se aplicará cuando el cliente vuelva a validar online."
+            "El bloqueo impedirá nuevas activaciones y se aplicará en la siguiente validación online del cliente."
         )
         revoke_description.setObjectName("mutedText")
         revoke_description.setWordWrap(True)
@@ -551,7 +626,7 @@ class LicenseManagerPage(QWidget):
         self.revoke_reason_input = QLineEdit()
         self.revoke_reason_input.setMaxLength(500)
         self.revoke_reason_input.setPlaceholderText("Motivo de la revocación")
-        self.revoke_confirm_button = QPushButton("Confirmar revocación")
+        self.revoke_confirm_button = QPushButton("Confirmar bloqueo")
         self.revoke_confirm_button.setObjectName("primaryButton")
         self.revoke_confirm_button.clicked.connect(self.revoke_license)
         revoke_cancel = QPushButton("Cancelar")
@@ -642,18 +717,44 @@ class LicenseManagerPage(QWidget):
     def refresh_all(self, checked: bool = False, silent: bool = False) -> None:
         try:
             self.products = self.client.list_products(self.token)
-            self.licenses = self.client.list_licenses(self.token)
         except APIError as exc:
             self._set_feedback(str(exc), error=True)
             return
 
         self.populate_products()
         self.populate_issue_products()
+        self.load_licenses(reset=True, silent=True)
         self._update_overview_metrics()
-        self.populate_licenses()
-        self.update_action_state()
         if not silent:
             self._set_feedback("Información actualizada.")
+
+    def load_licenses(self, reset: bool = True, silent: bool = False) -> None:
+        if reset:
+            self.license_offset = 0
+            self.licenses = []
+        status_filter = self.license_status_input.currentData()
+        if status_filter == "all":
+            status_filter = None
+        self.load_more_button.setEnabled(True)
+        self.load_more_button.setText("Cargando..." if not reset else "Actualizar lista")
+        try:
+            batch = self.client.list_licenses(
+                self.token,
+                limit=100,
+                offset=self.license_offset,
+                status_filter=status_filter,
+            )
+        except APIError as exc:
+            self._set_feedback(str(exc), error=True)
+            self.load_more_button.setEnabled(False)
+            return
+        self.licenses.extend(batch)
+        self.license_offset += len(batch)
+        self.more_licenses_available = len(batch) == 100
+        self.populate_licenses()
+        if not silent:
+            self._set_feedback(f"{len(self.licenses)} licencias cargadas.")
+
 
     def populate_products(self) -> None:
         self.product_table.setRowCount(len(self.products))
@@ -692,55 +793,69 @@ class LicenseManagerPage(QWidget):
         self.license_table.blockSignals(True)
         self.license_table.setRowCount(len(self.licenses))
         for row, license_data in enumerate(self.licenses):
-            self.license_table.setRowHeight(row, 42)
+            self.license_table.setRowHeight(row, 40)
             status = str(license_data.get("status", "unknown"))
+            fingerprint = str(license_data.get("installation_id") or "")
+            fingerprint_short = (
+                fingerprint[:12] + ("…" if len(fingerprint) > 12 else "")
+                if fingerprint else "—"
+            )
             values = (
-                str(
-                    license_data.get(
-                        "product_name",
-                        license_data.get("product_code", "—"),
-                    )
-                ),
-                str(license_data.get("subject", "—")),
+                str(license_data.get("subject") or "Sin etiqueta"),
+                str(license_data.get("product_name") or license_data.get("product_code") or "—"),
                 _STATUS_LABELS.get(status, status.capitalize()),
-                (
-                    f"{license_data.get('active_branches', 0)} / {license_data.get('branch_limit', 1)} sucursales · "
-                    f"{license_data.get('active_devices', 0)} / "
-                    f"{license_data.get('branch_limit', 1) * license_data.get('devices_per_branch', 1)} equipos"
-                    if license_data.get("product_code") == "eshokfix"
-                    else f"{license_data.get('active_activations', 0)} / {license_data.get('max_activations', 1)}"
-                ),
+                str(license_data.get("device_label") or "Sin activar"),
                 _format_datetime(license_data.get("issued_at")),
-                _format_datetime(license_data.get("expires_at")),
+                _format_datetime(
+                    license_data.get("last_validated_at")
+                    or license_data.get("activated_at")
+                ) if license_data.get("last_validated_at") or license_data.get("activated_at") else "—",
                 str(license_data.get("id") or "—"),
+                fingerprint_short,
             )
             for column, value in enumerate(values):
                 item = QTableWidgetItem(value)
                 if column == 0:
                     item.setData(Qt.ItemDataRole.UserRole, license_data.get("id"))
-                if column == 6:
-                    item.setToolTip(value)
+                if column in {6, 7}:
+                    item.setToolTip(
+                        str(license_data.get("id") if column == 6 else fingerprint or "—")
+                    )
+                if column == 2 and status == "revoked":
+                    item.setForeground(Qt.GlobalColor.red)
                 self.license_table.setItem(row, column, item)
             if license_data.get("id") == selected_id:
                 self.license_table.selectRow(row)
         self.license_table.blockSignals(False)
-        visible_rows = min(len(self.licenses), 7)
-        self.license_table.setFixedHeight(max(144, min(380, 44 + visible_rows * 42)))
+        visible_rows = min(len(self.licenses), 8)
+        self.license_table.setFixedHeight(max(120, min(410, 42 + visible_rows * 40)))
         self.filter_licenses(self.license_search.text())
+        self.license_count_label.setText(
+            f"{len(self.licenses)} cargadas"
+            + (" · hay más" if self.more_licenses_available else "")
+        )
+        self.load_more_button.setEnabled(self.more_licenses_available)
+        self.load_more_button.setText(
+            "Cargar siguientes 100" if self.more_licenses_available else "Lista completa"
+        )
         self.update_action_state()
 
     def filter_licenses(self, query: str) -> None:
         normalized = query.strip().casefold()
+        visible = 0
         for row in range(self.license_table.rowCount()):
             values = [
                 self.license_table.item(row, column).text()
                 for column in range(self.license_table.columnCount())
                 if self.license_table.item(row, column) is not None
             ]
-            self.license_table.setRowHidden(
-                row,
-                bool(normalized) and normalized not in " ".join(values).casefold(),
-            )
+            hidden = bool(normalized) and normalized not in " ".join(values).casefold()
+            self.license_table.setRowHidden(row, hidden)
+            if not hidden:
+                visible += 1
+        self.license_count_label.setText(
+            f"{visible} visibles · {len(self.licenses)} cargadas"
+        )
 
     def selected_license(self) -> dict[str, Any] | None:
         row = self.license_table.currentRow()
@@ -758,19 +873,20 @@ class LicenseManagerPage(QWidget):
     def update_action_state(self) -> None:
         selected = self.selected_license()
         enabled = selected is not None
+        active = enabled and selected.get("status") == "active"
+        blocked = enabled and selected.get("status") == "revoked"
         self.details_button.setEnabled(enabled)
-        can_manage_key = enabled and selected.get("status") != "revoked"
-        self.reissue_key_button.setEnabled(can_manage_key)
-        self.renew_button.setEnabled(
-            enabled and selected.get("status") != "revoked"
-        )
-        self.revoke_button.setEnabled(
-            enabled and selected.get("status") != "revoked"
-        )
-        self.details_panel.hide()
-        self.reissue_panel.hide()
-        self.renew_panel.hide()
-        self.revoke_panel.hide()
+        self.release_button.setEnabled(bool(active))
+        self.block_button.setEnabled(bool(active))
+        self.reissue_key_button.setEnabled(bool(enabled and not blocked))
+        self.renew_button.setEnabled(bool(enabled and not blocked))
+        self.delete_blocked_button.setEnabled(bool(blocked))
+        if not enabled:
+            self.details_panel.hide()
+            self.inline_action_panel.hide()
+            self.reissue_panel.hide()
+            self.renew_panel.hide()
+            self.revoke_panel.hide()
 
     def toggle_issue_form(self) -> None:
         visible = not self.issue_panel.isVisible()
@@ -787,6 +903,8 @@ class LicenseManagerPage(QWidget):
         if not visible:
             self.issue_subject_input.clear()
             self.issue_permissions_input.setText("use,updates")
+            self.issue_sale_note_input.clear()
+            self.issue_payment_confirmed_input.setChecked(False)
         self.issue_toggle_button.setText(
             "Ocultar formulario" if visible else "Nueva licencia"
         )
@@ -827,7 +945,7 @@ class LicenseManagerPage(QWidget):
 
     def issue_license(self) -> None:
         product_code = self.issue_product_input.currentData()
-        subject = self.issue_subject_input.text().strip()
+        subject = self.issue_subject_input.text().strip() or "Sin etiqueta"
         permissions = [
             item.strip()
             for item in self.issue_permissions_input.text().split(",")
@@ -836,16 +954,32 @@ class LicenseManagerPage(QWidget):
         if not product_code:
             self._set_feedback("Selecciona un producto activo.", error=True)
             return
-        if not subject:
-            self._set_feedback("Escribe el titular de la licencia.", error=True)
-            self.issue_subject_input.setFocus()
-            return
         if not permissions:
             self._set_feedback(
                 "Indica al menos un permiso, por ejemplo: use.",
                 error=True,
             )
             self.issue_permissions_input.setFocus()
+            return
+        if not self.issue_payment_confirmed_input.isChecked():
+            self._set_feedback(
+                "Confirma que recibiste el pago antes de emitir la licencia.",
+                error=True,
+            )
+            self.issue_payment_confirmed_input.setFocus()
+            return
+        confirm_text = (
+            f"¿Confirmas la recepción del pago y autorizas emitir la licencia "
+            f"para {subject}?"
+        )
+        confirmation = QMessageBox.question(
+            self,
+            "Confirmar emisión",
+            confirm_text,
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if confirmation != QMessageBox.StandardButton.Yes:
             return
 
         self.issue_button.setEnabled(False)
@@ -869,6 +1003,8 @@ class LicenseManagerPage(QWidget):
                     self.issue_devices_per_branch_input.value()
                     if str(product_code).lower() == "eshokfix" else 1
                 ),
+                sale_note=self.issue_sale_note_input.toPlainText().strip(),
+                payment_confirmed=True,
             )
         except APIError as exc:
             self._set_feedback(str(exc), error=True)
@@ -881,19 +1017,21 @@ class LicenseManagerPage(QWidget):
             activation_code = format_license_key(activation_code)
         self.refresh_all(silent=True)
         self.issue_panel.hide()
-        self.issue_toggle_button.setText("Nueva licencia")
+        self.issue_toggle_button.setText("Generar licencia")
         self.issue_subject_input.clear()
+        self.issue_sale_note_input.clear()
+        self.issue_payment_confirmed_input.setChecked(False)
         if isinstance(activation_code, str) and activation_code:
             self.activation_code_input.setText(activation_code)
             self.activation_copy_status.clear()
             self.activation_panel.show()
             self._set_feedback(
-                "Licencia emitida. Copia y resguarda la clave antes de ocultarla."
+                "Licencia emitida. La clave quedó resguardada cifrada en App Manager. Copia y entrégala al cliente."
             )
         else:
             self._set_feedback(
-                "La licencia se emitió, pero el servidor no devolvió el código "
-                "de activación. Revisa la licencia antes de repetir la operación.",
+                "La licencia se emitió, pero el servidor no devolvió la clave. "
+                "Busca la licencia y utiliza Consultar número de serie.",
                 error=True,
             )
 
@@ -924,8 +1062,11 @@ class LicenseManagerPage(QWidget):
         if not isinstance(document, dict):
             document = {}
         self.current_license_id = str(details.get("id") or selected.get("id") or "")
+        self.current_details = details
         self.enterprise_branches = details.get("enterprise_branches", [])
         status = str(details.get("status", "unknown"))
+        is_eshokfix = str(details.get("product_code", "")).lower() == "eshokfix"
+        payment_confirmed = details.get("payment_confirmed") is True
         values = {
             "license_id": str(details.get("id") or selected.get("id") or "—"),
             "product": (
@@ -940,71 +1081,93 @@ class LicenseManagerPage(QWidget):
             "activations": (
                 f"{details.get('active_devices', 0)} / "
                 f"{details.get('branch_limit', 1) * details.get('devices_per_branch', 1)} equipos"
-                if details.get("product_code") == "eshokfix"
+                if is_eshokfix
                 else f"{details.get('active_activations', 0)} / {details.get('max_activations', 1)}"
             ),
             "branches": (
                 f"{details.get('active_branches', 0)} / {details.get('branch_limit', 1)}"
-                if details.get("product_code") == "eshokfix" else "No aplica"
+                if is_eshokfix else "No aplica"
             ),
             "branch_capacity": (
                 f"{details.get('devices_per_branch', 1)} equipos por sucursal"
-                if details.get("product_code") == "eshokfix" else "No aplica"
+                if is_eshokfix else "No aplica"
             ),
             "branch_names": (
                 ", ".join(
                     str(branch.get("name", "Sucursal"))
                     + (" (pendiente)" if branch.get("status") == "pending" else "")
                     + (" (deshabilitada)" if branch.get("status") == "disabled" else "")
-                    for branch in details.get("enterprise_branches", [])
+                    for branch in self.enterprise_branches
                 ) or "Sin sucursales"
-                if details.get("product_code") == "eshokfix" else "No aplica"
+                if is_eshokfix else "No aplica"
             ),
             "permissions": ", ".join(
                 str(value) for value in document.get("permissions", [])
             ) or "—",
             "key_id": str(details.get("key_id", "—")),
             "revocation_reason": str(details.get("revocation_reason") or "—"),
+            "sale_note": str(details.get("sale_note") or "—"),
+            "payment": (
+                str(details.get("payment_confirmed_by") or "No registrado")
+                + " · " + _format_datetime(details.get("payment_confirmed_at"))
+                if payment_confirmed else "No confirmado"
+            ),
+            "device": str(details.get("device_label") or "Sin activar"),
+            "fingerprint": str(details.get("installation_id") or "—"),
+            "last_validated": _format_datetime(details.get("last_validated_at")),
         }
         for key, value in values.items():
             self.detail_labels[key].setText(value)
         self.copy_license_id_button.setEnabled(values["license_id"] != "—")
-        is_eshokfix = details.get("product_code") == "eshokfix"
+        self.reveal_key_button.setEnabled(True)
+
+        events = details.get("events", [])
+        self.events_table.setRowCount(len(events))
+        for row, event in enumerate(events):
+            event_values = (
+                _format_datetime(event.get("created_at")),
+                str(event.get("event_type", "—")).replace(".", " ").capitalize(),
+                str(event.get("actor", "—")),
+                str(event.get("detail") or ""),
+            )
+            for column, value in enumerate(event_values):
+                self.events_table.setItem(row, column, QTableWidgetItem(value))
+        self.events_table.setFixedHeight(max(52, min(180, 30 + len(events) * 28)))
+
         self.enterprise_management_panel.setVisible(is_eshokfix)
-        if is_eshokfix:
-            self.branch_table.blockSignals(True)
-            self.branch_table.setRowCount(len(self.enterprise_branches))
-            for row, branch in enumerate(self.enterprise_branches):
-                active_devices = sum(
-                    1 for device in branch.get("devices", [])
-                    if device.get("revoked_at") is None
-                )
-                state = {
-                    "active": "Activa",
-                    "pending": "Pendiente",
-                    "disabled": "Deshabilitada",
-                    "expired": "Vencida",
-                }.get(str(branch.get("status")), str(branch.get("status", "—")))
-                values_for_row = (
-                    str(branch.get("name", "Sucursal")),
-                    str(branch.get("branch_code", "—")),
-                    state,
-                    f"{active_devices} / {details.get('devices_per_branch', 1)}",
-                )
-                for column, value in enumerate(values_for_row):
-                    item = QTableWidgetItem(value)
-                    if column == 0:
-                        item.setData(Qt.ItemDataRole.UserRole, branch.get("id"))
-                    self.branch_table.setItem(row, column, item)
-            self.branch_table.blockSignals(False)
-            if self.enterprise_branches:
-                self.branch_table.selectRow(0)
-            else:
-                self.device_table.setRowCount(0)
-            self.populate_enterprise_devices()
+        self.branch_table.blockSignals(True)
+        self.branch_table.setRowCount(len(self.enterprise_branches) if is_eshokfix else 0)
+        for row, branch in enumerate(self.enterprise_branches if is_eshokfix else []):
+            active_devices = sum(
+                1 for device in branch.get("devices", [])
+                if device.get("revoked_at") is None
+            )
+            state = {
+                "active": "Activa",
+                "pending": "Pendiente",
+                "disabled": "Deshabilitada",
+                "expired": "Vencida",
+            }.get(str(branch.get("status")), str(branch.get("status", "—")))
+            values_for_row = (
+                str(branch.get("name", "Sucursal")),
+                str(branch.get("branch_code", "—")),
+                state,
+                f"{active_devices} / {details.get('devices_per_branch', 1)}",
+            )
+            for column, value in enumerate(values_for_row):
+                item = QTableWidgetItem(value)
+                if column == 0:
+                    item.setData(Qt.ItemDataRole.UserRole, branch.get("id"))
+                self.branch_table.setItem(row, column, item)
+        self.branch_table.blockSignals(False)
+        if is_eshokfix and self.enterprise_branches:
+            self.branch_table.selectRow(0)
         else:
-            self.branch_table.setRowCount(0)
             self.device_table.setRowCount(0)
+        self.populate_enterprise_devices()
+        self.branch_table.setFixedHeight(
+            max(52, min(160, 30 + self.branch_table.rowCount() * 28))
+        )
         self.details_panel.show()
         self.renew_panel.hide()
         self.revoke_panel.hide()
@@ -1041,6 +1204,9 @@ class LicenseManagerPage(QWidget):
                     item.setToolTip(value)
                 self.device_table.setItem(row, column, item)
         self.device_table.blockSignals(False)
+        self.device_table.setFixedHeight(
+            max(52, min(170, 30 + self.device_table.rowCount() * 28))
+        )
         self.update_enterprise_action_state()
 
     def update_enterprise_action_state(self) -> None:
@@ -1084,29 +1250,16 @@ class LicenseManagerPage(QWidget):
         )
         if branch is None or branch.get("role") == "primary":
             self._set_feedback(
-                "La sucursal principal no se puede deshabilitar desde esta acción. Revoca el equipo principal o la licencia completa.",
+                "La sucursal principal está protegida. Libera un dispositivo o bloquea la licencia empresarial completa.",
                 error=True,
             )
             return
-        confirmation = QMessageBox.question(
-            self,
-            "Deshabilitar sucursal",
-            f"Se deshabilitará {branch.get('name', 'la sucursal')} y se revocarán sus dispositivos e invitaciones pendientes. ¿Continuar?",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
+        self.begin_inline_action(
+            "branch",
+            str(branch_id),
+            str(branch.get("name", "la sucursal")),
+            "Escribe el motivo. Se deshabilitará la sucursal y se revocarán sus dispositivos e invitaciones pendientes.",
         )
-        if confirmation != QMessageBox.StandardButton.Yes:
-            return
-        try:
-            self.client.revoke_enterprise_branch(
-                self.token, self.current_license_id, str(branch_id)
-            )
-        except APIError as exc:
-            self._set_feedback(str(exc), error=True)
-            return
-        self.refresh_all(silent=True)
-        self.show_license_details()
-        self._set_feedback("Sucursal deshabilitada y sus autorizaciones revocadas.")
 
     def revoke_selected_enterprise_device(self) -> None:
         branch_row = self.branch_table.currentRow()
@@ -1118,25 +1271,186 @@ class LicenseManagerPage(QWidget):
         device_label = device_item.text() if device_item else "dispositivo"
         if not device_id:
             return
-        confirmation = QMessageBox.question(
+        self.begin_inline_action(
+            "device",
+            str(device_id),
+            device_label,
+            "Escribe el motivo. El dispositivo perderá esta autorización y tendrá que volver a incorporarse para usar la licencia.",
+        )
+
+    def reveal_selected_license_key(self) -> None:
+        selected = self.selected_license()
+        if selected is None:
+            return
+        pin = self.reveal_key_pin_input.text().strip()
+        if len(pin) != 6 or not pin.isdigit():
+            self._set_feedback("Introduce tu PIN de administrador de seis dígitos.", error=True)
+            self.reveal_key_pin_input.setFocus()
+            return
+        self.reveal_key_button.setEnabled(False)
+        try:
+            result = self.client.reveal_license_key(
+                self.token,
+                str(selected["id"]),
+                pin,
+            )
+        except APIError as exc:
+            if exc.status_code == 409 and "reconstruir" in str(exc).lower():
+                answer = QMessageBox.question(
+                    self,
+                    "Serie anterior no recuperable",
+                    "Esta licencia se creó antes del resguardo cifrado. No se puede reconstruir la clave antigua. ¿Deseas generar una nueva clave para esta misma licencia?",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.No,
+                )
+                if answer == QMessageBox.StandardButton.Yes:
+                    self.reissue_license_key()
+                else:
+                    self._set_feedback(str(exc), error=True)
+                return
+            self._set_feedback(str(exc), error=True)
+            return
+        finally:
+            self.reveal_key_button.setEnabled(True)
+        serial = result.get("license_key")
+        if not isinstance(serial, str) or not serial:
+            self._set_feedback("App Manager no devolvió un número de serie.", error=True)
+            return
+        self.reveal_key_pin_input.clear()
+        self.activation_code_input.setText(format_license_key(serial))
+        self.activation_copy_status.clear()
+        self.activation_panel.show()
+        self._set_feedback("Número de serie consultado. La acción quedó registrada en auditoría.")
+
+    def begin_inline_action(
+        self,
+        action: str,
+        target_id: str,
+        target_label: str,
+        description: str,
+    ) -> None:
+        self.pending_inline_action = (action, target_id, target_label)
+        self.inline_action_description.setText(description)
+        self.inline_action_reason_input.clear()
+        self.inline_action_confirm_button.setText(
+            "Confirmar liberación" if action in {"release", "branch", "device"}
+            else "Confirmar eliminación"
+        )
+        self.inline_action_panel.show()
+        self.inline_action_reason_input.setFocus()
+
+    def cancel_inline_action(self) -> None:
+        self.pending_inline_action = None
+        self.inline_action_reason_input.clear()
+        self.inline_action_panel.hide()
+
+    def release_selected(self) -> None:
+        selected = self.selected_license()
+        if selected is None:
+            return
+        if str(selected.get("product_code", "")).lower() == "eshokfix":
+            self.show_license_details()
+            self._set_feedback(
+                "Selecciona una sucursal secundaria o un dispositivo en los detalles para liberar solo ese acceso."
+            )
+            return
+        self.begin_inline_action(
+            "release",
+            str(selected["id"]),
+            str(selected.get("subject") or "Sin etiqueta"),
+            "Escribe el motivo. Se liberarán las activaciones actuales y la clave podrá usarse en otro equipo.",
+        )
+
+    def delete_selected(self) -> None:
+        selected = self.selected_license()
+        if selected is None or selected.get("status") != "revoked":
+            self._set_feedback("Solo se pueden eliminar licencias bloqueadas.", error=True)
+            return
+        self.begin_inline_action(
+            "delete",
+            str(selected["id"]),
+            str(selected.get("subject") or "Sin etiqueta"),
+            "Esta licencia bloqueada se eliminará permanentemente. El evento de auditoría conservará su referencia y el motivo.",
+        )
+
+    def confirm_inline_action(self) -> None:
+        pending = self.pending_inline_action
+        if pending is None:
+            return
+        action, target_id, target_label = pending
+        reason = self.inline_action_reason_input.text().strip()
+        if len(reason) < 5:
+            self._set_feedback("El motivo debe tener al menos cinco caracteres.", error=True)
+            self.inline_action_reason_input.setFocus()
+            return
+
+        confirmations = {
+            "release": (
+                "Confirmar liberación",
+                f"Se liberarán las activaciones de {target_label}. ¿Continuar?",
+            ),
+            "branch": (
+                "Confirmar liberación de sucursal",
+                f"Se deshabilitará {target_label} y se revocarán sus dispositivos e invitaciones. ¿Continuar?",
+            ),
+            "device": (
+                "Confirmar liberación de dispositivo",
+                f"Se revocará la autorización de {target_label}. ¿Continuar?",
+            ),
+            "delete": (
+                "Eliminar licencia bloqueada",
+                f"Se eliminará permanentemente la licencia de {target_label}. La auditoría conservará el registro. ¿Continuar?",
+            ),
+        }
+        title, message = confirmations[action]
+        answer = QMessageBox.question(
             self,
-            "Revocar dispositivo",
-            f"Se revocará la autorización de {device_label}. ¿Continuar?",
+            title,
+            message,
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
-        if confirmation != QMessageBox.StandardButton.Yes:
+        if answer != QMessageBox.StandardButton.Yes:
             return
+
+        self.inline_action_confirm_button.setEnabled(False)
         try:
-            self.client.revoke_enterprise_device(
-                self.token, self.current_license_id, str(device_id)
-            )
+            if action == "release":
+                result = self.client.release_license(self.token, target_id, reason)
+                feedback = (
+                    f"Licencia liberada. Se liberaron "
+                    f"{result.get('released_activations', 0)} activaciones."
+                )
+            elif action == "branch":
+                if not self.current_license_id:
+                    raise APIError("No hay una licencia seleccionada.")
+                self.client.revoke_enterprise_branch(
+                    self.token, self.current_license_id, target_id, reason
+                )
+                feedback = "Sucursal liberada; sus equipos e invitaciones quedaron revocados."
+            elif action == "device":
+                if not self.current_license_id:
+                    raise APIError("No hay una licencia seleccionada.")
+                self.client.revoke_enterprise_device(
+                    self.token, self.current_license_id, target_id, reason
+                )
+                feedback = "Dispositivo liberado correctamente."
+            else:
+                self.client.delete_license(self.token, target_id, reason)
+                feedback = "Licencia bloqueada eliminada. El evento permanece en auditoría."
         except APIError as exc:
             self._set_feedback(str(exc), error=True)
             return
+        finally:
+            self.inline_action_confirm_button.setEnabled(True)
+
+        self.cancel_inline_action()
         self.refresh_all(silent=True)
-        self.show_license_details()
-        self._set_feedback("Dispositivo revocado correctamente.")
+        if action in {"branch", "device"}:
+            self.show_license_details()
+        else:
+            self.details_panel.hide()
+        self._set_feedback(feedback)
 
     def copy_license_id(self) -> None:
         license_id = self.detail_labels["license_id"].text().strip()
@@ -1251,7 +1565,7 @@ class LicenseManagerPage(QWidget):
             return
         confirmation = QMessageBox.question(
             self,
-            "Confirmar revocación",
+            "Confirmar bloqueo",
             "La licencia quedará revocada. Los clientes conocerán el cambio "
             "cuando vuelvan a conectarse. ¿Deseas continuar?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
@@ -1272,6 +1586,6 @@ class LicenseManagerPage(QWidget):
         else:
             self.revoke_panel.hide()
             self.refresh_all(silent=True)
-            self._set_feedback("Licencia revocada correctamente.")
+            self._set_feedback("Licencia bloqueada correctamente.")
         finally:
             self.revoke_confirm_button.setEnabled(True)

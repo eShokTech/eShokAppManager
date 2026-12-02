@@ -50,6 +50,7 @@ def _issue(client: TestClient, branch_limit: int = 2, devices_per_branch: int = 
             "permissions": ["use", "updates"],
             "branch_limit": branch_limit,
             "devices_per_branch": devices_per_branch,
+            "payment_confirmed": True,
         },
     )
     assert issued.status_code == 201, issued.text

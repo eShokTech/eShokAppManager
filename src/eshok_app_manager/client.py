@@ -197,9 +197,87 @@ class AppManagerClient:
         )
         return self._expect_object(result, "producto")
 
-    def list_licenses(self, token: str) -> list[dict[str, Any]]:
-        result = self._request("GET", "/api/v1/licenses", token=token)
+    def list_licenses(
+        self,
+        token: str,
+        limit: int = 500,
+        offset: int = 0,
+        status_filter: str | None = None,
+    ) -> list[dict[str, Any]]:
+        from urllib.parse import urlencode
+
+        query: dict[str, Any] = {"limit": limit, "offset": offset}
+        if status_filter:
+            query["status_filter"] = status_filter
+        path = (
+            "/api/v1/licenses"
+            if limit == 500 and offset == 0 and not status_filter
+            else f"/api/v1/licenses?{urlencode(query)}"
+        )
+        result = self._request("GET", path, token=token)
         return self._expect_list(result, "licencias")
+
+    def admin_dashboard(self, token: str) -> dict[str, Any]:
+        result = self._request("GET", "/api/v1/admin/dashboard", token=token)
+        return self._expect_object(result, "resumen administrativo")
+
+    def list_admin_events(self, token: str, limit: int = 200) -> list[dict[str, Any]]:
+        from urllib.parse import urlencode
+
+        result = self._request(
+            "GET",
+            f"/api/v1/admin/events?{urlencode({'limit': limit})}",
+            token=token,
+        )
+        return self._expect_list(result, "eventos administrativos")
+
+    def reveal_license_key(self, token: str, license_id: str, pin: str) -> dict[str, Any]:
+        result = self._request(
+            "POST",
+            f"/api/v1/licenses/{quote(license_id, safe='')}/reveal-key",
+            payload={"pin": pin},
+            token=token,
+        )
+        return self._expect_object(result, "clave de licencia")
+
+    def release_license(self, token: str, license_id: str, reason: str) -> dict[str, Any]:
+        result = self._request(
+            "POST",
+            f"/api/v1/licenses/{quote(license_id, safe='')}/release",
+            payload={"reason": reason},
+            token=token,
+        )
+        return self._expect_object(result, "liberación de licencia")
+
+    def release_enterprise_branch(
+        self,
+        token: str,
+        license_id: str,
+        branch_id: str,
+        reason: str,
+    ) -> None:
+        self._request(
+            "POST",
+            f"/api/v1/licenses/{quote(license_id, safe='')}/branches/{quote(branch_id, safe='')}/revoke",
+            payload={},
+            token=token,
+        )
+
+    def delete_license(self, token: str, license_id: str, reason: str) -> None:
+        self._request(
+            "DELETE",
+            f"/api/v1/licenses/{quote(license_id, safe='')}",
+            payload={"confirm": True, "reason": reason},
+            token=token,
+        )
+
+    def change_pin(self, token: str, current_pin: str, new_pin: str) -> None:
+        self._request(
+            "POST",
+            "/api/v1/auth/change-pin",
+            payload={"current_pin": current_pin, "new_pin": new_pin},
+            token=token,
+        )
 
     def create_license(
         self,
@@ -212,6 +290,8 @@ class AppManagerClient:
         expires_at: str | None = None,
         branch_limit: int = 1,
         devices_per_branch: int = 1,
+        sale_note: str = "",
+        payment_confirmed: bool = False,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "product_code": product_code,
@@ -219,6 +299,9 @@ class AppManagerClient:
             "max_activations": max_activations,
             "permissions": permissions if permissions is not None else ["use"],
         }
+        if sale_note.strip() or payment_confirmed:
+            payload["sale_note"] = sale_note
+            payload["payment_confirmed"] = payment_confirmed
         if product_code.strip().lower() == "eshokfix":
             payload["branch_limit"] = branch_limit
             payload["devices_per_branch"] = devices_per_branch
@@ -284,11 +367,12 @@ class AppManagerClient:
         token: str,
         license_id: str,
         branch_id: str,
+        reason: str = "",
     ) -> None:
         self._request(
             "POST",
             f"/api/v1/licenses/{quote(license_id, safe='')}/branches/{quote(branch_id, safe='')}/revoke",
-            payload={},
+            payload={"reason": reason} if reason else {},
             token=token,
         )
 
@@ -297,10 +381,11 @@ class AppManagerClient:
         token: str,
         license_id: str,
         device_id: str,
+        reason: str = "",
     ) -> None:
         self._request(
             "POST",
             f"/api/v1/licenses/{quote(license_id, safe='')}/devices/{quote(device_id, safe='')}/revoke",
-            payload={},
+            payload={"reason": reason} if reason else {},
             token=token,
         )

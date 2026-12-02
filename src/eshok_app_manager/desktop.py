@@ -1,13 +1,11 @@
 from __future__ import annotations
 
 import sys
-from datetime import datetime
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
-    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -19,13 +17,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .admin_views import AuditPage, DashboardPage, SettingsPage
 from .client import APIError, AppManagerClient, AuthSession
 from .config import Settings
 from .licensing_page import LicenseManagerPage
 
 
 class DesktopWindow(QMainWindow):
-    """Desktop console for the already-running Windows service."""
+    """Single-window administrative console for the Windows service."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -36,19 +35,27 @@ class DesktopWindow(QMainWindow):
             timeout=2.5,
         )
         self.session: AuthSession | None = None
+        self.dashboard_view: DashboardPage | None = None
         self.license_page: LicenseManagerPage | None = None
+        self.audit_page: AuditPage | None = None
+        self.settings_view: SettingsPage | None = None
+        self.nav_buttons: dict[str, QPushButton] = {}
+        self.current_section = "dashboard"
 
         self.setWindowTitle("eShok App Manager")
-        self.setMinimumSize(760, 600)
-        self.resize(900, 680)
+        self.setMinimumSize(1000, 660)
+        self.resize(1180, 760)
         self.setStyleSheet(self._stylesheet())
 
         self.stack = QStackedWidget()
         self.setCentralWidget(self.stack)
         self.login_page = self._build_login_page()
-        self.dashboard_page = self._build_dashboard_page()
+        self.dashboard_page = self._build_workspace_page()
+        # Keep this alias: the authenticated application is the persistent
+        # workspace shell, and the inner stack changes its current section.
+        self.workspace_page = self.dashboard_page
         self.stack.addWidget(self.login_page)
-        self.stack.addWidget(self.dashboard_page)
+        self.stack.addWidget(self.workspace_page)
         self.stack.setCurrentWidget(self.login_page)
 
         self.refresh_timer = QTimer(self)
@@ -59,57 +66,47 @@ class DesktopWindow(QMainWindow):
     def _stylesheet() -> str:
         return """
         QMainWindow, QWidget#appBackground {
-            background: #F6F4FA;
+            background: #F5F3F8;
             color: #252033;
             font-family: "Segoe UI";
-            font-size: 10pt;
+            font-size: 9pt;
         }
         QLabel#brandMark {
             color: #6C4AB6;
-            font-size: 15pt;
+            font-size: 16pt;
             font-weight: 800;
         }
         QLabel#pageTitle {
             color: #211A31;
-            font-size: 22pt;
+            font-size: 21pt;
             font-weight: 750;
         }
         QLabel#sectionTitle {
             color: #292238;
-            font-size: 12pt;
+            font-size: 11pt;
             font-weight: 700;
         }
         QLabel#mutedText, QLabel#cardCaption {
             color: #777184;
         }
-        QFrame#loginCard, QFrame#metricCard, QFrame#topBar {
+        QFrame#loginCard, QFrame#topBar, QFrame#adminCard, QFrame#adminMetricCard {
             background: #FFFFFF;
             border: 1px solid #E8E2F0;
-            border-radius: 16px;
+            border-radius: 13px;
         }
-        QLineEdit {
+        QFrame#sidebar {
             background: #FFFFFF;
-            border: 1px solid #DCD5E7;
-            border-radius: 9px;
-            padding: 11px 12px;
-            color: #252033;
-            selection-background-color: #6C4AB6;
-        }
-        QLineEdit:focus {
-            border: 2px solid #8C70C8;
-            padding: 10px 11px;
+            border: 1px solid #E8E2F0;
         }
         QPushButton {
             border: 1px solid #DDD6E8;
-            border-radius: 9px;
-            padding: 10px 15px;
+            border-radius: 8px;
+            padding: 9px 13px;
             background: #FFFFFF;
             color: #473B5D;
             font-weight: 650;
         }
-        QPushButton:hover {
-            background: #F3EFF9;
-        }
+        QPushButton:hover { background: #F3EFF9; }
         QPushButton:disabled {
             color: #A9A3B1;
             background: #F0EEF3;
@@ -119,8 +116,21 @@ class DesktopWindow(QMainWindow):
             border: 1px solid #6C4AB6;
             color: #FFFFFF;
         }
-        QPushButton#primaryButton:hover {
-            background: #593A9C;
+        QPushButton#primaryButton:hover { background: #593A9C; }
+        QPushButton#navButton {
+            text-align: left;
+            border: 0;
+            border-radius: 8px;
+            padding: 12px 15px;
+            background: transparent;
+            color: #433A50;
+            font-weight: 550;
+        }
+        QPushButton#navButton:hover { background: #F3EFF9; }
+        QPushButton#navButton[selected="true"] {
+            background: #EEE8F7;
+            color: #56399A;
+            font-weight: 750;
         }
         QLabel#statusPill {
             color: #276749;
@@ -141,9 +151,66 @@ class DesktopWindow(QMainWindow):
             font-size: 23pt;
             font-weight: 750;
         }
-        QLabel#errorText {
-            color: #A22B37;
+        QLabel#metricCaption {
+            color: #756A81;
+            font-size: 8pt;
+            font-weight: 750;
+            letter-spacing: 0.4px;
         }
+        QLabel#errorText { color: #A22B37; }
+        QLineEdit {
+            background: #FFFFFF;
+            border: 1px solid #DCD5E7;
+            border-radius: 8px;
+            padding: 9px 10px;
+            color: #252033;
+            selection-background-color: #6C4AB6;
+        }
+        QLineEdit:focus {
+            border: 2px solid #8C70C8;
+            padding: 8px 9px;
+        }
+        QComboBox, QDateEdit, QSpinBox {
+            background: #FFFFFF;
+            border: 1px solid #DCD5E7;
+            border-radius: 8px;
+            padding: 7px 9px;
+            color: #252033;
+        }
+        QTableWidget {
+            background: #FFFFFF;
+            alternate-background-color: #F8F6FB;
+            border: 1px solid #E8E2EF;
+            border-radius: 10px;
+            gridline-color: #EEEAF3;
+            selection-background-color: #E8E0F3;
+            selection-color: #30253E;
+        }
+        QTableWidget::item { padding: 6px; }
+        QHeaderView::section {
+            background: #F5F1FA;
+            color: #59496F;
+            border: 0;
+            border-bottom: 1px solid #E8E2EF;
+            padding: 8px 7px;
+            font-weight: 700;
+        }
+        QTabWidget::pane {
+            border: 1px solid #E8E2F0;
+            border-radius: 10px;
+            background: #FFFFFF;
+        }
+        QTabBar::tab {
+            background: #EEEAF4;
+            color: #59496F;
+            border: 0;
+            padding: 9px 15px;
+            margin-right: 3px;
+            border-top-left-radius: 7px;
+            border-top-right-radius: 7px;
+            font-weight: 650;
+        }
+        QTabBar::tab:selected { background: #FFFFFF; }
         """
 
     def _build_login_page(self) -> QWidget:
@@ -166,7 +233,7 @@ class DesktopWindow(QMainWindow):
         brand.setObjectName("brandMark")
         title = QLabel("App Manager")
         title.setObjectName("pageTitle")
-        subtitle = QLabel("Consola de administración local")
+        subtitle = QLabel("Centro de administración local")
         subtitle.setObjectName("mutedText")
         self.login_status = QLabel(
             f"Conectando con el servicio en {self.settings.host}:{self.settings.port}"
@@ -215,143 +282,208 @@ class DesktopWindow(QMainWindow):
         outer.addLayout(center)
         outer.addStretch(1)
 
-        footer = QLabel("El servicio y los datos permanecen en esta PC.")
+        footer = QLabel("El servicio, las licencias y los datos permanecen en esta PC.")
         footer.setObjectName("mutedText")
         footer.setAlignment(Qt.AlignmentFlag.AlignCenter)
         outer.addWidget(footer)
         return page
 
-    def _metric_card(
-        self,
-        title: str,
-        value: str,
-        caption: str,
-    ) -> tuple[QFrame, QLabel, QLabel]:
-        card = QFrame()
-        card.setObjectName("metricCard")
-        layout = QVBoxLayout(card)
-        layout.setContentsMargins(20, 17, 20, 17)
-        layout.setSpacing(6)
-
-        heading = QLabel(title)
-        heading.setObjectName("mutedText")
-        value_label = QLabel(value)
-        value_label.setObjectName("metricValue")
-        caption_label = QLabel(caption)
-        caption_label.setObjectName("cardCaption")
-        caption_label.setWordWrap(True)
-
-        layout.addWidget(heading)
-        layout.addWidget(value_label)
-        layout.addWidget(caption_label)
-        layout.addStretch(1)
-        return card, value_label, caption_label
-
-    def _build_dashboard_page(self) -> QWidget:
+    def _build_workspace_page(self) -> QWidget:
         page = QWidget()
         page.setObjectName("appBackground")
-        layout = QVBoxLayout(page)
-        layout.setContentsMargins(28, 25, 28, 25)
-        layout.setSpacing(18)
+        outer = QVBoxLayout(page)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
 
-        top_bar = QFrame()
-        top_bar.setObjectName("topBar")
-        top_layout = QHBoxLayout(top_bar)
-        top_layout.setContentsMargins(20, 14, 20, 14)
-        brand_column = QVBoxLayout()
-        brand = QLabel("eShok App Manager")
-        brand.setObjectName("sectionTitle")
-        self.dashboard_subtitle = QLabel("Centro de administración local")
-        self.dashboard_subtitle.setObjectName("mutedText")
-        brand_column.addWidget(brand)
-        brand_column.addWidget(self.dashboard_subtitle)
-        top_layout.addLayout(brand_column)
-        top_layout.addStretch(1)
-
+        header = QFrame()
+        header.setObjectName("topBar")
+        header.setFixedHeight(68)
+        header_layout = QHBoxLayout(header)
+        header_layout.setContentsMargins(22, 8, 20, 8)
+        brand = QLabel("eShok")
+        brand.setObjectName("brandMark")
+        brand_subtitle = QVBoxLayout()
+        brand_title = QLabel("APP MANAGER")
+        brand_title.setObjectName("sectionTitle")
+        brand_hint = QLabel("Centro de administración local")
+        brand_hint.setObjectName("mutedText")
+        brand_subtitle.addWidget(brand_title)
+        brand_subtitle.addWidget(brand_hint)
+        header_layout.addWidget(brand)
+        header_layout.addSpacing(5)
+        header_layout.addLayout(brand_subtitle)
+        header_layout.addStretch(1)
         self.status_pill = QLabel("CONSULTANDO")
         self.status_pill.setObjectName("statusWarning")
-        self.licenses_button = QPushButton("Licencias")
-        self.licenses_button.clicked.connect(self.open_license_manager)
+        self.header_user = QLabel("Administrador: —")
+        self.header_user.setObjectName("mutedText")
         self.refresh_button = QPushButton("Actualizar")
-        self.refresh_button.clicked.connect(self.refresh_dashboard)
+        self.refresh_button.clicked.connect(self.refresh_current_page)
         self.logout_button = QPushButton("Cerrar sesión")
         self.logout_button.clicked.connect(self.handle_logout)
-        top_layout.addWidget(self.status_pill)
-        top_layout.addWidget(self.licenses_button)
-        top_layout.addWidget(self.refresh_button)
-        top_layout.addWidget(self.logout_button)
-        layout.addWidget(top_bar)
+        header_layout.addWidget(self.status_pill)
+        header_layout.addWidget(self.header_user)
+        header_layout.addWidget(self.refresh_button)
+        header_layout.addWidget(self.logout_button)
+        outer.addWidget(header)
 
-        welcome = QLabel("Resumen del servidor")
-        welcome.setObjectName("pageTitle")
-        layout.addWidget(welcome)
-
-        description = QLabel(
-            "Esta consola consulta el servicio Windows activo. "
-            "No inicia una segunda instancia del servidor."
-        )
-        description.setObjectName("mutedText")
-        layout.addWidget(description)
-
-        grid = QGridLayout()
-        grid.setHorizontalSpacing(14)
-        grid.setVerticalSpacing(14)
-
-        service_card, self.service_value, self.service_caption = self._metric_card(
-            "SERVICIO", "Consultando", "API local de eShok App Manager"
-        )
-        database_card, self.database_value, self.database_caption = self._metric_card(
-            "BASE DE DATOS", "Consultando", "Almacenamiento local de la PC"
-        )
-        accounts_card, self.accounts_value, self.accounts_caption = self._metric_card(
-            "CUENTAS", "—", "Cuentas registradas"
-        )
-        sessions_card, self.sessions_value, self.sessions_caption = self._metric_card(
-            "SESIONES ACTIVAS", "—", "Sesiones todavía vigentes"
-        )
-
-        grid.addWidget(service_card, 0, 0)
-        grid.addWidget(database_card, 0, 1)
-        grid.addWidget(accounts_card, 1, 0)
-        grid.addWidget(sessions_card, 1, 1)
-        layout.addLayout(grid)
-
-        details = QFrame()
-        details.setObjectName("metricCard")
-        details_layout = QVBoxLayout(details)
-        details_layout.setContentsMargins(20, 16, 20, 16)
-        details_layout.setSpacing(7)
-        details_title = QLabel("Sesión actual")
-        details_title.setObjectName("sectionTitle")
-        self.identity_label = QLabel("Usuario: —")
-        self.version_label = QLabel("Versión: —")
-        self.time_label = QLabel("Hora del servidor: —")
-        self.connection_label = QLabel(
-            f"Dirección local: http://{self.settings.host}:{self.settings.port}"
-        )
-        for label in (
-            self.identity_label,
-            self.version_label,
-            self.time_label,
-            self.connection_label,
+        body = QHBoxLayout()
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(0)
+        sidebar = QFrame()
+        sidebar.setObjectName("sidebar")
+        sidebar.setFixedWidth(205)
+        sidebar_layout = QVBoxLayout(sidebar)
+        sidebar_layout.setContentsMargins(10, 18, 10, 12)
+        sidebar_layout.setSpacing(4)
+        sidebar_title = QLabel("ADMINISTRACIÓN")
+        sidebar_title.setObjectName("mutedText")
+        sidebar_title.setStyleSheet("font-size: 8pt; font-weight: 750; letter-spacing: 0.6px;")
+        sidebar_layout.addWidget(sidebar_title)
+        sidebar_layout.addSpacing(8)
+        for key, label in (
+            ("dashboard", "Resumen"),
+            ("licenses", "Licencias"),
+            ("events", "Auditoría"),
+            ("settings", "Configuración"),
         ):
-            label.setObjectName("mutedText")
-        self.dashboard_error = QLabel("")
-        self.dashboard_error.setObjectName("errorText")
-        self.dashboard_error.setWordWrap(True)
-        details_layout.addWidget(details_title)
-        details_layout.addWidget(self.identity_label)
-        details_layout.addWidget(self.version_label)
-        details_layout.addWidget(self.time_label)
-        details_layout.addWidget(self.connection_label)
-        details_layout.addWidget(self.dashboard_error)
-        layout.addWidget(details)
-        layout.addStretch(1)
+            button = QPushButton(label)
+            button.setObjectName("navButton")
+            button.setProperty("selected", key == "dashboard")
+            button.clicked.connect(lambda _checked=False, selected=key: self.show_section(selected))
+            sidebar_layout.addWidget(button)
+            self.nav_buttons[key] = button
+        sidebar_layout.addStretch(1)
+        divider = QFrame()
+        divider.setFrameShape(QFrame.Shape.HLine)
+        divider.setStyleSheet("color: #E8E2F0;")
+        sidebar_layout.addWidget(divider)
+        self.sidebar_account = QLabel("Cuenta: —")
+        self.sidebar_account.setObjectName("mutedText")
+        sidebar_layout.addWidget(self.sidebar_account)
+        self.sidebar_version = QLabel(f"Versión {__import__('eshok_app_manager').__version__}")
+        self.sidebar_version.setObjectName("mutedText")
+        sidebar_layout.addWidget(self.sidebar_version)
 
-        note = QLabel("Acceso limitado a esta PC. La administración remota aún no está habilitada.")
-        note.setObjectName("mutedText")
-        layout.addWidget(note)
+        self.workspace_content = QStackedWidget()
+        self.workspace_content.setObjectName("workspaceContent")
+        body.addWidget(sidebar)
+        body.addWidget(self.workspace_content, 1)
+        body_widget = QWidget()
+        body_widget.setLayout(body)
+        outer.addWidget(body_widget, 1)
+
+        footer = QLabel(
+            "eShok Tech · Administración central de licencias · Las operaciones quedan registradas"
+        )
+        footer.setObjectName("mutedText")
+        footer.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        footer.setFixedHeight(25)
+        outer.addWidget(footer)
         return page
+
+    def _clear_workspace_views(self) -> None:
+        while self.workspace_content.count():
+            widget = self.workspace_content.widget(0)
+            self.workspace_content.removeWidget(widget)
+            widget.deleteLater()
+        self.dashboard_view = None
+        self.license_page = None
+        self.audit_page = None
+        self.settings_view = None
+
+    def _build_workspace_views(self) -> None:
+        if self.session is None:
+            return
+        self._clear_workspace_views()
+        token = self.session.access_token
+        username = self.session.username
+        self.header_user.setText(f"Administrador: {username}")
+        self.sidebar_account.setText(f"Cuenta: {username}")
+
+        self.dashboard_view = DashboardPage(
+            self.client,
+            token,
+            username,
+            self._open_licenses_from_dashboard,
+            self.workspace_content,
+        )
+        self.license_page = LicenseManagerPage(
+            self.client,
+            token,
+            self.show_dashboard,
+            self.workspace_content,
+        )
+        self.audit_page = AuditPage(
+            self.client,
+            token,
+            self.workspace_content,
+        )
+        self.settings_view = SettingsPage(
+            self.client,
+            token,
+            username,
+            self.client.base_url,
+            str(self.settings.data_dir),
+            self._pin_changed,
+            self.workspace_content,
+        )
+        self.workspace_content.addWidget(self.dashboard_view)
+        self.workspace_content.addWidget(self.license_page)
+        self.workspace_content.addWidget(self.audit_page)
+        self.workspace_content.addWidget(self.settings_view)
+        self.current_section = "dashboard"
+        self.workspace_content.setCurrentWidget(self.dashboard_view)
+        for key, button in self.nav_buttons.items():
+            selected = key == "dashboard"
+            button.setProperty("selected", selected)
+            button.style().unpolish(button)
+            button.style().polish(button)
+
+    def show_section(self, section: str) -> None:
+        if self.session is None:
+            return
+        mapping = {
+            "dashboard": self.dashboard_view,
+            "licenses": self.license_page,
+            "events": self.audit_page,
+            "settings": self.settings_view,
+        }
+        page = mapping.get(section)
+        if page is None:
+            return
+        if self.license_page is not None and section != "licenses":
+            self.license_page.hide_activation_code()
+        self.current_section = section
+        self.workspace_content.setCurrentWidget(page)
+        for key, button in self.nav_buttons.items():
+            selected = key == section
+            button.setProperty("selected", selected)
+            button.style().unpolish(button)
+            button.style().polish(button)
+        if section == "dashboard":
+            self.refresh_dashboard()
+        elif section == "licenses" and self.license_page is not None:
+            self.license_page.refresh_all(silent=True)
+        elif section == "events" and self.audit_page is not None:
+            self.audit_page.refresh()
+
+    def show_dashboard(self) -> None:
+        self.show_section("dashboard")
+
+    def open_license_manager(self) -> None:
+        self.show_section("licenses")
+
+    def _open_licenses_from_dashboard(self, create: bool = False) -> None:
+        self.show_section("licenses")
+        if create and self.license_page is not None:
+            self.license_page.toggle_issue_form()
+
+    def show_audit(self) -> None:
+        self.show_section("events")
+
+    def show_settings(self) -> None:
+        self.show_section("settings")
 
     def handle_login(self) -> None:
         username = self.username_input.text().strip()
@@ -383,30 +515,20 @@ class DesktopWindow(QMainWindow):
             self.login_button.setEnabled(True)
 
         if self.session is not None:
-            self.stack.setCurrentWidget(self.dashboard_page)
+            self._build_workspace_views()
+            self.stack.setCurrentWidget(self.workspace_page)
+            self.refresh_timer.start()
             self.refresh_dashboard()
-            if self.session is not None:
-                self.refresh_timer.start()
 
-    def open_license_manager(self) -> None:
-        if self.session is None:
-            return
-        if self.license_page is not None:
-            self.stack.removeWidget(self.license_page)
-            self.license_page.deleteLater()
-        self.license_page = LicenseManagerPage(
-            self.client,
-            self.session.access_token,
-            self.show_dashboard,
-            self.stack,
-        )
-        self.stack.addWidget(self.license_page)
-        self.stack.setCurrentWidget(self.license_page)
-
-    def show_dashboard(self) -> None:
-        if self.license_page is not None:
-            self.license_page.hide_activation_code()
-        self.stack.setCurrentWidget(self.dashboard_page)
+    def refresh_current_page(self) -> None:
+        if self.current_section == "dashboard":
+            self.refresh_dashboard()
+        elif self.current_section == "licenses" and self.license_page is not None:
+            self.license_page.refresh_all()
+        elif self.current_section == "events" and self.audit_page is not None:
+            self.audit_page.refresh()
+        elif self.current_section == "settings" and self.settings_view is not None:
+            self.settings_view.test_connection()
 
     def refresh_dashboard(self) -> None:
         if self.session is None:
@@ -420,55 +542,26 @@ class DesktopWindow(QMainWindow):
             else:
                 self.status_pill.setText("SIN RESPUESTA")
                 self.status_pill.setObjectName("statusWarning")
-                self.status_pill.setStyleSheet("")
-                self.dashboard_error.setText(str(exc))
-                self.service_value.setText("No disponible")
-                self.database_value.setText("—")
-                self.refresh_button.setEnabled(True)
+                self.status_pill.style().unpolish(self.status_pill)
+                self.status_pill.style().polish(self.status_pill)
+                if self.dashboard_view is not None:
+                    self.dashboard_view.error_label.setText(str(exc))
+            self.refresh_button.setEnabled(True)
             return
-        finally:
-            # A 401 switches pages, so update the button only when the dashboard
-            # remains visible.
-            if self.stack.currentWidget() is self.dashboard_page:
-                self.refresh_button.setEnabled(True)
 
         service_state = str(status.get("status", "unknown")).upper()
-        database_state = str(status.get("database", "unknown")).upper()
         self.status_pill.setText("EN LÍNEA" if service_state == "RUNNING" else service_state)
         self.status_pill.setObjectName(
             "statusPill" if service_state == "RUNNING" else "statusWarning"
         )
         self.status_pill.style().unpolish(self.status_pill)
         self.status_pill.style().polish(self.status_pill)
+        if self.dashboard_view is not None:
+            self.dashboard_view.refresh()
+        self.refresh_button.setEnabled(True)
 
-        self.service_value.setText(service_state)
-        self.service_caption.setText(str(status.get("service", "Servicio local")))
-        self.database_value.setText(database_state)
-        self.database_caption.setText(
-            "Base de datos disponible"
-            if database_state == "CONNECTED"
-            else "Revisar conexión de almacenamiento"
-        )
-        self.accounts_value.setText(str(status.get("accounts", "—")))
-        self.sessions_value.setText(str(status.get("active_sessions", "—")))
-        self.identity_label.setText(
-            f"Usuario: {status.get('authenticated_as', self.session.username)}"
-        )
-        self.version_label.setText(f"Versión: {status.get('version', '—')}")
-        self.time_label.setText(
-            f"Hora del servidor: {self._format_server_time(status.get('server_time'))}"
-        )
-        self.dashboard_error.clear()
-
-    @staticmethod
-    def _format_server_time(value: object) -> str:
-        if not isinstance(value, str):
-            return "—"
-        try:
-            parsed = datetime.fromisoformat(value)
-            return parsed.astimezone().strftime("%d/%m/%Y %H:%M:%S")
-        except ValueError:
-            return value
+    def _pin_changed(self) -> None:
+        self._return_to_login("PIN actualizado. Inicia sesión nuevamente.")
 
     def handle_logout(self) -> None:
         token = self.session.access_token if self.session else None
@@ -484,10 +577,7 @@ class DesktopWindow(QMainWindow):
     def _return_to_login(self, message: str) -> None:
         self.refresh_timer.stop()
         self.session = None
-        if self.license_page is not None:
-            self.stack.removeWidget(self.license_page)
-            self.license_page.deleteLater()
-            self.license_page = None
+        self._clear_workspace_views()
         self.pin_input.clear()
         self.login_error.setText(message)
         self.login_status.setText(
@@ -517,7 +607,3 @@ def main() -> None:
         raise SystemExit(1) from exc
     window.show()
     raise SystemExit(app.exec())
-
-
-if __name__ == "__main__":
-    main()
