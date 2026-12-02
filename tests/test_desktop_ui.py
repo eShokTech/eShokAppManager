@@ -281,7 +281,7 @@ def test_license_overview_uses_compact_table_and_live_summary_metrics(
         assert page.overview_metrics["active"].text() == "1"
         assert page.overview_metrics["attention"].text() == "1"
         assert page.overview_metrics["products"].text() == "1"
-        assert page.license_table.isColumnHidden(4)
+        assert not page.license_table.isColumnHidden(4)
         assert page.license_table.isColumnHidden(6)
         assert page.license_table.height() < 220
     finally:
