@@ -84,7 +84,7 @@ def create_public_license_app(
                     "type": "noise", "sequence": sequence,
                     "origin_device_id": origin_device_id,
                 })
-            except (RuntimeError, OSError):
+            except (RuntimeError, OSError, WebSocketDisconnect):
                 stale.append(listener)
         for listener in stale:
             app.state.lectura_listeners.get(license_id, set()).discard(listener)
@@ -223,6 +223,10 @@ def create_public_license_app(
         registered_license = None
         try:
             credentials = await websocket.receive_json()
+            if not isinstance(credentials, dict):
+                raise LicenseAuthorityError(
+                    401, "INVALID_ACTIVATION", "El primer mensaje debe contener las credenciales."
+                )
             device = lectura.authorize_device(
                 str(credentials.get("activation_token", "")),
                 str(credentials.get("installation_id", "")),
@@ -242,6 +246,12 @@ def create_public_license_app(
                 "type": "error", "code": exc.code, "message": exc.message,
             })
             await websocket.close(code=4401)
+        except (ValueError, TypeError):
+            await websocket.send_json({
+                "type": "error", "code": "INVALID_MESSAGE",
+                "message": "El primer mensaje debe ser JSON con credenciales válidas.",
+            })
+            await websocket.close(code=4400)
         finally:
             if registered_license is not None:
                 app.state.lectura_listeners.get(registered_license, set()).discard(websocket)
