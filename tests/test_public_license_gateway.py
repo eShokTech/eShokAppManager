@@ -7,9 +7,8 @@ from fastapi.testclient import TestClient
 
 from eshok_app_manager.config import Settings
 from eshok_app_manager.database import initialize
-from eshok_app_manager.enterprise_licensing import EnterpriseLicenseService
 from eshok_app_manager.key_store import Ed25519KeyStore
-from eshok_app_manager.licensing import LicenseAuthority, canonical_document, verify_signed_document
+from eshok_app_manager.licensing import LicenseAuthority, canonical_document
 from eshok_app_manager.public_license_gateway import create_public_license_app
 
 
