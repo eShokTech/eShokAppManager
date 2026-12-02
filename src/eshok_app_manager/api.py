@@ -41,7 +41,9 @@ class ProductCreateRequest(BaseModel):
 
 class LicenseCreateRequest(BaseModel):
     product_code: str = Field(min_length=2, max_length=64)
-    subject: str = Field(min_length=1, max_length=160)
+    subject: str = Field(default="Sin etiqueta", max_length=160)
+    sale_note: str = Field(default="", max_length=2000)
+    payment_confirmed: bool = False
     max_activations: int = Field(default=1, ge=1, le=100)
     permissions: list[str] = Field(default_factory=lambda: ["use", "updates"], max_length=50)
     not_before: datetime | None = None
@@ -452,6 +454,11 @@ def create_app(
         account: dict[str, Any] = Depends(administrator),  # noqa: B008
     ) -> dict[str, Any]:
         try:
+            if not payload.payment_confirmed:
+                raise HTTPException(
+                    status_code=422,
+                    detail="Debes confirmar que recibiste el pago antes de emitir la licencia.",
+                )
             if payload.not_before is not None:
                 iso(payload.not_before)
             if payload.expires_at is not None:
@@ -466,6 +473,8 @@ def create_app(
                 account["username"],
                 payload.branch_limit,
                 payload.devices_per_branch,
+                payload.sale_note,
+                payload.payment_confirmed,
             )
         except LicenseAuthorityError as exc:
             raise authority_error(exc) from exc
@@ -659,23 +668,23 @@ def create_app(
         payload: RevealLicenseKeyRequest,
         account: dict[str, Any] = Depends(administrator),  # noqa: B008
     ) -> dict[str, Any]:
+        pin_valid = False
         with database(config.database_path) as connection:
             row = connection.execute(
                 "SELECT pin_hash FROM accounts WHERE id = ?",
                 (account["id"],),
             ).fetchone()
-            if row is None or not verify_pin(row["pin_hash"], payload.pin):
-                try:
-                    app.state.license_authority._event(
-                        connection,
-                        license_id,
-                        "license.key_reveal_denied",
-                        account["username"],
-                        {"reason": "incorrect_pin"},
-                    )
-                except Exception:
-                    pass
-                raise HTTPException(status_code=401, detail="El PIN administrativo es incorrecto.")
+            pin_valid = row is not None and verify_pin(row["pin_hash"], payload.pin)
+            if not pin_valid:
+                app.state.license_authority._event(
+                    connection,
+                    license_id,
+                    "license.key_reveal_denied",
+                    account["username"],
+                    {"reason": "incorrect_pin"},
+                )
+        if not pin_valid:
+            raise HTTPException(status_code=401, detail="El PIN administrativo es incorrecto.")
         try:
             return app.state.license_authority.reveal_license_key(
                 license_id,
