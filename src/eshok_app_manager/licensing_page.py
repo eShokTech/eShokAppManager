@@ -17,7 +17,6 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
-    QInputDialog,
     QMessageBox,
     QPushButton,
     QScrollArea,
@@ -550,8 +549,15 @@ class LicenseManagerPage(QWidget):
         details_layout.addWidget(self.events_table)
 
         details_actions = QHBoxLayout()
+        self.reveal_key_pin_input = QLineEdit()
+        self.reveal_key_pin_input.setMaxLength(6)
+        self.reveal_key_pin_input.setEchoMode(QLineEdit.EchoMode.Password)
+        self.reveal_key_pin_input.setPlaceholderText("PIN de administrador")
+        self.reveal_key_pin_input.setFixedWidth(190)
+        self.reveal_key_pin_input.setInputMethodHints(Qt.InputMethodHint.ImhDigitsOnly)
         self.reveal_key_button = QPushButton("Consultar número de serie")
         self.reveal_key_button.clicked.connect(self.reveal_selected_license_key)
+        details_actions.addWidget(self.reveal_key_pin_input)
         details_actions.addWidget(self.reveal_key_button)
         details_actions.addStretch(1)
         details_layout.addLayout(details_actions)
@@ -565,6 +571,29 @@ class LicenseManagerPage(QWidget):
         )
         self.details_panel.hide()
         layout.addWidget(self.details_panel)
+
+        self.pending_inline_action: tuple[str, str, str] | None = None
+        self.inline_action_panel, inline_action_layout = self._card("Confirmar acción")
+        self.inline_action_description = QLabel("")
+        self.inline_action_description.setObjectName("mutedText")
+        self.inline_action_description.setWordWrap(True)
+        self.inline_action_reason_input = QLineEdit()
+        self.inline_action_reason_input.setMaxLength(500)
+        self.inline_action_reason_input.setPlaceholderText("Motivo (mínimo cinco caracteres)")
+        inline_action_layout.addWidget(self.inline_action_description)
+        inline_action_layout.addWidget(self.inline_action_reason_input)
+        inline_action_buttons = QHBoxLayout()
+        inline_action_buttons.addStretch(1)
+        cancel_inline_action = QPushButton("Cancelar")
+        cancel_inline_action.clicked.connect(self.cancel_inline_action)
+        self.inline_action_confirm_button = QPushButton("Confirmar")
+        self.inline_action_confirm_button.setObjectName("primaryButton")
+        self.inline_action_confirm_button.clicked.connect(self.confirm_inline_action)
+        inline_action_buttons.addWidget(cancel_inline_action)
+        inline_action_buttons.addWidget(self.inline_action_confirm_button)
+        inline_action_layout.addLayout(inline_action_buttons)
+        self.inline_action_panel.hide()
+        layout.addWidget(self.inline_action_panel)
 
         self.renew_panel, renew_layout = self._card("Renovar licencia")
         renew_row = QHBoxLayout()
@@ -855,6 +884,7 @@ class LicenseManagerPage(QWidget):
         self.delete_blocked_button.setEnabled(bool(blocked))
         if not enabled:
             self.details_panel.hide()
+            self.inline_action_panel.hide()
             self.reissue_panel.hide()
             self.renew_panel.hide()
             self.revoke_panel.hide()
@@ -1221,39 +1251,16 @@ class LicenseManagerPage(QWidget):
         )
         if branch is None or branch.get("role") == "primary":
             self._set_feedback(
-                "La sucursal principal no se puede deshabilitar desde esta acción. Revoca el equipo principal o la licencia completa.",
+                "La sucursal principal está protegida. Libera un dispositivo o bloquea la licencia empresarial completa.",
                 error=True,
             )
             return
-        reason, accepted = QInputDialog.getText(
-            self,
-            "Motivo de liberación",
-            f"Motivo para liberar {branch.get('name', 'la sucursal')}:",
+        self.begin_inline_action(
+            "branch",
+            str(branch_id),
+            str(branch.get("name", "la sucursal")),
+            "Escribe el motivo. Se deshabilitará la sucursal y se revocarán sus dispositivos e invitaciones pendientes.",
         )
-        if not accepted:
-            return
-        if len(reason.strip()) < 5:
-            self._set_feedback("El motivo debe tener al menos cinco caracteres.", error=True)
-            return
-        confirmation = QMessageBox.question(
-            self,
-            "Confirmar liberación",
-            f"Se deshabilitará {branch.get('name', 'la sucursal')} y se revocarán sus dispositivos e invitaciones pendientes. ¿Continuar?",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
-        )
-        if confirmation != QMessageBox.StandardButton.Yes:
-            return
-        try:
-            self.client.revoke_enterprise_branch(
-                self.token, self.current_license_id, str(branch_id), reason.strip()
-            )
-        except APIError as exc:
-            self._set_feedback(str(exc), error=True)
-            return
-        self.refresh_all(silent=True)
-        self.show_license_details()
-        self._set_feedback("Sucursal deshabilitada y sus autorizaciones revocadas.")
 
     def revoke_selected_enterprise_device(self) -> None:
         branch_row = self.branch_table.currentRow()
@@ -1265,51 +1272,23 @@ class LicenseManagerPage(QWidget):
         device_label = device_item.text() if device_item else "dispositivo"
         if not device_id:
             return
-        reason, accepted = QInputDialog.getText(
-            self,
-            "Motivo de liberación",
-            f"Motivo para liberar {device_label}:",
+        self.begin_inline_action(
+            "device",
+            str(device_id),
+            device_label,
+            "Escribe el motivo. El dispositivo perderá esta autorización y tendrá que volver a incorporarse para usar la licencia.",
         )
-        if not accepted:
-            return
-        if len(reason.strip()) < 5:
-            self._set_feedback("El motivo debe tener al menos cinco caracteres.", error=True)
-            return
-        confirmation = QMessageBox.question(
-            self,
-            "Confirmar liberación",
-            f"Se revocará la autorización de {device_label}. El equipo deberá activarse nuevamente para volver a usar la licencia. ¿Continuar?",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
-        )
-        if confirmation != QMessageBox.StandardButton.Yes:
-            return
-        try:
-            self.client.revoke_enterprise_device(
-                self.token, self.current_license_id, str(device_id), reason.strip()
-            )
-        except APIError as exc:
-            self._set_feedback(str(exc), error=True)
-            return
-        self.refresh_all(silent=True)
-        self.show_license_details()
-        self._set_feedback("Dispositivo revocado correctamente.")
 
     def reveal_selected_license_key(self) -> None:
         selected = self.selected_license()
         if selected is None:
             return
-        pin, accepted = QInputDialog.getText(
-            self,
-            "Consultar número de serie",
-            "Confirma tu PIN de administrador para revelar esta clave:",
-            QLineEdit.EchoMode.Password,
-        )
-        if not accepted:
-            return
+        pin = self.reveal_key_pin_input.text().strip()
         if len(pin) != 6 or not pin.isdigit():
-            self._set_feedback("El PIN debe contener exactamente seis dígitos.", error=True)
+            self._set_feedback("Introduce tu PIN de administrador de seis dígitos.", error=True)
+            self.reveal_key_pin_input.setFocus()
             return
+        self.reveal_key_button.setEnabled(False)
         try:
             result = self.client.reveal_license_key(
                 self.token,
@@ -1332,14 +1311,39 @@ class LicenseManagerPage(QWidget):
                 return
             self._set_feedback(str(exc), error=True)
             return
+        finally:
+            self.reveal_key_button.setEnabled(True)
         serial = result.get("license_key")
         if not isinstance(serial, str) or not serial:
             self._set_feedback("App Manager no devolvió un número de serie.", error=True)
             return
+        self.reveal_key_pin_input.clear()
         self.activation_code_input.setText(format_license_key(serial))
         self.activation_copy_status.clear()
         self.activation_panel.show()
         self._set_feedback("Número de serie consultado. La acción quedó registrada en auditoría.")
+
+    def begin_inline_action(
+        self,
+        action: str,
+        target_id: str,
+        target_label: str,
+        description: str,
+    ) -> None:
+        self.pending_inline_action = (action, target_id, target_label)
+        self.inline_action_description.setText(description)
+        self.inline_action_reason_input.clear()
+        self.inline_action_confirm_button.setText(
+            "Confirmar liberación" if action in {"release", "branch", "device"}
+            else "Confirmar eliminación"
+        )
+        self.inline_action_panel.show()
+        self.inline_action_reason_input.setFocus()
+
+    def cancel_inline_action(self) -> None:
+        self.pending_inline_action = None
+        self.inline_action_reason_input.clear()
+        self.inline_action_panel.hide()
 
     def release_selected(self) -> None:
         selected = self.selected_license()
@@ -1351,37 +1355,11 @@ class LicenseManagerPage(QWidget):
                 "Selecciona una sucursal secundaria o un dispositivo en los detalles para liberar solo ese acceso."
             )
             return
-        reason, accepted = QInputDialog.getText(
-            self,
-            "Liberar licencia",
-            "Motivo para liberar la vinculación:",
-        )
-        if not accepted:
-            return
-        if len(reason.strip()) < 5:
-            self._set_feedback("El motivo debe tener al menos cinco caracteres.", error=True)
-            return
-        confirmation = QMessageBox.question(
-            self,
-            "Confirmar liberación",
-            "Se eliminarán las activaciones actuales. La clave podrá activarse nuevamente en otro equipo. ¿Continuar?",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
-        )
-        if confirmation != QMessageBox.StandardButton.Yes:
-            return
-        try:
-            result = self.client.release_license(
-                self.token,
-                str(selected["id"]),
-                reason.strip(),
-            )
-        except APIError as exc:
-            self._set_feedback(str(exc), error=True)
-            return
-        self.refresh_all(silent=True)
-        self._set_feedback(
-            f"Licencia liberada. Se liberaron {result.get('released_activations', 0)} activaciones."
+        self.begin_inline_action(
+            "release",
+            str(selected["id"]),
+            str(selected.get("subject") or "Sin etiqueta"),
+            "Escribe el motivo. Se liberarán las activaciones actuales y la clave podrá usarse en otro equipo.",
         )
 
     def delete_selected(self) -> None:
@@ -1389,38 +1367,91 @@ class LicenseManagerPage(QWidget):
         if selected is None or selected.get("status") != "revoked":
             self._set_feedback("Solo se pueden eliminar licencias bloqueadas.", error=True)
             return
-        confirmation = QMessageBox.question(
+        self.begin_inline_action(
+            "delete",
+            str(selected["id"]),
+            str(selected.get("subject") or "Sin etiqueta"),
+            "Esta licencia bloqueada se eliminará permanentemente. El evento de auditoría conservará su referencia y el motivo.",
+        )
+
+    def confirm_inline_action(self) -> None:
+        pending = self.pending_inline_action
+        if pending is None:
+            return
+        action, target_id, target_label = pending
+        reason = self.inline_action_reason_input.text().strip()
+        if len(reason) < 5:
+            self._set_feedback("El motivo debe tener al menos cinco caracteres.", error=True)
+            self.inline_action_reason_input.setFocus()
+            return
+
+        confirmations = {
+            "release": (
+                "Confirmar liberación",
+                f"Se liberarán las activaciones de {target_label}. ¿Continuar?",
+            ),
+            "branch": (
+                "Confirmar liberación de sucursal",
+                f"Se deshabilitará {target_label} y se revocarán sus dispositivos e invitaciones. ¿Continuar?",
+            ),
+            "device": (
+                "Confirmar liberación de dispositivo",
+                f"Se revocará la autorización de {target_label}. ¿Continuar?",
+            ),
+            "delete": (
+                "Eliminar licencia bloqueada",
+                f"Se eliminará permanentemente la licencia de {target_label}. La auditoría conservará el registro. ¿Continuar?",
+            ),
+        }
+        title, message = confirmations[action]
+        answer = QMessageBox.question(
             self,
-            "Eliminar licencia bloqueada",
-            f"Se eliminará permanentemente la licencia de {selected.get('subject') or 'Sin etiqueta'}. "
-            "La auditoría conservará el registro de eliminación. ¿Continuar?",
+            title,
+            message,
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
-        if confirmation != QMessageBox.StandardButton.Yes:
+        if answer != QMessageBox.StandardButton.Yes:
             return
-        reason, accepted = QInputDialog.getText(
-            self,
-            "Motivo de eliminación",
-            "Motivo (mínimo cinco caracteres):",
-        )
-        if not accepted:
-            return
-        if len(reason.strip()) < 5:
-            self._set_feedback("El motivo debe tener al menos cinco caracteres.", error=True)
-            return
+
+        self.inline_action_confirm_button.setEnabled(False)
         try:
-            self.client.delete_license(
-                self.token,
-                str(selected["id"]),
-                reason.strip(),
-            )
+            if action == "release":
+                result = self.client.release_license(self.token, target_id, reason)
+                feedback = (
+                    f"Licencia liberada. Se liberaron "
+                    f"{result.get('released_activations', 0)} activaciones."
+                )
+            elif action == "branch":
+                if not self.current_license_id:
+                    raise APIError("No hay una licencia seleccionada.")
+                self.client.revoke_enterprise_branch(
+                    self.token, self.current_license_id, target_id, reason
+                )
+                feedback = "Sucursal liberada; sus equipos e invitaciones quedaron revocados."
+            elif action == "device":
+                if not self.current_license_id:
+                    raise APIError("No hay una licencia seleccionada.")
+                self.client.revoke_enterprise_device(
+                    self.token, self.current_license_id, target_id, reason
+                )
+                feedback = "Dispositivo liberado correctamente."
+            else:
+                self.client.delete_license(self.token, target_id, reason)
+                feedback = "Licencia bloqueada eliminada. El evento permanece en auditoría."
         except APIError as exc:
             self._set_feedback(str(exc), error=True)
             return
+        finally:
+            self.inline_action_confirm_button.setEnabled(True)
+
+        self.cancel_inline_action()
         self.refresh_all(silent=True)
-        self.details_panel.hide()
-        self._set_feedback("Licencia bloqueada eliminada. El evento permanece en auditoría.")
+        if action in {"branch", "device"}:
+            self.show_license_details()
+        else:
+            self.details_panel.hide()
+        self._set_feedback(feedback)
 
     def copy_license_id(self) -> None:
         license_id = self.detail_labels["license_id"].text().strip()
