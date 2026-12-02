@@ -513,6 +513,7 @@ class DesktopWindow(QMainWindow):
             self._build_workspace_views()
             self.stack.setCurrentWidget(self.workspace_page)
             self.refresh_timer.start()
+            self.refresh_dashboard()
 
     def refresh_current_page(self) -> None:
         if self.current_section == "dashboard":
