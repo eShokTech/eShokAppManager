@@ -666,7 +666,7 @@ def test_license_key_can_be_revealed_after_pin_reauthentication_and_is_audited(
         json={"pin": "000000"},
     )
     assert wrong_pin.status_code == 401
-    events = client.get(f"/api/v1/admin/events?limit=20", headers=headers).json()
+    events = client.get("/api/v1/admin/events?limit=20", headers=headers).json()
     assert any(item["event_type"] == "license.key_reveal_denied" for item in events)
 
     revealed = client.post(
