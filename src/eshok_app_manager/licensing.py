@@ -61,8 +61,7 @@ def activation_code_hashes(value: str) -> tuple[str, ...]:
     if not raw:
         return ()
     compact = re.sub(r"[-\s]", "", raw).upper()
-    if compact.startswith("ESHK"):
-        compact = compact[4:]
+    compact = compact.removeprefix("ESHK")
     if _LICENSE_KEY_PATTERN.fullmatch(compact):
         return (hashlib.sha256(compact.encode("ascii")).hexdigest(),)
     # Preserve the exact hash for older EAM1 and pre-prefix keys already issued.
