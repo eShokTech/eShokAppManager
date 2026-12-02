@@ -80,6 +80,7 @@ def issue_license(
         "branch_limit": branch_limit,
         "devices_per_branch": devices_per_branch or max_activations,
         "permissions": ["use", "updates"],
+        "payment_confirmed": True,
     }
     if expires_at is not None:
         payload["expires_at"] = expires_at.isoformat()
@@ -604,3 +605,157 @@ def test_primary_license_does_not_automatically_recover_multiple_active_devices(
     )
     assert ambiguous.status_code == 409
     assert ambiguous.json()["detail"]["code"] == "PRIMARY_DEVICE_RECOVERY_AMBIGUOUS"
+
+
+
+def test_license_issuance_requires_payment_confirmation(licensing_client):
+    client, headers, _key_store, _settings = licensing_client
+    create_product(client, headers)
+
+    rejected = client.post(
+        "/api/v1/licenses",
+        headers=headers,
+        json={
+            "product_code": "eshokfix",
+            "subject": "Cliente sin pago",
+            "permissions": ["use", "updates"],
+        },
+    )
+    assert rejected.status_code == 422
+    assert "confirmar que recibiste el pago" in rejected.json()["detail"]
+
+    accepted = issue_license(client, headers)
+    assert accepted["payment_confirmed"] is True
+    assert accepted["payment_confirmed_by"] == "owner"
+
+
+def test_sale_note_and_payment_confirmation_are_preserved(licensing_client):
+    client, headers, _key_store, _settings = licensing_client
+    create_product(client, headers)
+    payload = {
+        "product_code": "eshokfix",
+        "subject": "Taller Demo",
+        "sale_note": "Pago en efectivo, recibo 1042",
+        "payment_confirmed": True,
+        "permissions": ["use", "updates"],
+        "branch_limit": 2,
+        "devices_per_branch": 2,
+    }
+    created = client.post("/api/v1/licenses", headers=headers, json=payload)
+    assert created.status_code == 201, created.text
+    assert created.json()["sale_note"] == "Pago en efectivo, recibo 1042"
+    assert created.json()["payment_confirmed"] is True
+
+    listed = client.get("/api/v1/licenses", headers=headers)
+    row = next(item for item in listed.json() if item["id"] == created.json()["id"])
+    assert row["sale_note"] == "Pago en efectivo, recibo 1042"
+    assert row["payment_confirmed"] is True
+
+
+def test_license_key_can_be_revealed_after_pin_reauthentication_and_is_audited(
+    licensing_client,
+):
+    client, headers, _key_store, _settings = licensing_client
+    create_product(client, headers)
+    issued = issue_license(client, headers)
+    license_id = issued["id"]
+
+    wrong_pin = client.post(
+        f"/api/v1/licenses/{license_id}/reveal-key",
+        headers=headers,
+        json={"pin": "000000"},
+    )
+    assert wrong_pin.status_code == 401
+    events = client.get(f"/api/v1/admin/events?limit=20", headers=headers).json()
+    assert any(item["event_type"] == "license.key_reveal_denied" for item in events)
+
+    revealed = client.post(
+        f"/api/v1/licenses/{license_id}/reveal-key",
+        headers=headers,
+        json={"pin": "123456"},
+    )
+    assert revealed.status_code == 200, revealed.text
+    assert revealed.json()["license_key"] == issued["license_key"]
+    events = client.get("/api/v1/admin/events?limit=20", headers=headers).json()
+    assert any(item["event_type"] == "license.key_revealed" for item in events)
+
+
+def test_legacy_license_without_ciphertext_cannot_recover_key_but_can_rotate(
+    licensing_client,
+):
+    client, headers, _key_store, settings = licensing_client
+    create_product(client, headers)
+    issued = issue_license(client, headers)
+    with database(settings.database_path) as connection:
+        connection.execute(
+            "UPDATE licenses SET license_code_ciphertext = NULL WHERE id = ?",
+            (issued["id"],),
+        )
+
+    reveal = client.post(
+        f"/api/v1/licenses/{issued['id']}/reveal-key",
+        headers=headers,
+        json={"pin": "123456"},
+    )
+    assert reveal.status_code == 409
+    assert reveal.json()["detail"]["code"] == "SERIAL_NOT_RECOVERABLE"
+
+    rotated = client.post(
+        f"/api/v1/licenses/{issued['id']}/reissue-key",
+        headers=headers,
+        json={},
+    )
+    assert rotated.status_code == 200
+    assert rotated.json()["license_key"].startswith("ESHK-")
+
+
+def test_generic_license_can_be_released_and_only_revoked_licenses_can_be_deleted(
+    licensing_client,
+):
+    client, headers, _key_store, _settings = licensing_client
+    create_product(client, headers, code="genericapp")
+    issued = issue_license(
+        client,
+        headers,
+        product_code="genericapp",
+        max_activations=2,
+    )
+    activation = activate(client, issued, "workstation-01")
+    assert activation.status_code == 200
+
+    release = client.post(
+        f"/api/v1/licenses/{issued['id']}/release",
+        headers=headers,
+        json={"reason": "Cambio de computadora autorizado"},
+    )
+    assert release.status_code == 200, release.text
+    assert release.json()["released_activations"] == 1
+    assert release.json()["active_activations"] == 0
+
+    not_revoked = client.delete(
+        f"/api/v1/licenses/{issued['id']}",
+        headers=headers,
+        json={"confirm": True, "reason": "Limpieza administrativa"},
+    )
+    assert not_revoked.status_code == 409
+
+    revoked = client.post(
+        f"/api/v1/licenses/{issued['id']}/revoke",
+        headers=headers,
+        json={"reason": "Solicitud del titular"},
+    )
+    assert revoked.status_code == 200
+
+    deleted = client.delete(
+        f"/api/v1/licenses/{issued['id']}",
+        headers=headers,
+        json={"confirm": True, "reason": "Eliminación autorizada"},
+    )
+    assert deleted.status_code == 204
+
+    events = client.get("/api/v1/admin/events?limit=50", headers=headers).json()
+    assert any(
+        item["event_type"] == "license.deleted"
+        and item["details"].get("deleted_license_id") == issued["id"]
+        for item in events
+    )
