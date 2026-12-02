@@ -990,8 +990,8 @@ class LicenseManagerPage(QWidget):
         except APIError as exc:
             self._set_feedback(str(exc), error=True)
             return
-        self.show_license_details()
         self.refresh_all(silent=True)
+        self.show_license_details()
         self._set_feedback("Sucursal deshabilitada y sus autorizaciones revocadas.")
 
     def revoke_selected_enterprise_device(self) -> None:
@@ -1022,8 +1022,8 @@ class LicenseManagerPage(QWidget):
         except APIError as exc:
             self._set_feedback(str(exc), error=True)
             return
-        self.show_license_details()
         self.refresh_all(silent=True)
+        self.show_license_details()
         self._set_feedback("Dispositivo revocado correctamente.")
 
     def copy_license_id(self) -> None:
