@@ -54,6 +54,7 @@ CREATE TABLE IF NOT EXISTS licenses (
     id TEXT PRIMARY KEY,
     product_id TEXT NOT NULL REFERENCES products(id) ON DELETE RESTRICT,
     license_code_hash TEXT NOT NULL UNIQUE,
+    license_code_ciphertext TEXT,
     subject TEXT NOT NULL,
     max_activations INTEGER NOT NULL CHECK (max_activations BETWEEN 1 AND 100),
     permissions_json TEXT NOT NULL,
@@ -183,6 +184,10 @@ def initialize(path: Path) -> None:
             connection.execute(
                 "ALTER TABLE licenses ADD COLUMN devices_per_branch INTEGER NOT NULL DEFAULT 1"
             )
+        if "license_code_ciphertext" not in license_columns:
+            connection.execute(
+                "ALTER TABLE licenses ADD COLUMN license_code_ciphertext TEXT"
+            )
         connection.executescript(ENTERPRISE_LICENSE_SCHEMA)
 
         applied_at = datetime.now(UTC).isoformat()
@@ -198,7 +203,11 @@ def initialize(path: Path) -> None:
             "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (3, ?)",
             (applied_at,),
         )
-        connection.execute("PRAGMA user_version = 3")
+        connection.execute(
+            "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (4, ?)",
+            (applied_at,),
+        )
+        connection.execute("PRAGMA user_version = 4")
         connection.commit()
     finally:
         connection.close()
