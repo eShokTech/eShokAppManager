@@ -271,6 +271,7 @@ def test_expired_license_cannot_be_activated_and_can_be_renewed(licensing_client
     issued = issue_license(
         client,
         headers,
+        product_code="genericapp",
         not_before=now - timedelta(days=3),
         expires_at=now - timedelta(days=1),
     )
@@ -457,7 +458,7 @@ def test_reissuing_commercial_key_invalidates_old_key_but_keeps_active_devices(l
     new_key_activation = client.post(
         "/api/v1/licenses/activate",
         json={
-            "product_code": "eshokfix",
+            "product_code": "genericapp",
             "license_key": new_key,
             "installation_id": "install-new-key",
         },
