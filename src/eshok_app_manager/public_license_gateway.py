@@ -201,12 +201,19 @@ def create_public_license_app(
     @app.post("/api/v1/lectura/changes")
     def lectura_pull(payload: dict[str, object]) -> dict[str, object]:
         try:
+            after = int(payload.get("after", 0))
+            limit = int(payload.get("limit", 200))
             return lectura.pull_changes(
                 str(payload.get("activation_token", "")),
                 str(payload.get("installation_id", "")),
-                after=int(payload.get("after", 0)),
-                limit=int(payload.get("limit", 200)),
+                after=after,
+                limit=limit,
             )
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(
+                status_code=422,
+                detail={"code": "INVALID_CURSOR", "message": "El cursor y el límite deben ser enteros."},
+            ) from exc
         except LicenseAuthorityError as exc:
             raise raise_authority_error(exc) from exc
 
