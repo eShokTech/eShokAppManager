@@ -71,9 +71,16 @@ class LecturaService:
                 422, "INVALID_OPERATION_ID", "La operación necesita un identificador UUID válido."
             ) from exc
 
-        entity_type = str(operation.get("entity_type", "")).strip().lower()
-        entity_id = str(operation.get("entity_id", "")).strip()
-        action = str(operation.get("action", "")).strip().lower()
+        raw_entity_type = operation.get("entity_type", "")
+        raw_entity_id = operation.get("entity_id", "")
+        raw_action = operation.get("action", "")
+        if not all(isinstance(value, str) for value in (raw_entity_type, raw_entity_id, raw_action)):
+            raise LicenseAuthorityError(
+                422, "INVALID_ENTITY", "El tipo, identificador y acción deben ser texto."
+            )
+        entity_type = raw_entity_type.strip().lower()
+        entity_id = raw_entity_id.strip()
+        action = raw_action.strip().lower()
         if not ENTITY_TYPE.fullmatch(entity_type) or not entity_id or len(entity_id) > 160:
             raise LicenseAuthorityError(
                 422, "INVALID_ENTITY", "El tipo o identificador del registro no es válido."
@@ -115,11 +122,26 @@ class LecturaService:
         with database(self.database_path) as connection:
             connection.execute("BEGIN IMMEDIATE")
             existing = connection.execute(
-                """SELECT sequence FROM lectura_operations
+                """SELECT sequence, device_id, entity_type, entity_id, action,
+                          payload_json, base_sequence
+                   FROM lectura_operations
                    WHERE license_id = ? AND operation_id = ?""",
                 (device["license_id"], operation_id),
             ).fetchone()
             if existing:
+                same_operation = (
+                    existing["device_id"] == device["id"]
+                    and existing["entity_type"] == entity_type
+                    and existing["entity_id"] == entity_id
+                    and existing["action"] == action
+                    and existing["payload_json"] == payload_json
+                    and int(existing["base_sequence"]) == base_sequence
+                )
+                if not same_operation:
+                    raise LicenseAuthorityError(
+                        409, "OPERATION_ID_REUSED",
+                        "El identificador de operación ya pertenece a otra operación.",
+                    )
                 return {
                     "sequence": int(existing["sequence"]), "duplicate": True,
                     "license_id": device["license_id"], "device_id": device["id"],
