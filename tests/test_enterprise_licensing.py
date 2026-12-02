@@ -6,6 +6,7 @@ from eshok_app_manager.api import create_app, create_owner
 from eshok_app_manager.config import Settings
 from eshok_app_manager.key_store import Ed25519KeyStore
 from eshok_app_manager.security import hash_pin
+from eshok_app_manager.enterprise_licensing import public_gateway_url
 
 
 class TestProtector:
@@ -208,6 +209,138 @@ def test_enterprise_device_limit_invitation_expiration_and_online_validation(tmp
     assert wrong_device.status_code == 403
     assert wrong_device.json()["detail"]["code"] == "INSTALLATION_MISMATCH"
     client.close()
+
+
+def test_primary_only_invites_and_primary_branch_cannot_be_disabled(tmp_path):
+    client, _settings = _setup(tmp_path)
+    headers, issued = _issue(client, branch_limit=2, devices_per_branch=2)
+
+    primary = client.post(
+        "/api/v1/licenses/activate-primary",
+        json={
+            "product_code": "eshokfix",
+            "license_key": issued["license_key"],
+            "installation_id": "primary-role-device",
+            "device_label": "Principal",
+        },
+    )
+    assert primary.status_code == 200, primary.text
+    primary_data = primary.json()
+
+    branch_invitation = client.post(
+        "/api/v1/licenses/invitations",
+        json={
+            "activation_token": primary_data["activation_token"],
+            "branch_name": "Sucursal secundaria",
+        },
+    )
+    assert branch_invitation.status_code == 200, branch_invitation.text
+    branch_id = branch_invitation.json()["branch_id"]
+
+    joined = client.post(
+        "/api/v1/licenses/join",
+        json={
+            "invitation_code": branch_invitation.json()["invitation_code"],
+            "installation_id": "secondary-role-device",
+            "device_label": "Sucursal secundaria",
+        },
+    )
+    assert joined.status_code == 200, joined.text
+
+    denied_invitation = client.post(
+        "/api/v1/licenses/invitations",
+        json={
+            "activation_token": joined.json()["activation_token"],
+            "branch_name": "Sucursal no autorizada",
+        },
+    )
+    assert denied_invitation.status_code == 403
+    assert denied_invitation.json()["detail"]["code"] == "PRIMARY_DEVICE_REQUIRED"
+
+    primary_branch_id = primary_data["lease"]["payload"]["branch_id"]
+    protected = client.post(
+        f"/api/v1/licenses/{issued['id']}/branches/{primary_branch_id}/revoke",
+        headers=headers,
+        json={},
+    )
+    assert protected.status_code == 409
+    assert protected.json()["detail"]["code"] == "PRIMARY_BRANCH_PROTECTED"
+
+    revoked_secondary = client.post(
+        f"/api/v1/licenses/{issued['id']}/branches/{branch_id}/revoke",
+        headers=headers,
+        json={},
+    )
+    assert revoked_secondary.status_code == 204
+    client.close()
+
+
+def test_license_revocation_cascades_to_enterprise_topology(tmp_path):
+    client, _settings = _setup(tmp_path)
+    headers, issued = _issue(client, branch_limit=2, devices_per_branch=2)
+    primary = client.post(
+        "/api/v1/licenses/activate-primary",
+        json={
+            "product_code": "eshokfix",
+            "license_key": issued["license_key"],
+            "installation_id": "revoke-primary",
+            "device_label": "Principal",
+        },
+    )
+    assert primary.status_code == 200, primary.text
+    invitation = client.post(
+        "/api/v1/licenses/invitations",
+        json={
+            "activation_token": primary.json()["activation_token"],
+            "branch_name": "Sucursal a revocar",
+        },
+    )
+    assert invitation.status_code == 200, invitation.text
+
+    revoked = client.post(
+        f"/api/v1/licenses/{issued['id']}/revoke",
+        headers=headers,
+        json={"reason": "Cierre de empresa"},
+    )
+    assert revoked.status_code == 200, revoked.text
+    details = client.get(
+        f"/api/v1/licenses/{issued['id']}",
+        headers=headers,
+    )
+    assert details.status_code == 200
+    assert details.json()["active_devices"] == 0
+    assert details.json()["active_branches"] == 0
+    assert all(
+        branch["status"] == "disabled"
+        for branch in details.json()["enterprise_branches"]
+    )
+    assert all(
+        device["revoked_at"] is not None
+        for branch in details.json()["enterprise_branches"]
+        for device in branch["devices"]
+    )
+    assert all(
+        invite["revoked_at"] is not None
+        for branch in details.json()["enterprise_branches"]
+        for invite in branch["invitations"]
+        if invite["used_at"] is None
+    )
+    client.close()
+
+
+def test_public_gateway_url_requires_clean_https_address(tmp_path):
+    url_file = tmp_path / "public_license_gateway_url.txt"
+    url_file.write_text(
+        "\ufeffhttps://example-tunnel.trycloudflare.com\n",
+        encoding="utf-8",
+    )
+    assert public_gateway_url(tmp_path) == "https://example-tunnel.trycloudflare.com"
+
+    url_file.write_text("http://example-tunnel.trycloudflare.com", encoding="utf-8")
+    assert public_gateway_url(tmp_path) is None
+
+    url_file.write_text("https://example.com/path", encoding="utf-8")
+    assert public_gateway_url(tmp_path) is None
 
 
 def test_enterprise_license_key_requires_prefix_and_rejects_over_capacity(tmp_path):
