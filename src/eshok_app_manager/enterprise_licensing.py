@@ -681,6 +681,11 @@ class EnterpriseLicenseService:
                     409, "PRIMARY_DEVICE_REQUIRED",
                     "La licencia todavía no tiene un dispositivo principal activo.",
                 )
+            if not primary["approval_pin_hash"]:
+                raise LicenseAuthorityError(
+                    409, "APPROVAL_PIN_NOT_CONFIGURED",
+                    "El dispositivo principal debe configurar su PIN antes de aceptar nuevos equipos.",
+                )
 
             duplicate = connection.execute(
                 """SELECT id FROM license_devices
@@ -828,13 +833,13 @@ class EnterpriseLicenseService:
             })
         return result
 
-    def _verify_primary_approval_pin(self, connection, primary, request) -> None:
+    def _verify_primary_approval_pin(self, connection, primary, request, approval_pin: str) -> None:
         if not primary["approval_pin_hash"]:
             raise LicenseAuthorityError(
                 409, "APPROVAL_PIN_NOT_CONFIGURED",
                 "El dispositivo principal todavía no configuró su PIN de aprobación.",
             )
-        if verify_pin(primary["approval_pin_hash"], request.approval_pin):
+        if verify_pin(primary["approval_pin_hash"], approval_pin):
             return
         attempts = int(
             connection.execute(
@@ -892,7 +897,7 @@ class EnterpriseLicenseService:
                     409, "ACCESS_REQUEST_NOT_PENDING",
                     "La solicitud ya no está pendiente o venció.",
                 )
-            self._verify_primary_approval_pin(connection, primary, request)
+            self._verify_primary_approval_pin(connection, primary, request, approval_pin)
 
             branch = connection.execute(
                 """SELECT * FROM license_branches
@@ -991,7 +996,7 @@ class EnterpriseLicenseService:
                     409, "ACCESS_REQUEST_NOT_PENDING",
                     "La solicitud ya no está pendiente o venció.",
                 )
-            self._verify_primary_approval_pin(connection, primary, request)
+            self._verify_primary_approval_pin(connection, primary, request, approval_pin)
             connection.execute(
                 """UPDATE license_access_requests SET status = 'rejected',
                    reviewed_at = ?, reviewed_by_device_id = ? WHERE id = ?""",
