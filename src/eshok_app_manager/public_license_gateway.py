@@ -228,9 +228,9 @@ def create_public_license_app(
     @app.post("/api/v1/licenses/access-requests/pending")
     def list_enterprise_access_requests(
         payload: EnterprisePendingRequestsRequest,
-    ) -> list[dict[str, object]]:
+    ) -> dict[str, object]:
         try:
-            return enterprise.list_pending_access_requests(payload.activation_token)
+            return {"requests": enterprise.list_pending_access_requests(payload.activation_token)}
         except LicenseAuthorityError as exc:
             raise raise_authority_error(exc) from exc
 
