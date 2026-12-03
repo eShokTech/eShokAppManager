@@ -614,11 +614,11 @@ def create_app(
     @app.post("/api/v1/licenses/access-requests/pending")
     def list_enterprise_access_requests(
         payload: EnterprisePendingRequestsRequest,
-    ) -> list[dict[str, Any]]:
+    ) -> dict[str, Any]:
         try:
-            return app.state.enterprise_licenses.list_pending_access_requests(
+            return {"requests": app.state.enterprise_licenses.list_pending_access_requests(
                 payload.activation_token
-            )
+            )}
         except LicenseAuthorityError as exc:
             raise authority_error(exc) from exc
 
