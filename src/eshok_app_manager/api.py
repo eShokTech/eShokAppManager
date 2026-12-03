@@ -134,6 +134,10 @@ class EnterpriseJoinRequest(BaseModel):
 class EnterpriseVerifyRequest(BaseModel):
     activation_token: str = Field(min_length=32, max_length=256)
     installation_id: str = Field(min_length=1, max_length=128)
+    device_public_key: str | None = Field(default=None, min_length=80, max_length=4096)
+    device_challenge_id: str | None = Field(default=None, max_length=64)
+    device_signature: str | None = Field(default=None, min_length=80, max_length=256)
+    device_metadata: dict[str, Any] = Field(default_factory=dict)
 
 
 class EnterpriseRevokeRequest(BaseModel):
@@ -698,6 +702,10 @@ def create_app(
             return app.state.enterprise_licenses.verify(
                 payload.activation_token,
                 payload.installation_id,
+                payload.device_public_key,
+                payload.device_challenge_id,
+                payload.device_signature,
+                payload.device_metadata,
             )
         except LicenseAuthorityError as exc:
             raise authority_error(exc) from exc
