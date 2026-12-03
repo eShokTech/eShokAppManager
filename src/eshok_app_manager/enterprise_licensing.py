@@ -852,15 +852,16 @@ class EnterpriseLicenseService:
             )
         if verify_pin(primary["approval_pin_hash"], approval_pin):
             return
-        attempts = int(
-            connection.execute(
-                "SELECT failed_approval_attempts FROM license_access_requests WHERE id = ?",
-                (request["id"],),
-            ).fetchone()[0]
-        ) + 1
+        attempts_row = connection.execute(
+            "SELECT failed_approval_attempts FROM license_access_requests WHERE id = ?",
+            (request["id"],),
+        ).fetchone()
+        attempts = int(attempts_row[0] if attempts_row else 0) + 1
         if attempts >= 5:
             connection.execute(
-                "UPDATE license_access_requests SET failed_approval_attempts = ?, status = 'rejected', reviewed_at = ? WHERE id = ?",
+                """UPDATE license_access_requests
+                   SET failed_approval_attempts = ?, status = 'rejected', reviewed_at = ?
+                   WHERE id = ?""",
                 (attempts, iso(utc_now()), request["id"]),
             )
             connection.execute(
@@ -872,6 +873,9 @@ class EnterpriseLicenseService:
                 "UPDATE license_access_requests SET failed_approval_attempts = ? WHERE id = ?",
                 (attempts, request["id"]),
             )
+        # Persist the security counter before returning the authentication error.
+        # The surrounding database context will roll back an empty transaction.
+        connection.commit()
         raise LicenseAuthorityError(
             401, "INVALID_APPROVAL_PIN",
             "El PIN de aprobación es incorrecto.",
@@ -1422,6 +1426,12 @@ class EnterpriseLicenseService:
             connection.execute(
                 "UPDATE license_devices SET revoked_at = ? WHERE id = ?", (now, device_id)
             )
+            connection.execute(
+                """UPDATE license_access_requests
+                   SET status = 'rejected', reviewed_at = ?
+                   WHERE device_id = ? AND status = 'approved'""",
+                (now, device_id),
+            )
             self.authority._event(
                 connection, license_id, "enterprise.device.revoked", actor,
                 {"device_id": device_id, "reason": (reason or "").strip()[:500]},
@@ -1458,6 +1468,12 @@ class EnterpriseLicenseService:
             )
             connection.execute(
                 "UPDATE license_invitations SET revoked_at = ? WHERE branch_id = ? AND used_at IS NULL AND revoked_at IS NULL",
+                (now, branch_id),
+            )
+            connection.execute(
+                """UPDATE license_access_requests
+                   SET status = 'rejected', reviewed_at = ?
+                   WHERE branch_id = ? AND status = 'pending'""",
                 (now, branch_id),
             )
             self.authority._event(
