@@ -429,7 +429,7 @@ def _device_proof(
 
 def test_device_identity_primary_and_secondary_approval_flow(tmp_path):
     client, _settings = _setup(tmp_path)
-    headers, issued = _issue(client, branch_limit=3, devices_per_branch=1)
+    headers, issued = _issue(client, branch_limit=3, devices_per_branch=2)
 
     primary_identity = _device_proof(
         client, "installation-primary", "primary_activation"
@@ -449,6 +449,8 @@ def test_device_identity_primary_and_secondary_approval_flow(tmp_path):
     primary = client.post("/api/v1/licenses/activate-primary", json=primary_payload)
     assert primary.status_code == 200, primary.text
     primary_data = primary.json()
+    primary_branch_id = primary_data["lease"]["payload"]["branch_id"]
+    assert primary_data["lease"]["payload"]["device_role"] == "primary"
     assert primary_data["lease"]["payload"]["device_fingerprint"] == (
         primary_identity["device_fingerprint"]
     )
@@ -522,6 +524,7 @@ def test_device_identity_primary_and_secondary_approval_flow(tmp_path):
         json={
             "activation_token": primary_data["activation_token"],
             "approval_pin": "482951",
+            "target_branch_id": primary_branch_id,
         },
     )
     assert approved.status_code == 200, approved.text
@@ -535,8 +538,9 @@ def test_device_identity_primary_and_secondary_approval_flow(tmp_path):
     status_data = status.json()
     assert status_data["status"] == "approved"
     assert status_data["activation_token"] == pending["request_secret"]
-    assert status_data["lease"]["payload"]["branch_role"] == "secondary"
-    assert status_data["lease"]["payload"]["branch_id"] == pending["branch_id"]
+    assert status_data["lease"]["payload"]["branch_role"] == "primary"
+    assert status_data["lease"]["payload"]["device_role"] == "member"
+    assert status_data["lease"]["payload"]["branch_id"] == primary_branch_id
     assert status_data["lease"]["payload"]["device_fingerprint"] == (
         secondary_identity["device_fingerprint"]
     )
@@ -551,6 +555,8 @@ def test_device_identity_primary_and_secondary_approval_flow(tmp_path):
         },
     )
     assert verified.status_code == 200, verified.text
+    assert verified.json()["lease"]["payload"]["device_role"] == "member"
+    assert verified.json()["lease"]["payload"]["branch_id"] == primary_branch_id
     assert verified.json()["lease"]["payload"]["device_fingerprint"] == (
         secondary_identity["device_fingerprint"]
     )
@@ -584,6 +590,14 @@ def test_device_identity_primary_and_secondary_approval_flow(tmp_path):
     )
     assert replay_request.status_code == 409
     assert replay_request.json()["detail"]["code"] == "DEVICE_ALREADY_REGISTERED"
+
+    # A member device on the primary branch is not allowed to approve anyone.
+    denied = client.post(
+        "/api/v1/licenses/access-requests/pending",
+        json={"activation_token": pending["request_secret"]},
+    )
+    assert denied.status_code == 403
+    assert denied.json()["detail"]["code"] == "PRIMARY_DEVICE_REQUIRED"
     client.close()
 
 
