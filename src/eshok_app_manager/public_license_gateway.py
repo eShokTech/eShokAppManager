@@ -222,10 +222,13 @@ def create_public_license_app(
             )
         if payload.recover_existing:
             raise HTTPException(
-                status_code=403,
+                status_code=409,
                 detail={
-                    "code": "ADMIN_RECOVERY_REQUIRED",
-                    "message": "El reemplazo del equipo principal requiere autorización administrativa.",
+                    "code": "PRIMARY_DEVICE_RELEASE_REQUIRED",
+                    "message": (
+                        "El principal solo puede cambiarse mediante la liberación "
+                        "administrativa con pago confirmado y auditoría."
+                    ),
                 },
             )
         try:
