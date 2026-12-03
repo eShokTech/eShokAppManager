@@ -2,12 +2,17 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 import secrets
 import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
+
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
 
 from .database import database
 from .licensing import (
@@ -18,6 +23,7 @@ from .licensing import (
     iso,
     utc_now,
 )
+from .security import hash_pin, verify_pin
 
 CHECK_INTERVAL_DAYS = 8
 LEASE_VALIDITY_DAYS = CHECK_INTERVAL_DAYS + 1
@@ -68,6 +74,189 @@ class EnterpriseLicenseService:
     def __init__(self, database_path, authority: LicenseAuthority) -> None:
         self.database_path = database_path
         self.authority = authority
+
+    @staticmethod
+    def _normalize_device_identity(
+        device_public_key: str,
+        device_metadata: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        try:
+            encoded = base64.b64decode(device_public_key, validate=True)
+            public_key = serialization.load_der_public_key(encoded)
+        except (ValueError, TypeError) as exc:
+            raise LicenseAuthorityError(
+                422, "INVALID_DEVICE_PUBLIC_KEY", "La clave pública del dispositivo no es válida."
+            ) from exc
+        if not isinstance(public_key, ec.EllipticCurvePublicKey) or not isinstance(
+            public_key.curve, ec.SECP256R1
+        ):
+            raise LicenseAuthorityError(
+                422, "UNSUPPORTED_DEVICE_KEY", "El dispositivo debe usar una clave ECDSA P-256."
+            )
+        fingerprint = hashlib.sha256(encoded).hexdigest()
+        safe_metadata: dict[str, str] = {}
+        allowed = {
+            "manufacturer": 80,
+            "model": 100,
+            "device": 80,
+            "os_version": 40,
+            "sdk_int": 12,
+            "app_version": 40,
+        }
+        for key, limit in allowed.items():
+            value = (device_metadata or {}).get(key)
+            if isinstance(value, (str, int)):
+                normalized = str(value).strip()
+                if normalized:
+                    safe_metadata[key] = normalized[:limit]
+        return {
+            "public_key": base64.b64encode(encoded).decode("ascii"),
+            "public_key_object": public_key,
+            "fingerprint": fingerprint,
+            "metadata": safe_metadata,
+            "metadata_json": json.dumps(safe_metadata, ensure_ascii=False, sort_keys=True),
+        }
+
+    def issue_device_challenge(
+        self,
+        installation_id: str,
+        device_public_key: str,
+        purpose: str,
+    ) -> dict[str, Any]:
+        if purpose not in {"primary_activation", "access_request"}:
+            raise LicenseAuthorityError(422, "INVALID_DEVICE_CHALLENGE", "El propósito del desafío no es válido.")
+        installation_id = installation_id.strip()
+        if not installation_id or len(installation_id) > 128:
+            raise LicenseAuthorityError(422, "INVALID_INSTALLATION", "El identificador del dispositivo no es válido.")
+        identity = self._normalize_device_identity(device_public_key)
+        challenge_id = str(uuid.uuid4())
+        nonce = secrets.token_urlsafe(32)
+        now_dt = utc_now()
+        now = iso(now_dt)
+        expiry = iso(now_dt + timedelta(minutes=2))
+        document = {
+            "schema_version": 1,
+            "document_type": "eshok_device_identity_challenge",
+            "challenge_id": challenge_id,
+            "nonce": nonce,
+            "installation_id": installation_id,
+            "device_fingerprint": identity["fingerprint"],
+            "purpose": purpose,
+            "issued_at": now,
+            "expires_at": expiry,
+        }
+        with database(self.database_path) as connection:
+            connection.execute(
+                """INSERT INTO license_device_challenges
+                   (id, installation_id, device_public_key, device_fingerprint,
+                    purpose, nonce, created_at, expires_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    challenge_id,
+                    installation_id,
+                    identity["public_key"],
+                    identity["fingerprint"],
+                    purpose,
+                    nonce,
+                    now,
+                    expiry,
+                ),
+            )
+        return {
+            "challenge_id": challenge_id,
+            "signing_document": document,
+            "device_fingerprint": identity["fingerprint"],
+            "expires_at": expiry,
+            "algorithm": "ECDSA-P256-SHA256",
+        }
+
+    def _consume_device_challenge(
+        self,
+        challenge_id: str,
+        installation_id: str,
+        device_public_key: str,
+        device_signature: str,
+        purpose: str,
+        device_metadata: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        if not challenge_id or not device_signature:
+            raise LicenseAuthorityError(
+                422, "DEVICE_PROOF_REQUIRED", "Falta la prueba criptográfica del dispositivo."
+            )
+        identity = self._normalize_device_identity(device_public_key, device_metadata)
+        now_dt = utc_now()
+        now = iso(now_dt)
+        with database(self.database_path) as connection:
+            challenge = connection.execute(
+                "SELECT * FROM license_device_challenges WHERE id = ?",
+                (challenge_id,),
+            ).fetchone()
+            if (
+                challenge is None
+                or challenge["used_at"] is not None
+                or challenge["expires_at"] <= now
+                or challenge["purpose"] != purpose
+                or challenge["installation_id"] != installation_id
+                or challenge["device_fingerprint"] != identity["fingerprint"]
+                or challenge["device_public_key"] != identity["public_key"]
+            ):
+                raise LicenseAuthorityError(
+                    401, "DEVICE_CHALLENGE_INVALID", "El desafío del dispositivo venció o no coincide."
+                )
+            document = {
+                "schema_version": 1,
+                "document_type": "eshok_device_identity_challenge",
+                "challenge_id": challenge["id"],
+                "nonce": challenge["nonce"],
+                "installation_id": challenge["installation_id"],
+                "device_fingerprint": challenge["device_fingerprint"],
+                "purpose": challenge["purpose"],
+                "issued_at": challenge["created_at"],
+                "expires_at": challenge["expires_at"],
+            }
+            try:
+                signature = base64.b64decode(device_signature, validate=True)
+                identity["public_key_object"].verify(
+                    signature,
+                    canonical_document(document),
+                    ec.ECDSA(hashes.SHA256()),
+                )
+            except (ValueError, InvalidSignature) as exc:
+                raise LicenseAuthorityError(
+                    401, "DEVICE_SIGNATURE_INVALID", "El dispositivo no pudo demostrar su identidad."
+                ) from exc
+            connection.execute(
+                "UPDATE license_device_challenges SET used_at = ? WHERE id = ? AND used_at IS NULL",
+                (now, challenge_id),
+            )
+        return identity
+
+    def _primary_device_for_token(self, connection, activation_token: str):
+        row = connection.execute(
+            """SELECT d.*, b.role AS branch_role, b.status AS branch_status,
+                      l.subject, l.revoked_at AS license_revoked_at, l.not_before,
+                      l.expires_at, p.status AS product_status, p.offline_grace_days,
+                      l.branch_limit, l.devices_per_branch, l.id AS license_id
+               FROM license_devices d
+               JOIN license_branches b ON b.id = d.branch_id
+               JOIN licenses l ON l.id = d.license_id
+               JOIN products p ON p.id = l.product_id
+               WHERE d.token_hash = ? AND d.revoked_at IS NULL""",
+            (_token_hash(activation_token.strip()),),
+        ).fetchone()
+        if row is None:
+            raise LicenseAuthorityError(401, "INVALID_ACTIVATION", "El dispositivo no tiene autorización.")
+        if row["branch_role"] != "primary" or row["branch_status"] != "active":
+            raise LicenseAuthorityError(
+                403, "PRIMARY_DEVICE_REQUIRED",
+                "Solo el dispositivo principal puede aprobar incorporaciones.",
+            )
+        license_row = dict(row)
+        license_row["revoked_at"] = row["license_revoked_at"]
+        state = self.authority._status(license_row, row["product_status"], iso(utc_now()))
+        if state != "active":
+            raise LicenseAuthorityError(403, "LICENSE_NOT_ACTIVE", "La licencia no está activa.")
+        return row
 
     def _license_by_key(self, product_code: str, license_key: str):
         if product_code.strip().lower() != "eshokfix":
