@@ -62,18 +62,38 @@ try {
     }
     Write-Status "Autoridad local: OK." Green
 
-    # Store the temporary HTTPS URL beside the existing App Manager database.
-    # The local API adds this URL to invitations so another branch can connect
-    # directly to the same App Manager authority without configuring a second server.
-    $DataDirectory = (& $PythonExe -c 'from eshok_app_manager.windows_service import read_service_data_directory; p = read_service_data_directory(); print(str(p) if p else "")' 2>$null | Select-Object -Last 1)
-    if (-not $DataDirectory -or -not (Test-Path -LiteralPath $DataDirectory)) {
-        $DataDirectory = (& $PythonExe -c 'from eshok_app_manager.config import Settings; print(str(Settings.from_env().data_dir))' 2>$null | Select-Object -Last 1)
+    # Resolve the existing App Manager data directory directly from the service
+    # registry entry. Do not import windows_service.py in a child Python process:
+    # that module eagerly loads PyWin32 service DLLs which are unnecessary here.
+    # Also avoid python -c because PowerShell can turn redirected native stderr
+    # into a terminating error while hiding the useful Python traceback.
+    $DataDirectory = $null
+    $ServiceParametersKey = "HKLM:\SYSTEM\CurrentControlSet\Services\eShokAppManager\Parameters"
+    $ServiceConfiguration = Get-ItemProperty -LiteralPath $ServiceParametersKey -Name "DataDirectory" -ErrorAction SilentlyContinue
+    if ($ServiceConfiguration -and -not [string]::IsNullOrWhiteSpace([string]$ServiceConfiguration.DataDirectory)) {
+        $DataDirectory = ([string]$ServiceConfiguration.DataDirectory).Trim()
+    }
+
+    if (-not $DataDirectory) {
+        $DataDirectory = [Environment]::GetEnvironmentVariable("ESHOK_APP_MANAGER_DATA", "Machine")
     }
     if (-not $DataDirectory) {
-        throw "No pude identificar la carpeta de datos de App Manager para registrar la URL HTTPS temporal."
+        $DataDirectory = $env:ESHOK_APP_MANAGER_DATA
     }
+    if (-not $DataDirectory -and $env:LOCALAPPDATA) {
+        $DataDirectory = Join-Path $env:LOCALAPPDATA "eShok\AppManager"
+    }
+
+    if ([string]::IsNullOrWhiteSpace([string]$DataDirectory) -or -not (Test-Path -LiteralPath $DataDirectory -PathType Container)) {
+        throw "No pude identificar una carpeta de datos existente de App Manager. Revisa DataDirectory del servicio o ESHOK_APP_MANAGER_DATA."
+    }
+
+    $DatabasePath = Join-Path (Join-Path $DataDirectory "data") "app-manager.sqlite3"
+    if (-not (Test-Path -LiteralPath $DatabasePath -PathType Leaf)) {
+        throw "La carpeta configurada no contiene la base de datos esperada ($DatabasePath). No crearé otra base ni cambiaré la autoridad local."
+    }
+
     $PublicUrlFile = Join-Path $DataDirectory "public_license_gateway_url.txt"
-    New-Item -ItemType Directory -Path $DataDirectory -Force | Out-Null
     Remove-Item -LiteralPath $PublicUrlFile -Force -ErrorAction SilentlyContinue
 
     $existingGateway = Get-NetTCPConnection -LocalAddress 127.0.0.1 -LocalPort 8788 -State Listen -ErrorAction SilentlyContinue
