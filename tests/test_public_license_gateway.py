@@ -181,12 +181,16 @@ def test_public_gateway_exposes_enterprise_client_flow_but_not_admin_controls(tm
         assert pending_requests[0]["device_fingerprint"] == (
             secondary_request.json()["device_fingerprint"]
         )
+        primary_branch_id = primary_lease["payload"]["branch_id"]
+        assert pending.json()["branches"][0]["id"] == primary_branch_id
+        assert pending.json()["branches"][0]["available_seats"] == 1
 
         approved = client.post(
             f"/api/v1/licenses/access-requests/{request_data['request_id']}/approve",
             json={
                 "activation_token": primary_data["activation_token"],
                 "approval_pin": "482951",
+                "target_branch_id": primary_branch_id,
             },
         )
         assert approved.status_code == 200, approved.text
@@ -199,8 +203,9 @@ def test_public_gateway_exposes_enterprise_client_flow_but_not_admin_controls(tm
         assert status.status_code == 200, status.text
         secondary_data = status.json()
         secondary_lease = secondary_data["lease"]
-        assert secondary_lease["payload"]["branch_role"] == "secondary"
-        assert secondary_lease["payload"]["branch_id"] == request_data["branch_id"]
+        assert secondary_lease["payload"]["branch_role"] == "primary"
+        assert secondary_lease["payload"]["device_role"] == "member"
+        assert secondary_lease["payload"]["branch_id"] == primary_branch_id
         assert _verify_lease(secondary_lease, key_data["public_key"])
 
         validation_identity = _device_proof(
