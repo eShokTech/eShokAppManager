@@ -83,24 +83,35 @@ El servicio utiliza la carpeta de datos guardada durante la instalación/actuali
 
 ## Operación diaria sin ADB
 
-Después de configurar el acceso remoto permanente, el servicio Windows \`eShokAppManager\` arranca automáticamente la API local, el gateway público restringido y el conector Cloudflare. El teléfono puede conectarse desde cualquier red por HTTPS; no requiere USB, ADB, \`adb reverse\`, consola abierta ni ejecutar un BAT cada día.
+## Acceso remoto permanente sin ADB
 
-\`INICIAR_ESHOK.bat\` sigue disponible como herramienta de desarrollo local y puede preparar \`adb reverse\` para depuración, pero no forma parte del flujo operativo remoto.
+La forma recomendada para pruebas remotas es **Tailscale Funnel**. Da a esta PC una dirección HTTPS estable `*.ts.net`, accesible desde cualquier red. El teléfono no necesita instalar Tailscale y no necesita USB, ADB, `adb reverse`, Quick Tunnel ni abrir puertos en el router.
 
-## Configuración remota persistente (una sola vez)
+### Configuración única
 
-La conexión remota utiliza un **Cloudflare Tunnel con nombre** y un hostname propio. Los Quick Tunnels \`trycloudflare.com\` cambian de URL y son solo de prueba, así que no se utilizan como conexión permanente.
+1. Instala Tailscale en la PC: https://tailscale.com/download/windows
+2. Inicia sesión en Tailscale desde Windows y espera a que este equipo aparezca conectado.
+3. En la consola de administración de Tailscale, habilita MagicDNS, certificados HTTPS y Funnel para esta PC si todavía no están habilitados.
+4. Mantén iniciado el servicio `eShokAppManager` y abre `eshok-manager-desktop`.
+5. Entra a **Configuración → Conexión remota sin ADB → Activar conexión remota**.
+6. App Manager ejecuta `tailscale funnel --bg 8788`, comprueba el estado y guarda la dirección HTTPS pública. La URL queda copiada automáticamente.
+7. En eShokFix Mobile, pega esa URL en **Activación empresarial → Conexión HTTPS de App Manager**, guarda la conexión y ya puedes activar, sincronizar y buscar actualizaciones.
 
-1. En Cloudflare, crea un túnel con nombre para la PC que aloja App Manager.
-2. Añade un Public Hostname HTTPS, por ejemplo \`app-manager.tudominio.com\`, con el servicio de origen \`http://127.0.0.1:8788\`.
-3. Instala \`cloudflared.exe\` en Windows. La ruta debe ser accesible por LocalSystem; el asistente copiará el ejecutable a \`C:\Program Files\eShok\AppManager\`.
-4. Ejecuta `CONFIGURAR_ESHOK_REMOTO.bat` como administrador. Introduce la URL pública, el token del túnel y un token fine-grained de GitHub limitado a `eShokTech/eShokFixMobile` con permiso **Contents: Read-only**. Ambos secretos se protegen con Windows DPAPI Machine en la clave de configuración del servicio.
-5. El asistente reinicia \`eShokAppManager\`. Desde ese momento el servicio inicia y supervisa el gateway HTTPS y \`cloudflared\` en segundo plano, y reintenta automáticamente si el conector se cae.
-6. En la pantalla **Activación empresarial** de eShokFix, guarda esa misma URL HTTPS en **Conexión de App Manager**. La app la reutiliza para activar, validar, sincronizar y buscar actualizaciones.
+Tailscale mantiene Funnel desde su propio servicio de Windows. Después de la configuración inicial no hay que abrir una consola, ejecutar un BAT ni conectar teléfonos por ADB. El servicio de eShok App Manager inicia el gateway restringido en `127.0.0.1:8788` cada vez que Windows arranca. Funnel solo publica ese gateway, nunca la API administrativa de `127.0.0.1:8787`.
 
-El gateway público expone solo salud, clave pública/desafío Ed25519, activación empresarial, invitaciones, incorporación y validación de licencias, operaciones Lectura push/pull/WebSocket y manifiesto/descarga del APK firmado. La API administrativa local (sesiones, panel, emisión, revocación, auditoría y datos de propietarios) permanece ligada a loopback y nunca se publica por el túnel.
+### Qué queda publicado
 
-El PC debe permanecer encendido y con Internet. Si el PC se apaga, el servidor central no puede responder hasta que vuelva a estar disponible. Cloudflare Tunnel inicia conexiones salientes desde la PC: no requiere abrir puertos entrantes en el router ni cambiar el bind local de la API administrativa.
+El gateway público restringido expone únicamente salud, clave pública y desafío Ed25519, activación empresarial, invitaciones, incorporación, validación, Lectura push/pull/WebSocket y manifiesto/descarga del APK firmado. Las sesiones de propietario, panel administrativo, emisión, revocación, auditoría y datos de administración permanecen en loopback.
+
+El teléfono solo guarda la URL HTTPS de App Manager y el token de autorización propio del dispositivo. Nunca recibe el token de Tailscale ni el token de lectura de GitHub. El token fine-grained de GitHub se guarda únicamente en la PC como variable de entorno de máquina `ESHOK_APP_MANAGER_GITHUB_TOKEN`, con permiso **Contents: Read-only** para `eShokTech/eShokFixMobile`; consulta la sección [Actualizaciones privadas de eShokFix Mobile](#actualizaciones-privadas-de-eshokfix-mobile) si falta configurarlo.
+
+La PC debe permanecer encendida y conectada a Internet para que actúe como servidor central. Si Windows se apaga o pierde conexión, el gateway vuelve a estar disponible al restaurarse el servicio y la conexión de Tailscale.
+
+**Licencia Tailscale:** Funnel está disponible técnicamente en los planes de Tailscale, pero el plan Personal gratuito está destinado a uso personal/no comercial. Para operar eShok como servicio comercial, verifica las condiciones del plan Tailscale aplicable antes de producción. El modo no requiere dominio propio ni abrir puertos del router.
+
+### Compatibilidad heredada
+
+Se conserva la integración anterior de Cloudflare Named Tunnel para instalaciones que ya la utilicen. Requiere un hostname/dominio configurado en Cloudflare, `cloudflared.exe` y un token de túnel; ya no es el camino recomendado para configurar una PC nueva. Los Quick Tunnels temporales no se usan como URL permanente.
 
 ## Consola de escritorio
 
