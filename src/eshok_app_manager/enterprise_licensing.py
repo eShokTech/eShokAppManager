@@ -844,25 +844,70 @@ class EnterpriseLicenseService:
             })
         return result
 
-    def _verify_primary_approval_pin(self, connection, primary, request, approval_pin: str) -> None:
-        if not primary["approval_pin_hash"]:
+    def _verify_primary_approval_pin(
+        self,
+        connection,
+        primary,
+        request,
+        approval_pin: str,
+    ) -> None:
+        pin_hash = primary["approval_pin_hash"]
+        if not pin_hash:
             raise LicenseAuthorityError(
                 409, "APPROVAL_PIN_NOT_CONFIGURED",
                 "El dispositivo principal todavía no configuró su PIN de aprobación.",
             )
-        if verify_pin(primary["approval_pin_hash"], approval_pin):
+
+        now_dt = utc_now()
+        locked_until_value = primary["approval_pin_locked_until"]
+        if locked_until_value:
+            locked_until = datetime.fromisoformat(locked_until_value)
+            if locked_until > now_dt:
+                raise LicenseAuthorityError(
+                    429, "APPROVAL_PIN_LOCKED",
+                    "El PIN de aprobación está bloqueado temporalmente por intentos fallidos.",
+                )
+            connection.execute(
+                """UPDATE license_devices
+                   SET approval_pin_failed_attempts = 0,
+                       approval_pin_locked_until = NULL
+                   WHERE id = ?""",
+                (primary["id"],),
+            )
+
+        if verify_pin(pin_hash, approval_pin):
+            connection.execute(
+                """UPDATE license_devices
+                   SET approval_pin_failed_attempts = 0,
+                       approval_pin_locked_until = NULL
+                   WHERE id = ?""",
+                (primary["id"],),
+            )
             return
-        attempts_row = connection.execute(
-            "SELECT failed_approval_attempts FROM license_access_requests WHERE id = ?",
-            (request["id"],),
-        ).fetchone()
-        attempts = int(attempts_row[0] if attempts_row else 0) + 1
-        if attempts >= 5:
+
+        attempts = int(primary["approval_pin_failed_attempts"] or 0) + 1
+        locked_until = (
+            iso(now_dt + timedelta(minutes=15)) if attempts >= 5 else None
+        )
+        connection.execute(
+            """UPDATE license_devices
+               SET approval_pin_failed_attempts = ?,
+                   approval_pin_locked_until = ?
+               WHERE id = ?""",
+            (attempts, locked_until, primary["id"]),
+        )
+        request_attempts = int(
+            connection.execute(
+                "SELECT failed_approval_attempts FROM license_access_requests WHERE id = ?",
+                (request["id"],),
+            ).fetchone()[0]
+        ) + 1
+        if request_attempts >= 5:
             connection.execute(
                 """UPDATE license_access_requests
                    SET failed_approval_attempts = ?, status = 'rejected', reviewed_at = ?
                    WHERE id = ?""",
-                (attempts, iso(utc_now()), request["id"]),
+                (request_attempts, iso(now_dt), request["id"]),
             )
             connection.execute(
                 "UPDATE license_branches SET status = 'expired' WHERE id = ? AND status = 'pending'",
@@ -871,11 +916,15 @@ class EnterpriseLicenseService:
         else:
             connection.execute(
                 "UPDATE license_access_requests SET failed_approval_attempts = ? WHERE id = ?",
-                (attempts, request["id"]),
+                (request_attempts, request["id"]),
             )
-        # Persist the security counter before returning the authentication error.
-        # The surrounding database context will roll back an empty transaction.
+        # Persist failed attempts before returning an authentication error.
         connection.commit()
+        if locked_until is not None:
+            raise LicenseAuthorityError(
+                429, "APPROVAL_PIN_LOCKED",
+                "Se bloqueó temporalmente el PIN tras cinco intentos incorrectos.",
+            )
         raise LicenseAuthorityError(
             401, "INVALID_APPROVAL_PIN",
             "El PIN de aprobación es incorrecto.",
