@@ -58,8 +58,6 @@ def test_service_reports_running_and_uses_persisted_database(tmp_path):
         patch.object(windows_service.servicemanager, "LogInfoMsg"),
         patch.object(windows_service.servicemanager, "LogErrorMsg"),
     ):
-        from eshok_app_manager import remote_gateway
-
         remote_runtime = Mock()
         remote_gateway_builder.return_value = remote_runtime
         service.SvcDoRun()
