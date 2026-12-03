@@ -123,7 +123,11 @@ class EnterpriseLicenseService:
         device_public_key: str,
         purpose: str,
     ) -> dict[str, Any]:
-        if purpose not in {"primary_activation", "access_request"}:
+        if purpose not in {
+            "primary_activation",
+            "access_request",
+            "device_validation",
+        }:
             raise LicenseAuthorityError(422, "INVALID_DEVICE_CHALLENGE", "El propósito del desafío no es válido.")
         installation_id = installation_id.strip()
         if not installation_id or len(installation_id) > 128:
@@ -1363,15 +1367,47 @@ class EnterpriseLicenseService:
             }
         return self._response(license_row, branch_data, device_data, token)
 
-    def verify(self, activation_token: str, installation_id: str) -> dict[str, Any]:
+    def verify(
+        self,
+        activation_token: str,
+        installation_id: str,
+        device_public_key: str | None = None,
+        device_challenge_id: str | None = None,
+        device_signature: str | None = None,
+        device_metadata: dict[str, Any] | None = None,
+        require_device_proof: bool = False,
+    ) -> dict[str, Any]:
         token_digest = _token_hash(activation_token.strip())
         now = iso(utc_now())
+        identity = None
+        if any((device_public_key, device_challenge_id, device_signature)):
+            if not all((device_public_key, device_challenge_id, device_signature)):
+                raise LicenseAuthorityError(
+                    422, "DEVICE_PROOF_REQUIRED",
+                    "Faltan datos para verificar la identidad del dispositivo.",
+                )
+            identity = self._consume_device_challenge(
+                device_challenge_id,
+                installation_id,
+                device_public_key,
+                device_signature,
+                "device_validation",
+                device_metadata,
+            )
+        elif require_device_proof:
+            raise LicenseAuthorityError(
+                422, "DEVICE_PROOF_REQUIRED",
+                "La validación remota requiere demostrar la identidad criptográfica del equipo.",
+            )
+
         with database(self.database_path) as connection:
             connection.execute("BEGIN IMMEDIATE")
             row = connection.execute(
                 """SELECT d.*, b.branch_code, b.name AS branch_name, b.role,
-                          b.status AS branch_status, l.subject, l.revoked_at AS license_revoked_at,
-                          l.not_before, l.expires_at, l.branch_limit, l.devices_per_branch,
+                          b.status AS branch_status, l.subject,
+                          l.revoked_at AS license_revoked_at,
+                          l.not_before, l.expires_at, l.branch_limit,
+                          l.devices_per_branch, l.permissions_json,
                           p.status AS product_status, p.name AS product_name
                    FROM license_devices d
                    JOIN license_branches b ON b.id = d.branch_id
@@ -1381,34 +1417,90 @@ class EnterpriseLicenseService:
                 (token_digest,),
             ).fetchone()
             if row is None:
-                raise LicenseAuthorityError(401, "INVALID_ACTIVATION", "El dispositivo ya no está autorizado.")
+                raise LicenseAuthorityError(
+                    401, "INVALID_ACTIVATION", "El dispositivo ya no está autorizado."
+                )
             if row["installation_id"] != installation_id:
-                raise LicenseAuthorityError(403, "INSTALLATION_MISMATCH", "La autorización pertenece a otro dispositivo.")
+                raise LicenseAuthorityError(
+                    403, "INSTALLATION_MISMATCH",
+                    "La autorización pertenece a otro dispositivo.",
+                )
+            stored_fingerprint = row["device_fingerprint"]
+            if stored_fingerprint and identity is None and require_device_proof:
+                raise LicenseAuthorityError(
+                    422, "DEVICE_PROOF_REQUIRED",
+                    "Este equipo debe demostrar la posesión de su clave privada.",
+                )
+            if identity is not None:
+                if stored_fingerprint and stored_fingerprint != identity["fingerprint"]:
+                    raise LicenseAuthorityError(
+                        403, "DEVICE_IDENTITY_MISMATCH",
+                        "La prueba criptográfica pertenece a otro dispositivo.",
+                    )
+                if not stored_fingerprint:
+                    connection.execute(
+                        """UPDATE license_devices
+                           SET device_public_key = ?, device_fingerprint = ?,
+                               device_metadata_json = ?
+                           WHERE id = ?""",
+                        (
+                            identity["public_key"],
+                            identity["fingerprint"],
+                            identity["metadata_json"],
+                            row["id"],
+                        ),
+                    )
+                    row = connection.execute(
+                        "SELECT * FROM license_devices WHERE id = ?",
+                        (row["id"],),
+                    ).fetchone()
+
             license_row = dict(row)
             license_row["revoked_at"] = row["license_revoked_at"]
             state = self.authority._status(license_row, row["product_status"], now)
             if state != "active" or row["branch_status"] != "active":
-                raise LicenseAuthorityError(403, "LICENSE_NOT_ACTIVE", "La licencia o sucursal ya no está activa.")
+                raise LicenseAuthorityError(
+                    403, "LICENSE_NOT_ACTIVE",
+                    "La licencia o sucursal ya no está activa.",
+                )
             connection.execute(
                 "UPDATE license_devices SET last_validated_at = ? WHERE id = ?",
                 (now, row["id"]),
             )
             self.authority._event(
-                connection, row["license_id"], "enterprise.device.validated", "mobile",
-                {"branch_id": row["branch_id"], "device_id": row["id"]},
+                connection,
+                row["license_id"],
+                "enterprise.device.validated",
+                "mobile",
+                {
+                    "branch_id": row["branch_id"],
+                    "device_id": row["id"],
+                    "device_fingerprint": row["device_fingerprint"],
+                },
             )
             license_data = {
-                **license_row, "id": row["license_id"],
-                "product_code": "eshokfix", "product_status": row["product_status"],
+                **license_row,
+                "id": row["license_id"],
+                "product_code": "eshokfix",
+                "product_status": row["product_status"],
             }
             branch_data = {
-                "id": row["branch_id"], "license_id": row["license_id"],
-                "branch_code": row["branch_code"], "name": row["branch_name"],
-                "role": row["role"], "status": row["branch_status"],
+                "id": row["branch_id"],
+                "license_id": row["license_id"],
+                "branch_code": row["branch_code"],
+                "name": row["branch_name"],
+                "role": row["role"],
+                "status": row["branch_status"],
             }
             device_data = dict(row)
             device_data["last_validated_at"] = now
-        return self._response(license_data, branch_data, device_data, activation_token)
+        return self._response(
+            license_data,
+            branch_data,
+            device_data,
+            activation_token,
+        )
+
 
     @staticmethod
     def _safe_device_metadata(raw_value: str | None) -> dict[str, Any]:
