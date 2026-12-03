@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import base64
+import sys
+from types import SimpleNamespace
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
@@ -10,7 +12,10 @@ from eshok_app_manager.config import Settings
 from eshok_app_manager.database import initialize
 from eshok_app_manager.key_store import Ed25519KeyStore
 from eshok_app_manager.licensing import LicenseAuthority, canonical_document
-from eshok_app_manager.public_license_gateway import create_public_license_app
+from eshok_app_manager.public_license_gateway import (
+    _service_data_directory,
+    create_public_license_app,
+)
 
 
 class TestProtector:
@@ -172,3 +177,22 @@ def test_public_gateway_refuses_to_create_a_missing_authority_database(tmp_path)
         raise AssertionError("The public gateway must not initialize a missing authority database.")
 
     assert not settings.database_path.exists()
+
+
+
+def test_windows_gateway_refuses_missing_service_registry_path(monkeypatch):
+    fake_winreg = SimpleNamespace(
+        HKEY_LOCAL_MACHINE=object(),
+        KEY_QUERY_VALUE=1,
+        REG_SZ=1,
+        OpenKey=lambda *_args, **_kwargs: (_ for _ in ()).throw(FileNotFoundError()),
+    )
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setitem(sys.modules, "winreg", fake_winreg)
+
+    try:
+        _service_data_directory()
+    except RuntimeError as exc:
+        assert "No se utilizará una carpeta de datos alternativa" in str(exc)
+    else:
+        raise AssertionError("The gateway must fail closed when the service registry path is missing.")
