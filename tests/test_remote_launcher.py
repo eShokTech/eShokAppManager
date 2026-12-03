@@ -38,16 +38,17 @@ def test_remote_launcher_has_valid_powershell_syntax() -> None:
     if not powershell:
         pytest.skip("Windows PowerShell is not installed on this runner")
 
+    path_literal = str(REMOTE_LAUNCHER).replace("'", "''")
     command = (
         "$tokens = $null; $errors = $null; "
-        "[System.Management.Automation.Language.Parser]::ParseFile("
-        "$args[0], [ref]$tokens, [ref]$errors) > $null; "
+        f"[System.Management.Automation.Language.Parser]::ParseFile('{path_literal}', "
+        "[ref]$tokens, [ref]$errors) > $null; "
         "if ($errors.Count -gt 0) { "
         "$errors | ForEach-Object { Write-Error $_.Message }; exit 1 "
         "}"
     )
     result = subprocess.run(
-        [powershell, "-NoLogo", "-NoProfile", "-Command", command, str(REMOTE_LAUNCHER)],
+        [powershell, "-NoLogo", "-NoProfile", "-Command", command],
         check=False,
         capture_output=True,
         text=True,
