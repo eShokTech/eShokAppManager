@@ -633,6 +633,458 @@ class EnterpriseLicenseService:
 
         return self._response(license_row, branch_data, device_data, token)
 
+    def request_device_access(
+        self,
+        product_code: str,
+        license_key: str,
+        installation_id: str,
+        device_label: str,
+        branch_name: str,
+        device_public_key: str,
+        device_challenge_id: str,
+        device_signature: str,
+        device_metadata: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        license_row = self._license_by_key(product_code, license_key)
+        installation_id = installation_id.strip()
+        label = device_label.strip()[:120] or "Dispositivo"
+        name = branch_name.strip()[:120] or "Sucursal secundaria"
+        if not installation_id or len(installation_id) > 128:
+            raise LicenseAuthorityError(422, "INVALID_INSTALLATION", "El identificador del dispositivo no es válido.")
+        identity = self._consume_device_challenge(
+            device_challenge_id,
+            installation_id,
+            device_public_key,
+            device_signature,
+            "access_request",
+            device_metadata,
+        )
+        now_dt = utc_now()
+        now = iso(now_dt)
+        expiry = iso(now_dt + timedelta(minutes=30))
+        request_secret = secrets.token_urlsafe(48)
+        request_secret_digest = _token_hash(request_secret)
+
+        with database(self.database_path) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            primary = connection.execute(
+                """SELECT d.id, d.approval_pin_hash
+                   FROM license_devices d
+                   JOIN license_branches b ON b.id = d.branch_id
+                   WHERE d.license_id = ? AND d.revoked_at IS NULL
+                     AND b.role = 'primary' AND b.status = 'active'
+                   ORDER BY d.activated_at LIMIT 1""",
+                (license_row["id"],),
+            ).fetchone()
+            if primary is None:
+                raise LicenseAuthorityError(
+                    409, "PRIMARY_DEVICE_REQUIRED",
+                    "La licencia todavía no tiene un dispositivo principal activo.",
+                )
+
+            duplicate = connection.execute(
+                """SELECT id FROM license_devices
+                   WHERE license_id = ? AND revoked_at IS NULL
+                     AND (installation_id = ? OR device_fingerprint = ?)""",
+                (license_row["id"], installation_id, identity["fingerprint"]),
+            ).fetchone()
+            if duplicate is not None:
+                raise LicenseAuthorityError(
+                    409, "DEVICE_ALREADY_REGISTERED",
+                    "Este equipo ya está registrado en la licencia.",
+                )
+            pending_duplicate = connection.execute(
+                """SELECT id FROM license_access_requests
+                   WHERE license_id = ? AND device_fingerprint = ?
+                     AND status = 'pending' AND expires_at > ?""",
+                (license_row["id"], identity["fingerprint"], now),
+            ).fetchone()
+            if pending_duplicate is not None:
+                raise LicenseAuthorityError(
+                    409, "DEVICE_REQUEST_ALREADY_PENDING",
+                    "Este equipo ya tiene una solicitud de acceso pendiente.",
+                )
+
+            connection.execute(
+                """UPDATE license_branches SET status = 'expired'
+                   WHERE license_id = ? AND role = 'secondary' AND status = 'pending'
+                     AND id NOT IN (
+                         SELECT branch_id FROM license_access_requests
+                         WHERE status = 'pending' AND expires_at > ?
+                     )
+                     AND id NOT IN (
+                         SELECT branch_id FROM license_invitations
+                         WHERE used_at IS NULL AND revoked_at IS NULL AND expires_at > ?
+                     )""",
+                (license_row["id"], now, now),
+            )
+            branch_count = connection.execute(
+                """SELECT COUNT(*) FROM license_branches
+                   WHERE license_id = ? AND status IN ('active', 'pending')""",
+                (license_row["id"],),
+            ).fetchone()[0]
+            if branch_count >= int(license_row["branch_limit"]):
+                raise LicenseAuthorityError(
+                    409, "BRANCH_LIMIT_REACHED",
+                    "La licencia ya alcanzó el límite de sucursales autorizadas.",
+                )
+
+            branch_id = str(uuid.uuid4())
+            branch_code = _branch_code("secondary")
+            connection.execute(
+                """INSERT INTO license_branches
+                   (id, license_id, branch_code, name, role, status, created_at)
+                   VALUES (?, ?, ?, ?, 'secondary', 'pending', ?)""",
+                (branch_id, license_row["id"], branch_code, name, now),
+            )
+            request_id = str(uuid.uuid4())
+            connection.execute(
+                """INSERT INTO license_access_requests
+                   (id, license_id, branch_id, installation_id, device_label,
+                    device_public_key, device_fingerprint, device_metadata_json,
+                    request_token_hash, status, created_at, expires_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)""",
+                (
+                    request_id,
+                    license_row["id"],
+                    branch_id,
+                    installation_id,
+                    label,
+                    identity["public_key"],
+                    identity["fingerprint"],
+                    identity["metadata_json"],
+                    request_secret_digest,
+                    now,
+                    expiry,
+                ),
+            )
+            self.authority._event(
+                connection,
+                license_row["id"],
+                "enterprise.device.access_requested",
+                "mobile",
+                {
+                    "request_id": request_id,
+                    "branch_id": branch_id,
+                    "primary_device_id": primary["id"],
+                    "device_fingerprint": identity["fingerprint"],
+                    "device_label": label,
+                },
+            )
+
+        return {
+            "request_id": request_id,
+            "request_secret": request_secret,
+            "status": "pending",
+            "branch_id": branch_id,
+            "branch_code": branch_code,
+            "branch_name": name,
+            "device_label": label,
+            "device_fingerprint": identity["fingerprint"],
+            "created_at": now,
+            "expires_at": expiry,
+        }
+
+    def list_pending_access_requests(self, activation_token: str) -> list[dict[str, Any]]:
+        now = iso(utc_now())
+        with database(self.database_path) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            primary = self._primary_device_for_token(connection, activation_token)
+            expired = connection.execute(
+                """SELECT id, branch_id FROM license_access_requests
+                   WHERE license_id = ? AND status = 'pending' AND expires_at <= ?""",
+                (primary["license_id"], now),
+            ).fetchall()
+            for request in expired:
+                connection.execute(
+                    "UPDATE license_access_requests SET status = 'expired' WHERE id = ?",
+                    (request["id"],),
+                )
+                connection.execute(
+                    "UPDATE license_branches SET status = 'expired' WHERE id = ? AND status = 'pending'",
+                    (request["branch_id"],),
+                )
+            rows = connection.execute(
+                """SELECT r.id, r.branch_id, r.installation_id, r.device_label,
+                          r.device_fingerprint, r.device_metadata_json,
+                          r.created_at, r.expires_at, b.name AS branch_name,
+                          b.branch_code
+                   FROM license_access_requests r
+                   JOIN license_branches b ON b.id = r.branch_id
+                   WHERE r.license_id = ? AND r.status = 'pending'
+                     AND r.expires_at > ?
+                   ORDER BY r.created_at""",
+                (primary["license_id"], now),
+            ).fetchall()
+        result = []
+        for row in rows:
+            try:
+                metadata = json.loads(row["device_metadata_json"])
+            except json.JSONDecodeError:
+                metadata = {}
+            result.append({
+                **dict(row),
+                "device_metadata": metadata,
+            })
+        return result
+
+    def _verify_primary_approval_pin(self, connection, primary, request) -> None:
+        if not primary["approval_pin_hash"]:
+            raise LicenseAuthorityError(
+                409, "APPROVAL_PIN_NOT_CONFIGURED",
+                "El dispositivo principal todavía no configuró su PIN de aprobación.",
+            )
+        if verify_pin(primary["approval_pin_hash"], request.approval_pin):
+            return
+        attempts = int(
+            connection.execute(
+                "SELECT failed_approval_attempts FROM license_access_requests WHERE id = ?",
+                (request["id"],),
+            ).fetchone()[0]
+        ) + 1
+        if attempts >= 5:
+            connection.execute(
+                "UPDATE license_access_requests SET failed_approval_attempts = ?, status = 'rejected', reviewed_at = ? WHERE id = ?",
+                (attempts, iso(utc_now()), request["id"]),
+            )
+            connection.execute(
+                "UPDATE license_branches SET status = 'expired' WHERE id = ? AND status = 'pending'",
+                (request["branch_id"],),
+            )
+        else:
+            connection.execute(
+                "UPDATE license_access_requests SET failed_approval_attempts = ? WHERE id = ?",
+                (attempts, request["id"]),
+            )
+        raise LicenseAuthorityError(
+            401, "INVALID_APPROVAL_PIN",
+            "El PIN de aprobación es incorrecto.",
+        )
+
+    def approve_device_access(
+        self,
+        activation_token: str,
+        request_id: str,
+        approval_pin: str,
+    ) -> dict[str, Any]:
+        now = iso(utc_now())
+        with database(self.database_path) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            primary = self._primary_device_for_token(connection, activation_token)
+            request = connection.execute(
+                """SELECT * FROM license_access_requests
+                   WHERE id = ? AND license_id = ?""",
+                (request_id, primary["license_id"]),
+            ).fetchone()
+            if request is None:
+                raise LicenseAuthorityError(404, "ACCESS_REQUEST_NOT_FOUND", "No se encontró la solicitud.")
+            if request["status"] != "pending" or request["expires_at"] <= now:
+                if request["status"] == "pending":
+                    connection.execute(
+                        "UPDATE license_access_requests SET status = 'expired' WHERE id = ?",
+                        (request_id,),
+                    )
+                    connection.execute(
+                        "UPDATE license_branches SET status = 'expired' WHERE id = ? AND status = 'pending'",
+                        (request["branch_id"],),
+                    )
+                raise LicenseAuthorityError(
+                    409, "ACCESS_REQUEST_NOT_PENDING",
+                    "La solicitud ya no está pendiente o venció.",
+                )
+            self._verify_primary_approval_pin(connection, primary, request)
+
+            branch = connection.execute(
+                """SELECT * FROM license_branches
+                   WHERE id = ? AND license_id = ? AND status = 'pending'""",
+                (request["branch_id"], primary["license_id"]),
+            ).fetchone()
+            if branch is None:
+                raise LicenseAuthorityError(
+                    409, "ACCESS_BRANCH_NOT_PENDING",
+                    "La sucursal solicitada ya no está disponible.",
+                )
+            device_count = connection.execute(
+                """SELECT COUNT(*) FROM license_devices
+                   WHERE branch_id = ? AND revoked_at IS NULL""",
+                (branch["id"],),
+            ).fetchone()[0]
+            if device_count >= int(primary["devices_per_branch"]):
+                raise LicenseAuthorityError(
+                    409, "DEVICE_LIMIT_REACHED",
+                    "La sucursal alcanzó el límite de dispositivos.",
+                )
+
+            device_id = str(uuid.uuid4())
+            connection.execute(
+                """INSERT INTO license_devices
+                   (id, license_id, branch_id, installation_id, device_label,
+                    token_hash, activated_at, last_validated_at,
+                    device_public_key, device_fingerprint, device_metadata_json)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    device_id,
+                    primary["license_id"],
+                    branch["id"],
+                    request["installation_id"],
+                    request["device_label"],
+                    request["request_token_hash"],
+                    now,
+                    now,
+                    request["device_public_key"],
+                    request["device_fingerprint"],
+                    request["device_metadata_json"],
+                ),
+            )
+            connection.execute(
+                "UPDATE license_branches SET status = 'active' WHERE id = ?",
+                (branch["id"],),
+            )
+            connection.execute(
+                """UPDATE license_access_requests
+                   SET status = 'approved', reviewed_at = ?,
+                       reviewed_by_device_id = ?, device_id = ?
+                   WHERE id = ?""",
+                (now, primary["id"], device_id, request_id),
+            )
+            self.authority._event(
+                connection,
+                primary["license_id"],
+                "enterprise.device.access_approved",
+                "primary_device",
+                {
+                    "request_id": request_id,
+                    "branch_id": branch["id"],
+                    "device_id": device_id,
+                    "reviewed_by_device_id": primary["id"],
+                },
+            )
+        return {
+            "request_id": request_id,
+            "status": "approved",
+            "branch_id": branch["id"],
+            "branch_code": branch["branch_code"],
+            "branch_name": branch["name"],
+            "device_id": device_id,
+            "approved_at": now,
+        }
+
+    def reject_device_access(
+        self,
+        activation_token: str,
+        request_id: str,
+        approval_pin: str,
+    ) -> dict[str, Any]:
+        now = iso(utc_now())
+        with database(self.database_path) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            primary = self._primary_device_for_token(connection, activation_token)
+            request = connection.execute(
+                """SELECT * FROM license_access_requests
+                   WHERE id = ? AND license_id = ?""",
+                (request_id, primary["license_id"]),
+            ).fetchone()
+            if request is None:
+                raise LicenseAuthorityError(404, "ACCESS_REQUEST_NOT_FOUND", "No se encontró la solicitud.")
+            if request["status"] != "pending" or request["expires_at"] <= now:
+                raise LicenseAuthorityError(
+                    409, "ACCESS_REQUEST_NOT_PENDING",
+                    "La solicitud ya no está pendiente o venció.",
+                )
+            self._verify_primary_approval_pin(connection, primary, request)
+            connection.execute(
+                """UPDATE license_access_requests SET status = 'rejected',
+                   reviewed_at = ?, reviewed_by_device_id = ? WHERE id = ?""",
+                (now, primary["id"], request_id),
+            )
+            connection.execute(
+                "UPDATE license_branches SET status = 'expired' WHERE id = ? AND status = 'pending'",
+                (request["branch_id"],),
+            )
+            self.authority._event(
+                connection,
+                primary["license_id"],
+                "enterprise.device.access_rejected",
+                "primary_device",
+                {
+                    "request_id": request_id,
+                    "branch_id": request["branch_id"],
+                    "reviewed_by_device_id": primary["id"],
+                },
+            )
+        return {"request_id": request_id, "status": "rejected", "reviewed_at": now}
+
+    def check_device_access_request(
+        self,
+        request_id: str,
+        request_secret: str,
+    ) -> dict[str, Any]:
+        now = iso(utc_now())
+        secret_digest = _token_hash(request_secret.strip())
+        with database(self.database_path) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                """SELECT r.*, b.name AS branch_name, b.branch_code,
+                          b.role AS branch_role, b.status AS branch_status,
+                          l.subject, l.revoked_at AS license_revoked_at,
+                          l.not_before, l.expires_at, l.branch_limit,
+                          l.devices_per_branch, p.status AS product_status
+                   FROM license_access_requests r
+                   JOIN license_branches b ON b.id = r.branch_id
+                   JOIN licenses l ON l.id = r.license_id
+                   JOIN products p ON p.id = l.product_id
+                   WHERE r.id = ? AND r.request_token_hash = ?""",
+                (request_id, secret_digest),
+            ).fetchone()
+            if row is None:
+                raise LicenseAuthorityError(401, "INVALID_ACCESS_REQUEST_SECRET", "La solicitud no existe o su secreto no es válido.")
+            if row["status"] == "pending" and row["expires_at"] <= now:
+                connection.execute(
+                    "UPDATE license_access_requests SET status = 'expired' WHERE id = ?",
+                    (request_id,),
+                )
+                connection.execute(
+                    "UPDATE license_branches SET status = 'expired' WHERE id = ? AND status = 'pending'",
+                    (row["branch_id"],),
+                )
+                return {"request_id": request_id, "status": "expired"}
+            if row["status"] != "approved":
+                return {
+                    "request_id": request_id,
+                    "status": row["status"],
+                    "expires_at": row["expires_at"],
+                }
+
+            device = connection.execute(
+                """SELECT * FROM license_devices
+                   WHERE id = ? AND revoked_at IS NULL""",
+                (row["device_id"],),
+            ).fetchone()
+            if device is None or row["branch_status"] != "active":
+                raise LicenseAuthorityError(
+                    403, "DEVICE_ACCESS_REVOKED",
+                    "La autorización del dispositivo ya no está activa.",
+                )
+            license_row = dict(row)
+            license_row["id"] = row["license_id"]
+            license_row["revoked_at"] = row["license_revoked_at"]
+            license_row["product_code"] = "eshokfix"
+            license_row["product_name"] = "eShokFix"
+            license_row["product_status"] = row["product_status"]
+            branch_data = {
+                "id": row["branch_id"],
+                "license_id": row["license_id"],
+                "branch_code": row["branch_code"],
+                "name": row["branch_name"],
+                "role": row["branch_role"],
+                "status": row["branch_status"],
+            }
+            device_data = dict(device)
+        response = self._response(license_row, branch_data, device_data, request_secret)
+        response["request_id"] = request_id
+        response["status"] = "approved"
+        return response
+
     def create_invitation(self, activation_token: str, branch_name: str,
                           expires_hours: int = 24, branch_id: str | None = None) -> dict[str, Any]:
         if not 1 <= expires_hours <= 72:
