@@ -173,7 +173,6 @@ def create_public_license_app(
             payload.device_public_key,
             payload.device_challenge_id,
             payload.device_signature,
-            payload.approval_pin,
         )):
             raise HTTPException(
                 status_code=422,
