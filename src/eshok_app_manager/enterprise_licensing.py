@@ -1772,15 +1772,13 @@ class EnterpriseLicenseService:
         with database(self.database_path) as connection:
             connection.execute("BEGIN IMMEDIATE")
             row = connection.execute(
-                """SELECT d.id, d.is_primary_device, b.role AS branch_role
-                   FROM license_devices d
-                   JOIN license_branches b ON b.id = d.branch_id
-                   WHERE d.id = ? AND d.license_id = ? AND d.revoked_at IS NULL""",
+                """SELECT id, is_primary_device FROM license_devices
+                   WHERE id = ? AND license_id = ? AND revoked_at IS NULL""",
                 (device_id, license_id),
             ).fetchone()
             if row is None:
                 raise LicenseAuthorityError(404, "DEVICE_NOT_FOUND", "No se encontró un dispositivo activo.")
-            if row["is_primary_device"] or row["branch_role"] == "primary":
+            if row["is_primary_device"]:
                 raise LicenseAuthorityError(
                     409,
                     "PRIMARY_DEVICE_RELEASE_PAYMENT_REQUIRED",
