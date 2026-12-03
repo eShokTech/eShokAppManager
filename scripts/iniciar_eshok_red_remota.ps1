@@ -93,6 +93,10 @@ try {
         throw "La carpeta configurada no contiene la base de datos esperada ($DatabasePath). No crearé otra base ni cambiaré la autoridad local."
     }
 
+    # Pass the exact same database location to the gateway process. This also
+    # prevents the gateway from falling back to the elevated user's profile.
+    $env:ESHOK_APP_MANAGER_DATA = $DataDirectory
+
     $PublicUrlFile = Join-Path $DataDirectory "public_license_gateway_url.txt"
     Remove-Item -LiteralPath $PublicUrlFile -Force -ErrorAction SilentlyContinue
 
