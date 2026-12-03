@@ -1494,7 +1494,16 @@ class LicenseManagerPage(QWidget):
             ),
             None,
         )
-        if selected_device and selected_device.get("is_primary_device"):
+        branch_item = self.branch_table.item(branch_row, 0)
+        branch_id = branch_item.data(Qt.ItemDataRole.UserRole) if branch_item else None
+        selected_branch = next(
+            (item for item in self.enterprise_branches if item.get("id") == branch_id),
+            None,
+        )
+        if selected_device and (
+            selected_device.get("is_primary_device")
+            or (selected_branch and selected_branch.get("role") == "primary")
+        ):
             self._set_feedback(
                 "El principal requiere el procedimiento de liberación con pago y PIN administrativo.",
                 error=True,
