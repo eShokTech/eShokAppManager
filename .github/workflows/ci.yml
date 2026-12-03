@@ -1,7 +1,7 @@
 name: CI
 
 permissions:
-  contents: write
+  contents: read
 
 on:
   push:
@@ -32,9 +32,6 @@ jobs:
       - name: Resolve license SDK dependencies
         working-directory: clients/dart/eshok_license_client
         run: dart pub get
-      - name: Format license SDK
-        working-directory: clients/dart/eshok_license_client
-        run: dart format lib test bin
       - name: Verify license SDK formatting
         working-directory: clients/dart/eshok_license_client
         run: dart format --output=none --set-exit-if-changed lib test bin
@@ -44,14 +41,3 @@ jobs:
       - name: Test license SDK
         working-directory: clients/dart/eshok_license_client
         run: dart test
-      - name: Commit Dart formatter changes
-        if: success() && github.event_name == 'push' && github.ref != 'refs/heads/main'
-        shell: bash
-        run: |
-          if [[ -n "$(git status --porcelain -- clients/dart/eshok_license_client/lib clients/dart/eshok_license_client/test clients/dart/eshok_license_client/bin)" ]]; then
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add clients/dart/eshok_license_client/lib clients/dart/eshok_license_client/test clients/dart/eshok_license_client/bin
-            git commit -m "style(phase-5): format license client SDK"
-            git push origin "HEAD:${GITHUB_REF_NAME}"
-          fi
