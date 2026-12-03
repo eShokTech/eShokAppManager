@@ -29,15 +29,42 @@ PUBLIC_GATEWAY_PORT = 8788
 
 
 def _service_data_directory() -> Path | None:
-    """Read the same data folder used by the Windows service."""
+    """Resolve the Windows service data directory without a user-profile fallback.
+
+    An explicit ESHOK_APP_MANAGER_DATA value is an intentional operator choice.
+    Otherwise, Windows must have a valid service registry value. Missing or
+    malformed service configuration is fatal rather than selecting LocalSystem's
+    or an elevated administrator's default profile.
+    """
     if sys.platform != "win32" or "ESHOK_APP_MANAGER_DATA" in os.environ:
         return None
-    try:
-        from .windows_service import read_service_data_directory
 
-        return read_service_data_directory()
-    except (ImportError, OSError, RuntimeError):
-        return None
+    import winreg
+
+    registry_path = r"SYSTEM\\CurrentControlSet\\Services\\eShokAppManager\\Parameters"
+    try:
+        with winreg.OpenKey(
+            winreg.HKEY_LOCAL_MACHINE,
+            registry_path,
+            0,
+            winreg.KEY_QUERY_VALUE,
+        ) as key:
+            value, value_type = winreg.QueryValueEx(key, "DataDirectory")
+    except OSError as exc:
+        raise RuntimeError(
+            "No se pudo leer DataDirectory del servicio eShokAppManager. "
+            "No se utilizará una carpeta de datos alternativa."
+        ) from exc
+
+    if value_type != winreg.REG_SZ or not isinstance(value, str) or not value.strip():
+        raise RuntimeError(
+            "DataDirectory del servicio eShokAppManager está vacío o no es REG_SZ."
+        )
+
+    data_directory = Path(value)
+    if not data_directory.is_absolute():
+        raise RuntimeError("DataDirectory del servicio debe ser una ruta absoluta.")
+    return data_directory
 
 
 def create_public_license_app(
@@ -51,10 +78,14 @@ def create_public_license_app(
     additionally exposes the constrained customer-side enterprise activation,
     one-time branch invitation, join and validation endpoints.
     """
-    config = settings or Settings.from_env()
-    service_data_dir = _service_data_directory()
-    if service_data_dir is not None:
-        config = replace(config, data_dir=service_data_dir)
+    # Explicit Settings are used by tests/embedded callers and must remain
+    # authoritative. The executable entry point resolves the service registry
+    # before passing Settings here.
+    config = settings if settings is not None else Settings.from_env()
+    if settings is None:
+        service_data_dir = _service_data_directory()
+        if service_data_dir is not None:
+            config = replace(config, data_dir=service_data_dir)
 
     # This gateway is a secondary public surface over the already-running
     # local authority. It must never bootstrap a new SQLite database when the
