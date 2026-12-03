@@ -147,6 +147,11 @@ class EnterpriseLicenseService:
         }
         with database(self.database_path) as connection:
             connection.execute(
+                """DELETE FROM license_device_challenges
+                   WHERE expires_at <= ? OR used_at IS NOT NULL""",
+                (now,),
+            )
+            connection.execute(
                 """INSERT INTO license_device_challenges
                    (id, installation_id, device_public_key, device_fingerprint,
                     purpose, nonce, created_at, expires_at)
@@ -187,6 +192,7 @@ class EnterpriseLicenseService:
         now_dt = utc_now()
         now = iso(now_dt)
         with database(self.database_path) as connection:
+            connection.execute("BEGIN IMMEDIATE")
             challenge = connection.execute(
                 "SELECT * FROM license_device_challenges WHERE id = ?",
                 (challenge_id,),
@@ -225,10 +231,15 @@ class EnterpriseLicenseService:
                 raise LicenseAuthorityError(
                     401, "DEVICE_SIGNATURE_INVALID", "El dispositivo no pudo demostrar su identidad."
                 ) from exc
-            connection.execute(
+            updated = connection.execute(
                 "UPDATE license_device_challenges SET used_at = ? WHERE id = ? AND used_at IS NULL",
                 (now, challenge_id),
             )
+            if updated.rowcount != 1:
+                raise LicenseAuthorityError(
+                    401, "DEVICE_CHALLENGE_REPLAYED",
+                    "El desafío del dispositivo ya fue utilizado.",
+                )
         return identity
 
     def _primary_device_for_token(self, connection, activation_token: str):
@@ -1032,8 +1043,10 @@ class EnterpriseLicenseService:
                 """SELECT r.*, b.name AS branch_name, b.branch_code,
                           b.role AS branch_role, b.status AS branch_status,
                           l.subject, l.revoked_at AS license_revoked_at,
-                          l.not_before, l.expires_at, l.branch_limit,
-                          l.devices_per_branch, p.status AS product_status
+                          l.not_before AS license_not_before,
+                          l.expires_at AS license_expires_at,
+                          l.branch_limit, l.devices_per_branch,
+                          p.status AS product_status
                    FROM license_access_requests r
                    JOIN license_branches b ON b.id = r.branch_id
                    JOIN licenses l ON l.id = r.license_id
@@ -1073,6 +1086,8 @@ class EnterpriseLicenseService:
             license_row = dict(row)
             license_row["id"] = row["license_id"]
             license_row["revoked_at"] = row["license_revoked_at"]
+            license_row["not_before"] = row["license_not_before"]
+            license_row["expires_at"] = row["license_expires_at"]
             license_row["product_code"] = "eshokfix"
             license_row["product_name"] = "eShokFix"
             license_row["product_status"] = row["product_status"]
@@ -1342,6 +1357,16 @@ class EnterpriseLicenseService:
             device_data["last_validated_at"] = now
         return self._response(license_data, branch_data, device_data, activation_token)
 
+    @staticmethod
+    def _safe_device_metadata(raw_value: str | None) -> dict[str, Any]:
+        if not raw_value:
+            return {}
+        try:
+            value = json.loads(raw_value)
+        except (TypeError, json.JSONDecodeError):
+            return {}
+        return value if isinstance(value, dict) else {}
+
     def topology(self, license_id: str) -> list[dict[str, Any]]:
         with database(self.database_path) as connection:
             branches = connection.execute(
@@ -1368,9 +1393,8 @@ class EnterpriseLicenseService:
                     "devices": [
                         {
                             **dict(item),
-                            "device_metadata": (
-                                json.loads(item["device_metadata_json"])
-                                if item["device_metadata_json"] else {}
+                            "device_metadata": self._safe_device_metadata(
+                                item["device_metadata_json"]
                             ),
                         }
                         for item in devices
