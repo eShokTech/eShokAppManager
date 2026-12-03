@@ -767,7 +767,7 @@ def test_device_challenge_is_single_use_and_bad_pin_attempts_persist(tmp_path):
 
 def test_primary_biometric_approval_is_bound_to_request_and_decision(tmp_path):
     client, _settings = _setup(tmp_path)
-    headers, issued = _issue(client, branch_limit=3, devices_per_branch=2)
+    _headers, issued = _issue(client, branch_limit=3, devices_per_branch=2)
     primary_identity = _device_proof(
         client, "installation-primary-biometric", "primary_activation"
     )
