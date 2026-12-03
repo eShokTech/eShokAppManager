@@ -338,8 +338,8 @@ def test_database_records_phase_three_migration(licensing_client):
         ]
         user_version = connection.execute("PRAGMA user_version").fetchone()[0]
 
-    assert versions == [1, 2, 3, 4, 5]
-    assert user_version == 5
+    assert versions == [1, 2, 3, 4, 5, 6, 7]
+    assert user_version == 7
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows DPAPI and NTFS ACL are Windows-specific")

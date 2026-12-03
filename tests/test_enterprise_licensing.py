@@ -1,6 +1,13 @@
 from __future__ import annotations
 
+import base64
+
+import pytest
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
 from fastapi.testclient import TestClient
+
+from eshok_app_manager.licensing import LicenseAuthorityError, canonical_document
 
 from eshok_app_manager.api import create_app, create_owner
 from eshok_app_manager.config import Settings
@@ -66,6 +73,9 @@ def test_eshoK_enterprise_primary_and_secondary_branch_activation(tmp_path):
     assert issued["license_document"]["devices_per_branch"] == 2
     assert issued["max_activations"] == 4
 
+    primary_identity = _device_proof(
+        client, "device-primary-001", "primary_activation"
+    )
     primary = client.post(
         "/api/v1/licenses/activate-primary",
         json={
@@ -74,6 +84,11 @@ def test_eshoK_enterprise_primary_and_secondary_branch_activation(tmp_path):
             "installation_id": "device-primary-001",
             "device_label": "PC principal",
             "branch_name": "Sucursal principal",
+            "device_public_key": primary_identity["device_public_key"],
+            "device_challenge_id": primary_identity["device_challenge_id"],
+            "device_signature": primary_identity["device_signature"],
+            "device_metadata": primary_identity["device_metadata"],
+            "approval_pin": "482951",
         },
     )
     assert primary.status_code == 200, primary.text
@@ -81,80 +96,78 @@ def test_eshoK_enterprise_primary_and_secondary_branch_activation(tmp_path):
     primary_payload = primary_data["lease"]["payload"]
     assert primary_payload["organization_name"] == "Computech"
     assert primary_payload["branch_role"] == "primary"
+    assert primary_payload["device_role"] == "primary"
     assert primary_payload["branch_name"] == "Sucursal principal"
-    assert primary_payload["device_fingerprint"] == "device-primary-001"
+    assert primary_payload["device_fingerprint"] == primary_identity["device_fingerprint"]
 
-    # The license list and detail summary must report the same primary device
-    # that appears in the enterprise branch topology.
     listed = client.get("/api/v1/licenses", headers=headers)
     assert listed.status_code == 200, listed.text
     listed_license = next(item for item in listed.json() if item["id"] == issued["id"])
     assert listed_license["device_label"] == "PC principal"
     assert listed_license["installation_id"] == "device-primary-001"
+    assert listed_license["device_fingerprint"] == primary_identity["device_fingerprint"]
     assert listed_license["activated_at"]
     assert listed_license["last_validated_at"]
 
-    primary_details = client.get(
-        f"/api/v1/licenses/{issued['id']}",
-        headers=headers,
-    )
+    primary_details = client.get(f"/api/v1/licenses/{issued['id']}", headers=headers)
     assert primary_details.status_code == 200, primary_details.text
     assert primary_details.json()["device_label"] == "PC principal"
     assert primary_details.json()["installation_id"] == "device-primary-001"
+    assert primary_details.json()["device_metadata"]["model"] == "Pixel Test"
 
-    invitation = client.post(
-        "/api/v1/licenses/invitations",
-        json={
-            "activation_token": primary_data["activation_token"],
-            "branch_name": "Sucursal Reynosa Centro",
-            "expires_hours": 24,
-        },
+    secondary_identity = _device_proof(
+        client, "device-secondary-001", "access_request"
     )
-    assert invitation.status_code == 200, invitation.text
-    invitation_data = invitation.json()
-    assert invitation_data["invitation_code"].startswith("INV-")
-    assert invitation_data["branch_name"] == "Sucursal Reynosa Centro"
-
-    secondary = client.post(
-        "/api/v1/licenses/join",
+    request = client.post(
+        "/api/v1/licenses/access-requests",
         json={
-            "invitation_code": invitation_data["invitation_code"],
+            "product_code": "eshokfix",
+            "license_key": issued["license_key"],
             "installation_id": "device-secondary-001",
             "device_label": "Teléfono sucursal centro",
+            "branch_name": "Sucursal Reynosa Centro",
+            "device_public_key": secondary_identity["device_public_key"],
+            "device_challenge_id": secondary_identity["device_challenge_id"],
+            "device_signature": secondary_identity["device_signature"],
+            "device_metadata": secondary_identity["device_metadata"],
         },
     )
-    assert secondary.status_code == 200, secondary.text
-    secondary_payload = secondary.json()["lease"]["payload"]
-    assert secondary_payload["branch_role"] == "secondary"
-    assert secondary_payload["branch_id"] == invitation_data["branch_id"]
-    assert secondary_payload["devices_per_branch"] == 2
+    assert request.status_code == 200, request.text
+    request_data = request.json()
+    assert request_data["status"] == "pending"
+    assert request_data["device_fingerprint"] == secondary_identity["device_fingerprint"]
 
-    reused = client.post(
-        "/api/v1/licenses/join",
-        json={
-            "invitation_code": invitation_data["invitation_code"],
-            "installation_id": "device-secondary-002",
-            "device_label": "Equipo adicional",
-        },
+    pending = client.post(
+        "/api/v1/licenses/access-requests/pending",
+        json={"activation_token": primary_data["activation_token"]},
     )
-    assert reused.status_code == 401
-    assert reused.json()["detail"]["code"] == "INVALID_INVITATION"
+    assert pending.status_code == 200, pending.text
+    assert len(pending.json()["requests"]) == 1
+    assert pending.json()["requests"][0]["device_label"] == "Teléfono sucursal centro"
 
-    another_branch = client.post(
-        "/api/v1/licenses/invitations",
+    approved = client.post(
+        f"/api/v1/licenses/access-requests/{request_data['request_id']}/approve",
         json={
             "activation_token": primary_data["activation_token"],
-            "branch_name": "Tercera sucursal",
+            "approval_pin": "482951",
         },
     )
-    assert another_branch.status_code == 409
-    assert another_branch.json()["detail"]["code"] == "BRANCH_LIMIT_REACHED"
+    assert approved.status_code == 200, approved.text
+    assert approved.json()["status"] == "approved"
 
-    details = client.get(
-        f"/api/v1/licenses/{issued['id']}",
-        headers=headers,
+    authorized = client.post(
+        f"/api/v1/licenses/access-requests/{request_data['request_id']}/status",
+        json={"request_secret": request_data["request_secret"]},
     )
-    assert details.status_code == 200
+    assert authorized.status_code == 200, authorized.text
+    secondary_payload = authorized.json()["lease"]["payload"]
+    assert secondary_payload["branch_role"] == "secondary"
+    assert secondary_payload["device_role"] == "member"
+    assert secondary_payload["branch_name"] == "Sucursal Reynosa Centro"
+    assert secondary_payload["device_fingerprint"] == secondary_identity["device_fingerprint"]
+    assert secondary_payload["devices_per_branch"] == 2
+
+    details = client.get(f"/api/v1/licenses/{issued['id']}", headers=headers)
     topology = details.json()["enterprise_branches"]
     assert len(topology) == 2
     assert sum(len(branch["devices"]) for branch in topology) == 2
@@ -165,6 +178,9 @@ def test_enterprise_device_limit_invitation_expiration_and_online_validation(tmp
     client, _settings = _setup(tmp_path)
     _headers, issued = _issue(client, branch_limit=2, devices_per_branch=2)
 
+    primary_identity = _device_proof(
+        client, "device-primary", "primary_activation"
+    )
     primary = client.post(
         "/api/v1/licenses/activate-primary",
         json={
@@ -172,6 +188,11 @@ def test_enterprise_device_limit_invitation_expiration_and_online_validation(tmp
             "license_key": issued["license_key"],
             "installation_id": "device-primary",
             "device_label": "Principal",
+            "device_public_key": primary_identity["device_public_key"],
+            "device_challenge_id": primary_identity["device_challenge_id"],
+            "device_signature": primary_identity["device_signature"],
+            "device_metadata": primary_identity["device_metadata"],
+            "approval_pin": "482951",
         },
     )
     assert primary.status_code == 200, primary.text
@@ -234,6 +255,9 @@ def test_primary_only_invites_and_primary_branch_cannot_be_disabled(tmp_path):
     client, _settings = _setup(tmp_path)
     headers, issued = _issue(client, branch_limit=2, devices_per_branch=2)
 
+    primary_identity = _device_proof(
+        client, "primary-role-device", "primary_activation"
+    )
     primary = client.post(
         "/api/v1/licenses/activate-primary",
         json={
@@ -241,6 +265,11 @@ def test_primary_only_invites_and_primary_branch_cannot_be_disabled(tmp_path):
             "license_key": issued["license_key"],
             "installation_id": "primary-role-device",
             "device_label": "Principal",
+            "device_public_key": primary_identity["device_public_key"],
+            "device_challenge_id": primary_identity["device_challenge_id"],
+            "device_signature": primary_identity["device_signature"],
+            "device_metadata": primary_identity["device_metadata"],
+            "approval_pin": "482951",
         },
     )
     assert primary.status_code == 200, primary.text
@@ -297,6 +326,9 @@ def test_primary_only_invites_and_primary_branch_cannot_be_disabled(tmp_path):
 def test_license_revocation_cascades_to_enterprise_topology(tmp_path):
     client, _settings = _setup(tmp_path)
     headers, issued = _issue(client, branch_limit=2, devices_per_branch=2)
+    primary_identity = _device_proof(
+        client, "revoke-primary", "primary_activation"
+    )
     primary = client.post(
         "/api/v1/licenses/activate-primary",
         json={
@@ -304,6 +336,11 @@ def test_license_revocation_cascades_to_enterprise_topology(tmp_path):
             "license_key": issued["license_key"],
             "installation_id": "revoke-primary",
             "device_label": "Principal",
+            "device_public_key": primary_identity["device_public_key"],
+            "device_challenge_id": primary_identity["device_challenge_id"],
+            "device_signature": primary_identity["device_signature"],
+            "device_metadata": primary_identity["device_metadata"],
+            "approval_pin": "482951",
         },
     )
     assert primary.status_code == 200, primary.text
@@ -377,4 +414,426 @@ def test_enterprise_license_key_requires_prefix_and_rejects_over_capacity(tmp_pa
         },
     )
     assert too_large.status_code == 422
+    client.close()
+
+
+def _device_proof(
+    client: TestClient,
+    installation_id: str,
+    purpose: str,
+    private_key=None,
+):
+    private_key = private_key or ec.generate_private_key(ec.SECP256R1())
+    public_der = private_key.public_key().public_bytes(
+        serialization.Encoding.DER,
+        serialization.PublicFormat.SubjectPublicKeyInfo,
+    )
+    public_key = base64.b64encode(public_der).decode("ascii")
+    challenge = client.post(
+        "/api/v1/device-identity/challenges",
+        json={
+            "installation_id": installation_id,
+            "device_public_key": public_key,
+            "purpose": purpose,
+        },
+    )
+    assert challenge.status_code == 200, challenge.text
+    signing_document = challenge.json()["signing_document"]
+    signature = private_key.sign(
+        canonical_document(signing_document),
+        ec.ECDSA(hashes.SHA256()),
+    )
+    return {
+        "private_key": private_key,
+        "device_public_key": public_key,
+        "device_challenge_id": challenge.json()["challenge_id"],
+        "device_signature": base64.b64encode(signature).decode("ascii"),
+        "device_metadata": {
+            "manufacturer": "Google",
+            "model": "Pixel Test",
+            "os_version": "Android 16",
+            "sdk_int": 36,
+            "app_version": "0.2.0",
+        },
+        "device_fingerprint": challenge.json()["device_fingerprint"],
+    }
+
+
+def test_device_identity_primary_and_secondary_approval_flow(tmp_path):
+    client, _settings = _setup(tmp_path)
+    headers, issued = _issue(client, branch_limit=3, devices_per_branch=2)
+
+    primary_identity = _device_proof(
+        client, "installation-primary", "primary_activation"
+    )
+    primary_payload = {
+        "product_code": "eshokfix",
+        "license_key": issued["license_key"],
+        "installation_id": "installation-primary",
+        "device_label": "Pixel principal",
+        "branch_name": "Sucursal principal",
+        "device_public_key": primary_identity["device_public_key"],
+        "device_challenge_id": primary_identity["device_challenge_id"],
+        "device_signature": primary_identity["device_signature"],
+        "device_metadata": primary_identity["device_metadata"],
+        "approval_pin": "482951",
+    }
+    primary = client.post("/api/v1/licenses/activate-primary", json=primary_payload)
+    assert primary.status_code == 200, primary.text
+    primary_data = primary.json()
+    primary_branch_id = primary_data["lease"]["payload"]["branch_id"]
+    assert primary_data["lease"]["payload"]["device_role"] == "primary"
+    assert primary_data["lease"]["payload"]["device_role"] == "primary"
+    assert primary_data["lease"]["payload"]["device_fingerprint"] == (
+        primary_identity["device_fingerprint"]
+    )
+    assert primary_data["lease"]["payload"]["device_metadata"]["model"] == "Pixel Test"
+
+    details = client.get(
+        f"/api/v1/licenses/{issued['id']}",
+        headers=headers,
+    )
+    assert details.status_code == 200
+    primary_branch = details.json()["enterprise_branches"][0]
+    registered_primary = primary_branch["devices"][0]
+    assert registered_primary["is_primary_device"] == 1
+    assert registered_primary["device_fingerprint"] == primary_identity["device_fingerprint"]
+    assert registered_primary["device_metadata"]["manufacturer"] == "Google"
+    assert registered_primary["device_metadata"]["model"] == "Pixel Test"
+    assert registered_primary["device_metadata"]["os_version"] == "Android 16"
+
+    secondary_identity = _device_proof(
+        client, "installation-secondary", "access_request"
+    )
+    access_request = client.post(
+        "/api/v1/licenses/access-requests",
+        json={
+            "product_code": "eshokfix",
+            "license_key": issued["license_key"],
+            "installation_id": "installation-secondary",
+            "device_label": "Samsung sucursal centro",
+            "branch_name": "Sucursal Centro",
+            "device_public_key": secondary_identity["device_public_key"],
+            "device_challenge_id": secondary_identity["device_challenge_id"],
+            "device_signature": secondary_identity["device_signature"],
+            "device_metadata": secondary_identity["device_metadata"],
+        },
+    )
+    assert access_request.status_code == 200, access_request.text
+    pending = access_request.json()
+    assert pending["status"] == "pending"
+    assert len(pending["request_secret"]) >= 40
+
+    listed = client.post(
+        "/api/v1/licenses/access-requests/pending",
+        json={"activation_token": primary_data["activation_token"]},
+    )
+    assert listed.status_code == 200, listed.text
+    listed_requests = listed.json()["requests"]
+    assert len(listed_requests) == 1
+    assert listed_requests[0]["device_label"] == "Samsung sucursal centro"
+    assert listed_requests[0]["device_fingerprint"] == secondary_identity["device_fingerprint"]
+    assert "request_secret" not in listed_requests[0]
+
+    topology = client.get(
+        f"/api/v1/licenses/{issued['id']}",
+        headers=headers,
+    ).json()["enterprise_branches"]
+    secondary_branch = next(branch for branch in topology if branch["id"] == pending["branch_id"])
+    assert secondary_branch["status"] == "pending"
+    assert secondary_branch["devices"] == []
+
+    wrong_pin = client.post(
+        f"/api/v1/licenses/access-requests/{pending['request_id']}/approve",
+        json={
+            "activation_token": primary_data["activation_token"],
+            "approval_pin": "000000",
+        },
+    )
+    assert wrong_pin.status_code == 401
+    assert wrong_pin.json()["detail"]["code"] == "INVALID_APPROVAL_PIN"
+
+    approved = client.post(
+        f"/api/v1/licenses/access-requests/{pending['request_id']}/approve",
+        json={
+            "activation_token": primary_data["activation_token"],
+            "approval_pin": "482951",
+            "target_branch_id": primary_branch_id,
+        },
+    )
+    assert approved.status_code == 200, approved.text
+    assert approved.json()["status"] == "approved"
+
+    status = client.post(
+        f"/api/v1/licenses/access-requests/{pending['request_id']}/status",
+        json={"request_secret": pending["request_secret"]},
+    )
+    assert status.status_code == 200, status.text
+    status_data = status.json()
+    assert status_data["status"] == "approved"
+    assert status_data["activation_token"] == pending["request_secret"]
+    assert status_data["lease"]["payload"]["branch_role"] == "primary"
+    assert status_data["lease"]["payload"]["device_role"] == "member"
+    assert status_data["lease"]["payload"]["branch_id"] == primary_branch_id
+    assert status_data["lease"]["payload"]["branch_name"] == "Sucursal principal"
+    assert status_data["lease"]["payload"]["device_fingerprint"] == (
+        secondary_identity["device_fingerprint"]
+    )
+    assert status_data["lease"]["payload"]["license_expires_at"] is None
+    assert status_data["lease"]["payload"]["expires_at"] != pending["expires_at"]
+
+    verified = client.post(
+        "/api/v1/licenses/verify",
+        json={
+            "activation_token": pending["request_secret"],
+            "installation_id": "installation-secondary",
+        },
+    )
+    assert verified.status_code == 200, verified.text
+    assert verified.json()["lease"]["payload"]["device_role"] == "member"
+    assert verified.json()["lease"]["payload"]["branch_id"] == primary_branch_id
+    assert verified.json()["lease"]["payload"]["device_fingerprint"] == (
+        secondary_identity["device_fingerprint"]
+    )
+
+    # Revoking the root does not silently promote a member on database restart.
+    topology_after_join = client.get(
+        f"/api/v1/licenses/{issued['id']}",
+        headers=headers,
+    ).json()["enterprise_branches"]
+    primary_device_id = next(
+        device["id"]
+        for branch in topology_after_join
+        for device in branch["devices"]
+        if device.get("is_primary_device") == 1
+    )
+    member_device_id = next(
+        device["id"]
+        for branch in topology_after_join
+        for device in branch["devices"]
+        if device.get("is_primary_device") == 0 and device.get("revoked_at") is None
+    )
+    client.app.state.enterprise_licenses.revoke_device(
+        issued["id"], primary_device_id, "test", "root device replacement",
+    )
+    from eshok_app_manager.database import initialize
+    initialize(_settings.database_path)
+    with pytest.raises(LicenseAuthorityError) as error:
+        client.app.state.enterprise_licenses.list_pending_access_requests(
+            pending["request_secret"]
+        )
+    assert error.value.code == "INVALID_ACTIVATION"
+    from eshok_app_manager.database import database
+    with database(_settings.database_path) as connection:
+        member = connection.execute(
+            "SELECT is_primary_device FROM license_devices WHERE id = ?",
+            (member_device_id,),
+        ).fetchone()
+    assert member["is_primary_device"] == 0
+
+    replay = client.post(
+        "/api/v1/device-identity/challenges",
+        json={
+            "installation_id": "installation-secondary",
+            "device_public_key": secondary_identity["device_public_key"],
+            "purpose": "access_request",
+        },
+    )
+    assert replay.status_code == 200
+    reused_challenge = replay.json()
+    reused_signature = secondary_identity["private_key"].sign(
+        canonical_document(reused_challenge["signing_document"]),
+        ec.ECDSA(hashes.SHA256()),
+    )
+    replay_request = client.post(
+        "/api/v1/licenses/access-requests",
+        json={
+            "product_code": "eshokfix",
+            "license_key": issued["license_key"],
+            "installation_id": "installation-secondary",
+            "device_label": "Duplicado",
+            "branch_name": "Sucursal duplicada",
+            "device_public_key": secondary_identity["device_public_key"],
+            "device_challenge_id": reused_challenge["challenge_id"],
+            "device_signature": base64.b64encode(reused_signature).decode("ascii"),
+        },
+    )
+    assert replay_request.status_code == 409
+    assert replay_request.json()["detail"]["code"] == "DEVICE_ALREADY_REGISTERED"
+
+    # A member device on the primary branch is not allowed to approve anyone.
+    denied = client.post(
+        "/api/v1/licenses/access-requests/pending",
+        json={"activation_token": pending["request_secret"]},
+    )
+    assert denied.status_code == 403
+    assert denied.json()["detail"]["code"] == "PRIMARY_DEVICE_REQUIRED"
+    client.close()
+
+
+def test_device_challenge_is_single_use_and_bad_pin_attempts_persist(tmp_path):
+    client, _settings = _setup(tmp_path)
+    _headers, issued = _issue(client, branch_limit=2, devices_per_branch=1)
+    primary_identity = _device_proof(client, "primary-once", "primary_activation")
+    primary = client.post(
+        "/api/v1/licenses/activate-primary",
+        json={
+            "product_code": "eshokfix",
+            "license_key": issued["license_key"],
+            "installation_id": "primary-once",
+            "device_label": "Principal",
+            "device_public_key": primary_identity["device_public_key"],
+            "device_challenge_id": primary_identity["device_challenge_id"],
+            "device_signature": primary_identity["device_signature"],
+            "approval_pin": "123987",
+        },
+    )
+    assert primary.status_code == 200, primary.text
+
+    duplicate_identity = _device_proof(
+        client, "different-installation", "primary_activation"
+    )
+    duplicate_activation = client.post(
+        "/api/v1/licenses/activate-primary",
+        json={
+            "product_code": "eshokfix",
+            "license_key": issued["license_key"],
+            "installation_id": "different-installation",
+            "device_label": "Clon",
+            "device_public_key": duplicate_identity["device_public_key"],
+            "device_challenge_id": duplicate_identity["device_challenge_id"],
+            "device_signature": duplicate_identity["device_signature"],
+        },
+    )
+    assert duplicate_activation.status_code == 409
+    assert duplicate_activation.json()["detail"]["code"] == "PRIMARY_DEVICE_ALREADY_BOUND"
+
+    challenge = _device_proof(client, "secondary-bad-pin", "access_request")
+    request = client.post(
+        "/api/v1/licenses/access-requests",
+        json={
+            "product_code": "eshokfix",
+            "license_key": issued["license_key"],
+            "installation_id": "secondary-bad-pin",
+            "device_label": "Secundario",
+            "branch_name": "Sucursal secundaria",
+            "device_public_key": challenge["device_public_key"],
+            "device_challenge_id": challenge["device_challenge_id"],
+            "device_signature": challenge["device_signature"],
+        },
+    )
+    assert request.status_code == 200, request.text
+    request_id = request.json()["request_id"]
+    for attempt in range(5):
+        failed = client.post(
+            f"/api/v1/licenses/access-requests/{request_id}/approve",
+            json={
+                "activation_token": primary.json()["activation_token"],
+                "approval_pin": "000000",
+            },
+        )
+        assert failed.status_code == (429 if attempt == 4 else 401)
+    final_status = client.post(
+        f"/api/v1/licenses/access-requests/{request_id}/status",
+        json={"request_secret": request.json()["request_secret"]},
+    )
+    assert final_status.status_code == 200
+    assert final_status.json()["status"] == "rejected"
+    client.close()
+
+
+def test_primary_biometric_approval_is_bound_to_request_and_decision(tmp_path):
+    client, _settings = _setup(tmp_path)
+    headers, issued = _issue(client, branch_limit=3, devices_per_branch=2)
+    primary_identity = _device_proof(
+        client, "installation-primary-biometric", "primary_activation"
+    )
+    primary = client.post(
+        "/api/v1/licenses/activate-primary",
+        json={
+            "product_code": "eshokfix",
+            "license_key": issued["license_key"],
+            "installation_id": "installation-primary-biometric",
+            "device_label": "Pixel principal",
+            "branch_name": "Sucursal principal",
+            "device_public_key": primary_identity["device_public_key"],
+            "device_challenge_id": primary_identity["device_challenge_id"],
+            "device_signature": primary_identity["device_signature"],
+            "device_metadata": primary_identity["device_metadata"],
+            "approval_pin": "482951",
+        },
+    )
+    assert primary.status_code == 200, primary.text
+    activation_token = primary.json()["activation_token"]
+
+    secondary_identity = _device_proof(
+        client, "installation-secondary-biometric", "access_request"
+    )
+    requested = client.post(
+        "/api/v1/licenses/access-requests",
+        json={
+            "product_code": "eshokfix",
+            "license_key": issued["license_key"],
+            "installation_id": "installation-secondary-biometric",
+            "device_label": "Sucursal secundaria",
+            "branch_name": "Sucursal Norte",
+            "device_public_key": secondary_identity["device_public_key"],
+            "device_challenge_id": secondary_identity["device_challenge_id"],
+            "device_signature": secondary_identity["device_signature"],
+            "device_metadata": secondary_identity["device_metadata"],
+        },
+    )
+    assert requested.status_code == 200, requested.text
+    access = requested.json()
+
+    challenge = client.post(
+        f"/api/v1/licenses/access-requests/{access['request_id']}/approval-document",
+        json={"activation_token": activation_token, "decision": "approve"},
+    )
+    assert challenge.status_code == 200, challenge.text
+    document = challenge.json()["signing_document"]
+    assert document["request_id"] == access["request_id"]
+    assert document["decision"] == "approve"
+
+    signature = primary_identity["private_key"].sign(
+        canonical_document(document),
+        ec.ECDSA(hashes.SHA256()),
+    )
+    signed_approval = client.post(
+        f"/api/v1/licenses/access-requests/{access['request_id']}/approve",
+        json={
+            "activation_token": activation_token,
+            "approval_signature": base64.b64encode(signature).decode("ascii"),
+        },
+    )
+    assert signed_approval.status_code == 200, signed_approval.text
+    assert signed_approval.json()["status"] == "approved"
+
+    second_identity = _device_proof(
+        client, "installation-secondary-biometric-2", "access_request"
+    )
+    second_request = client.post(
+        "/api/v1/licenses/access-requests",
+        json={
+            "product_code": "eshokfix",
+            "license_key": issued["license_key"],
+            "installation_id": "installation-secondary-biometric-2",
+            "device_label": "Otra sucursal",
+            "branch_name": "Sucursal Sur",
+            "device_public_key": second_identity["device_public_key"],
+            "device_challenge_id": second_identity["device_challenge_id"],
+            "device_signature": second_identity["device_signature"],
+            "device_metadata": second_identity["device_metadata"],
+        },
+    )
+    assert second_request.status_code == 200, second_request.text
+    replay = client.post(
+        f"/api/v1/licenses/access-requests/{second_request.json()['request_id']}/approve",
+        json={
+            "activation_token": activation_token,
+            "approval_signature": base64.b64encode(signature).decode("ascii"),
+        },
+    )
+    assert replay.status_code == 401
+    assert replay.json()["detail"]["code"] == "INVALID_BIOMETRIC_APPROVAL"
     client.close()

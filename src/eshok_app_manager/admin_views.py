@@ -5,8 +5,10 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QThread, Qt, QUrl, Signal
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
+    QApplication,
     QFrame,
     QGridLayout,
     QHBoxLayout,
@@ -21,6 +23,12 @@ from PySide6.QtWidgets import (
 )
 
 from .client import APIError, AppManagerClient
+from .remote_access import (
+    TAILSCALE_WINDOWS_DOWNLOAD_URL,
+    RemoteAccessError,
+    configure_tailscale_funnel,
+    tailscale_funnel_status,
+)
 
 
 _EVENT_LABELS = {
@@ -278,6 +286,25 @@ class AuditPage(QWidget):
         self.refresh_button.setEnabled(True)
 
 
+
+
+class _TailscaleSetupWorker(QThread):
+    configured = Signal(str)
+    failed = Signal(str)
+
+    def __init__(self, data_directory: str) -> None:
+        super().__init__()
+        self.data_directory = data_directory
+
+    def run(self) -> None:
+        try:
+            public_url = configure_tailscale_funnel(self.data_directory)
+        except (RemoteAccessError, OSError, RuntimeError) as exc:
+            self.failed.emit(str(exc))
+        else:
+            self.configured.emit(public_url)
+
+
 class SettingsPage(QWidget):
     """Local service and owner PIN settings."""
 
@@ -296,6 +323,9 @@ class SettingsPage(QWidget):
         self.token = token
         self.username = username
         self.on_pin_changed = on_pin_changed
+        self.data_dir = data_dir
+        self.remote_worker: _TailscaleSetupWorker | None = None
+        self.remote_public_url: str | None = None
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(26, 23, 26, 20)
@@ -316,6 +346,46 @@ class SettingsPage(QWidget):
         test_button.clicked.connect(self.test_connection)
         server_layout.addWidget(test_button, alignment=Qt.AlignmentFlag.AlignLeft)
         layout.addWidget(server_card)
+
+        remote_card, remote_layout = _surface_card("Conexión remota sin ADB")
+        remote_layout.addWidget(QLabel(
+            "Publica únicamente el gateway seguro de licencias, Lectura y actualizaciones. "
+            "El panel administrativo y la base de datos no se exponen."
+        ))
+        self.remote_status = QLabel("Consultando Tailscale Funnel…")
+        self.remote_status.setObjectName("mutedText")
+        self.remote_status.setWordWrap(True)
+        remote_layout.addWidget(self.remote_status)
+        self.remote_url_label = QLabel("")
+        self.remote_url_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.remote_url_label.setWordWrap(True)
+        remote_layout.addWidget(self.remote_url_label)
+        remote_actions = QHBoxLayout()
+        self.install_tailscale_button = QPushButton("Instalar / abrir Tailscale")
+        self.install_tailscale_button.clicked.connect(self.open_tailscale_download)
+        self.configure_remote_button = QPushButton("Activar conexión remota")
+        self.configure_remote_button.setObjectName("primaryButton")
+        self.configure_remote_button.clicked.connect(self.configure_remote_access)
+        self.refresh_remote_button = QPushButton("Comprobar estado")
+        self.refresh_remote_button.clicked.connect(self.refresh_remote_status)
+        self.copy_remote_button = QPushButton("Copiar URL")
+        self.copy_remote_button.setEnabled(False)
+        self.copy_remote_button.clicked.connect(self.copy_remote_url)
+        remote_actions.addWidget(self.install_tailscale_button)
+        remote_actions.addWidget(self.configure_remote_button)
+        remote_actions.addWidget(self.refresh_remote_button)
+        remote_actions.addWidget(self.copy_remote_button)
+        remote_layout.addLayout(remote_actions)
+        remote_note = QLabel(
+            "Configuración única: instala Tailscale en esta PC, inicia sesión y habilita "
+            "HTTPS/Funnel en su panel. Después activa aquí la conexión. El teléfono no "
+            "necesita Tailscale, USB ni ADB. La PC debe permanecer encendida y conectada."
+        )
+        remote_note.setObjectName("mutedText")
+        remote_note.setWordWrap(True)
+        remote_layout.addWidget(remote_note)
+        layout.addWidget(remote_card)
+        self.refresh_remote_status()
 
         account_card, account_layout = _surface_card("Seguridad de la cuenta")
         account_layout.addWidget(QLabel(f"Administrador: {username}"))
@@ -353,6 +423,90 @@ class SettingsPage(QWidget):
         account_layout.addWidget(self.feedback)
         layout.addWidget(account_card)
         layout.addStretch(1)
+
+
+    def open_tailscale_download(self) -> None:
+        QDesktopServices.openUrl(QUrl(TAILSCALE_WINDOWS_DOWNLOAD_URL))
+
+    def refresh_remote_status(self) -> None:
+        status = tailscale_funnel_status(self.data_dir)
+        self.remote_public_url = (
+            str(status["public_url"]) if status.get("public_url") else None
+        )
+        self.remote_status.setText(str(status.get("message", "Estado remoto desconocido.")))
+        self.remote_url_label.setText(self.remote_public_url or "")
+        self.copy_remote_button.setEnabled(bool(self.remote_public_url))
+        if not status.get("installed"):
+            self.remote_status.setText(
+                str(status.get("message", "Instala Tailscale para continuar."))
+            )
+        elif status.get("online"):
+            self.remote_status.setText("EN LÍNEA · " + str(status.get("message", "")))
+        elif status.get("configured"):
+            self.remote_status.setText(
+                "CONFIGURADO, SIN CONEXIÓN · " + str(status.get("message", ""))
+            )
+
+    def configure_remote_access(self) -> None:
+        if self.remote_worker is not None and self.remote_worker.isRunning():
+            return
+        self.configure_remote_button.setEnabled(False)
+        self.install_tailscale_button.setEnabled(False)
+        self.refresh_remote_button.setEnabled(False)
+        self.remote_status.setText(
+            "Activando Funnel HTTPS y comprobando que el gateway eShok esté publicado…"
+        )
+        self.remote_worker = _TailscaleSetupWorker(self.data_dir)
+        self.remote_worker.configured.connect(self._remote_configured)
+        self.remote_worker.failed.connect(self._remote_setup_failed)
+        self.remote_worker.finished.connect(self._remote_worker_finished)
+        self.remote_worker.start()
+
+    def _remote_configured(self, public_url: str) -> None:
+        self.remote_public_url = public_url
+        self.remote_url_label.setText(public_url)
+        self.remote_status.setText(
+            "EN LÍNEA · App Manager está publicado por HTTPS. "
+            "Copia esta URL en Activación empresarial de eShokFix."
+        )
+        self.copy_remote_button.setEnabled(True)
+        QApplication.clipboard().setText(public_url)
+        QMessageBox.information(
+            self,
+            "Conexión remota activada",
+            "Tailscale Funnel está publicando el gateway restringido de eShok. "
+            "La URL ya fue copiada para pegarla en eShokFix:\n\n"
+            f"{public_url}\n\n"
+            "El servicio de Windows mantendrá disponible el gateway después de "
+            "reiniciar la PC. No necesitas conectar el teléfono por USB.",
+        )
+
+    def _remote_setup_failed(self, message: str) -> None:
+        self.remote_status.setText(f"No se pudo activar el acceso remoto: {message}")
+        if "No se encontró Tailscale" in message:
+            answer = QMessageBox.question(
+                self,
+                "Instalar Tailscale",
+                "Tailscale no está instalado. ¿Abrir la descarga oficial para Windows?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.Yes,
+            )
+            if answer == QMessageBox.StandardButton.Yes:
+                self.open_tailscale_download()
+        else:
+            QMessageBox.warning(self, "Acceso remoto", message)
+
+    def _remote_worker_finished(self) -> None:
+        self.configure_remote_button.setEnabled(True)
+        self.install_tailscale_button.setEnabled(True)
+        self.refresh_remote_button.setEnabled(True)
+        self.remote_worker = None
+        self.refresh_remote_status()
+
+    def copy_remote_url(self) -> None:
+        if self.remote_public_url:
+            QApplication.clipboard().setText(self.remote_public_url)
+            self.remote_status.setText("URL HTTPS copiada al portapapeles.")
 
     def test_connection(self) -> None:
         try:

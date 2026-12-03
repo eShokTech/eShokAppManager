@@ -2,12 +2,17 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 import secrets
 import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
+
+from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
 
 from .database import database
 from .licensing import (
@@ -18,6 +23,7 @@ from .licensing import (
     iso,
     utc_now,
 )
+from .security import hash_pin, verify_pin
 
 CHECK_INTERVAL_DAYS = 8
 LEASE_VALIDITY_DAYS = CHECK_INTERVAL_DAYS + 1
@@ -69,6 +75,204 @@ class EnterpriseLicenseService:
         self.database_path = database_path
         self.authority = authority
 
+    @staticmethod
+    def _normalize_device_identity(
+        device_public_key: str,
+        device_metadata: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        try:
+            encoded = base64.b64decode(device_public_key, validate=True)
+            public_key = serialization.load_der_public_key(encoded)
+        except (ValueError, TypeError, UnsupportedAlgorithm) as exc:
+            raise LicenseAuthorityError(
+                422, "INVALID_DEVICE_PUBLIC_KEY", "La clave pública del dispositivo no es válida."
+            ) from exc
+        if not isinstance(public_key, ec.EllipticCurvePublicKey) or not isinstance(
+            public_key.curve, ec.SECP256R1
+        ):
+            raise LicenseAuthorityError(
+                422, "UNSUPPORTED_DEVICE_KEY", "El dispositivo debe usar una clave ECDSA P-256."
+            )
+        fingerprint = hashlib.sha256(encoded).hexdigest()
+        safe_metadata: dict[str, str] = {}
+        allowed = {
+            "manufacturer": 80,
+            "model": 100,
+            "device": 80,
+            "os_version": 40,
+            "sdk_int": 12,
+            "app_version": 40,
+        }
+        for key, limit in allowed.items():
+            value = (device_metadata or {}).get(key)
+            if isinstance(value, (str, int)):
+                normalized = str(value).strip()
+                if normalized:
+                    safe_metadata[key] = normalized[:limit]
+        return {
+            "public_key": base64.b64encode(encoded).decode("ascii"),
+            "public_key_object": public_key,
+            "fingerprint": fingerprint,
+            "metadata": safe_metadata,
+            "metadata_json": json.dumps(safe_metadata, ensure_ascii=False, sort_keys=True),
+        }
+
+    def issue_device_challenge(
+        self,
+        installation_id: str,
+        device_public_key: str,
+        purpose: str,
+    ) -> dict[str, Any]:
+        if purpose not in {
+            "primary_activation",
+            "access_request",
+            "device_validation",
+        }:
+            raise LicenseAuthorityError(422, "INVALID_DEVICE_CHALLENGE", "El propósito del desafío no es válido.")
+        installation_id = installation_id.strip()
+        if not installation_id or len(installation_id) > 128:
+            raise LicenseAuthorityError(422, "INVALID_INSTALLATION", "El identificador del dispositivo no es válido.")
+        identity = self._normalize_device_identity(device_public_key)
+        challenge_id = str(uuid.uuid4())
+        nonce = secrets.token_urlsafe(32)
+        now_dt = utc_now()
+        now = iso(now_dt)
+        expiry = iso(now_dt + timedelta(minutes=2))
+        document = {
+            "schema_version": 1,
+            "document_type": "eshok_device_identity_challenge",
+            "challenge_id": challenge_id,
+            "nonce": nonce,
+            "installation_id": installation_id,
+            "device_fingerprint": identity["fingerprint"],
+            "purpose": purpose,
+            "issued_at": now,
+            "expires_at": expiry,
+        }
+        with database(self.database_path) as connection:
+            connection.execute(
+                """DELETE FROM license_device_challenges
+                   WHERE expires_at <= ? OR used_at IS NOT NULL""",
+                (now,),
+            )
+            connection.execute(
+                """INSERT INTO license_device_challenges
+                   (id, installation_id, device_public_key, device_fingerprint,
+                    purpose, nonce, created_at, expires_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    challenge_id,
+                    installation_id,
+                    identity["public_key"],
+                    identity["fingerprint"],
+                    purpose,
+                    nonce,
+                    now,
+                    expiry,
+                ),
+            )
+        return {
+            "challenge_id": challenge_id,
+            "signing_document": document,
+            "device_fingerprint": identity["fingerprint"],
+            "expires_at": expiry,
+            "algorithm": "ECDSA-P256-SHA256",
+        }
+
+    def _consume_device_challenge(
+        self,
+        challenge_id: str,
+        installation_id: str,
+        device_public_key: str,
+        device_signature: str,
+        purpose: str,
+        device_metadata: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        if not challenge_id or not device_signature:
+            raise LicenseAuthorityError(
+                422, "DEVICE_PROOF_REQUIRED", "Falta la prueba criptográfica del dispositivo."
+            )
+        identity = self._normalize_device_identity(device_public_key, device_metadata)
+        now_dt = utc_now()
+        now = iso(now_dt)
+        with database(self.database_path) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            challenge = connection.execute(
+                "SELECT * FROM license_device_challenges WHERE id = ?",
+                (challenge_id,),
+            ).fetchone()
+            if (
+                challenge is None
+                or challenge["used_at"] is not None
+                or challenge["expires_at"] <= now
+                or challenge["purpose"] != purpose
+                or challenge["installation_id"] != installation_id
+                or challenge["device_fingerprint"] != identity["fingerprint"]
+                or challenge["device_public_key"] != identity["public_key"]
+            ):
+                raise LicenseAuthorityError(
+                    401, "DEVICE_CHALLENGE_INVALID", "El desafío del dispositivo venció o no coincide."
+                )
+            document = {
+                "schema_version": 1,
+                "document_type": "eshok_device_identity_challenge",
+                "challenge_id": challenge["id"],
+                "nonce": challenge["nonce"],
+                "installation_id": challenge["installation_id"],
+                "device_fingerprint": challenge["device_fingerprint"],
+                "purpose": challenge["purpose"],
+                "issued_at": challenge["created_at"],
+                "expires_at": challenge["expires_at"],
+            }
+            try:
+                signature = base64.b64decode(device_signature, validate=True)
+                identity["public_key_object"].verify(
+                    signature,
+                    canonical_document(document),
+                    ec.ECDSA(hashes.SHA256()),
+                )
+            except (ValueError, InvalidSignature) as exc:
+                raise LicenseAuthorityError(
+                    401, "DEVICE_SIGNATURE_INVALID", "El dispositivo no pudo demostrar su identidad."
+                ) from exc
+            updated = connection.execute(
+                "UPDATE license_device_challenges SET used_at = ? WHERE id = ? AND used_at IS NULL",
+                (now, challenge_id),
+            )
+            if updated.rowcount != 1:
+                raise LicenseAuthorityError(
+                    401, "DEVICE_CHALLENGE_REPLAYED",
+                    "El desafío del dispositivo ya fue utilizado.",
+                )
+        return identity
+
+    def _primary_device_for_token(self, connection, activation_token: str):
+        row = connection.execute(
+            """SELECT d.*, b.role AS branch_role, b.status AS branch_status,
+                      l.subject, l.revoked_at AS license_revoked_at, l.not_before,
+                      l.expires_at, p.status AS product_status, p.offline_grace_days,
+                      l.branch_limit, l.devices_per_branch, l.id AS license_id
+               FROM license_devices d
+               JOIN license_branches b ON b.id = d.branch_id
+               JOIN licenses l ON l.id = d.license_id
+               JOIN products p ON p.id = l.product_id
+               WHERE d.token_hash = ? AND d.revoked_at IS NULL AND d.is_primary_device = 1""",
+            (_token_hash(activation_token.strip()),),
+        ).fetchone()
+        if row is None:
+            raise LicenseAuthorityError(401, "INVALID_ACTIVATION", "El dispositivo no tiene autorización.")
+        if row["branch_role"] != "primary" or row["branch_status"] != "active":
+            raise LicenseAuthorityError(
+                403, "PRIMARY_DEVICE_REQUIRED",
+                "Solo el dispositivo principal puede aprobar incorporaciones.",
+            )
+        license_row = dict(row)
+        license_row["revoked_at"] = row["license_revoked_at"]
+        state = self.authority._status(license_row, row["product_status"], iso(utc_now()))
+        if state != "active":
+            raise LicenseAuthorityError(403, "LICENSE_NOT_ACTIVE", "La licencia no está activa.")
+        return row
+
     def _license_by_key(self, product_code: str, license_key: str):
         if product_code.strip().lower() != "eshokfix":
             raise LicenseAuthorityError(
@@ -110,11 +314,29 @@ class EnterpriseLicenseService:
             datetime.fromisoformat(license_row["expires_at"])
             if license_row.get("expires_at") else None
         )
+        raw_permissions = license_row.get("permissions_json")
+        try:
+            permissions = (
+                json.loads(raw_permissions)
+                if isinstance(raw_permissions, str) else []
+            )
+        except json.JSONDecodeError:
+            permissions = []
+        if not isinstance(permissions, list):
+            permissions = []
         if license_expiry is not None:
             if license_expiry.tzinfo is None:
                 license_expiry = license_expiry.replace(tzinfo=UTC)
             lease_expiry = min(lease_expiry, license_expiry.astimezone(UTC))
         pair = self.authority._key_pair()
+        raw_metadata = device.get("device_metadata_json")
+        if isinstance(raw_metadata, str):
+            try:
+                device_metadata = json.loads(raw_metadata)
+            except json.JSONDecodeError:
+                device_metadata = {}
+        else:
+            device_metadata = raw_metadata if isinstance(raw_metadata, dict) else {}
         payload = {
             "schema_version": 1,
             "document_type": "eshok_enterprise_device_lease",
@@ -127,12 +349,19 @@ class EnterpriseLicenseService:
             "branch_name": branch["name"],
             "branch_role": branch["role"],
             "device_id": device["id"],
+            "device_role": "primary" if device.get("is_primary_device") else "member",
             "device_label": device.get("device_label") or "Dispositivo",
-            "device_fingerprint": device["installation_id"],
+            "device_fingerprint": (
+                device.get("device_fingerprint") or device["installation_id"]
+            ),
             "installation_id": device["installation_id"],
+            "device_metadata": device_metadata,
             "branch_limit": int(license_row["branch_limit"]),
             "devices_per_branch": int(license_row["devices_per_branch"]),
+            "license_not_before": license_row.get("not_before") or iso(instant),
             "license_expires_at": license_row.get("expires_at"),
+            "offline_grace_days": int(license_row.get("offline_grace_days", 0)),
+            "permissions": [value for value in permissions if isinstance(value, str)],
             "issued_at": iso(instant),
             "expires_at": iso(lease_expiry),
             "check_interval_days": CHECK_INTERVAL_DAYS,
@@ -158,11 +387,41 @@ class EnterpriseLicenseService:
             "server_validated_at": lease["payload"]["issued_at"],
         }
 
-    def activate_primary(self, product_code: str, license_key: str,
-                         installation_id: str, device_label: str,
-                         branch_name: str, recover_existing: bool = False) -> dict[str, Any]:
+    def activate_primary(
+        self,
+        product_code: str,
+        license_key: str,
+        installation_id: str,
+        device_label: str,
+        branch_name: str,
+        recover_existing: bool = False,
+        device_public_key: str | None = None,
+        device_challenge_id: str | None = None,
+        device_signature: str | None = None,
+        device_metadata: dict[str, Any] | None = None,
+        approval_pin: str | None = None,
+    ) -> dict[str, Any]:
         license_row = self._license_by_key(product_code, license_key)
         installation_id = installation_id.strip()
+        if not all((device_public_key, device_challenge_id, device_signature)):
+            raise LicenseAuthorityError(
+                422, "DEVICE_PROOF_REQUIRED",
+                "El alta principal requiere identidad criptográfica del dispositivo.",
+            )
+        identity = self._consume_device_challenge(
+            device_challenge_id,
+            installation_id,
+            device_public_key,
+            device_signature,
+            "primary_activation",
+            device_metadata,
+        )
+        approval_pin_hash = None
+            if approval_pin:
+                try:
+                    approval_pin_hash = hash_pin(approval_pin)
+                except ValueError as exc:
+                    raise LicenseAuthorityError(422, "INVALID_APPROVAL_PIN", str(exc)) from exc
         label = device_label.strip()[:120] or "Dispositivo principal"
         name = branch_name.strip()[:120] or "Sucursal principal"
         if not installation_id or len(installation_id) > 128:
@@ -178,6 +437,11 @@ class EnterpriseLicenseService:
                 (license_row["id"],),
             ).fetchone()
             if branch is None:
+                if identity is not None and approval_pin_hash is None:
+                    raise LicenseAuthorityError(
+                        422, "APPROVAL_PIN_REQUIRED",
+                        "Configura un PIN de seis dígitos para aprobar nuevos dispositivos.",
+                    )
                 branch_id = str(uuid.uuid4())
                 branch_data = {
                     "id": branch_id,
@@ -212,6 +476,20 @@ class EnterpriseLicenseService:
                 )
                 if existing is not None:
                     device_id = existing["id"]
+                    if (
+                        identity is not None
+                        and existing["device_fingerprint"]
+                        and existing["device_fingerprint"] != identity["fingerprint"]
+                    ):
+                        raise LicenseAuthorityError(
+                            409, "DEVICE_IDENTITY_MISMATCH",
+                            "La identidad criptográfica no corresponde al equipo principal registrado.",
+                        )
+                    if identity is not None and not existing["approval_pin_hash"] and approval_pin_hash is None:
+                        raise LicenseAuthorityError(
+                            422, "APPROVAL_PIN_REQUIRED",
+                            "Configura un PIN de seis dígitos para aprobar nuevos dispositivos.",
+                        )
                     connection.execute(
                         """UPDATE license_devices SET token_hash = ?, device_label = ?,
                            last_validated_at = ? WHERE id = ?""",
@@ -231,6 +509,11 @@ class EnterpriseLicenseService:
                         {"branch_id": branch["id"], "device_id": device_id},
                     )
                 elif recover_existing and len(active_devices) == 1:
+                    if identity is not None and approval_pin_hash is None:
+                        raise LicenseAuthorityError(
+                            422, "APPROVAL_PIN_REQUIRED",
+                            "Configura un PIN de seis dígitos para aprobar nuevos dispositivos.",
+                        )
                     # Explicit recovery replaces the one occupied primary seat.
                     # The former installation token stops working; no extra seat is created.
                     previous = dict(active_devices[0])
@@ -274,12 +557,17 @@ class EnterpriseLicenseService:
                         "La licencia ya tiene un dispositivo principal. Usa una invitación para incorporar otro equipo.",
                     )
                 else:
+                    if identity is not None and approval_pin_hash is None:
+                        raise LicenseAuthorityError(
+                            422, "APPROVAL_PIN_REQUIRED",
+                            "Configura un PIN de seis dígitos para aprobar nuevos dispositivos.",
+                        )
                     device_id = str(uuid.uuid4())
                     connection.execute(
                         """INSERT INTO license_devices
                            (id, license_id, branch_id, installation_id, device_label,
-                            token_hash, activated_at, last_validated_at)
-                           VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                            token_hash, activated_at, last_validated_at, is_primary_device)
+                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)""",
                         (device_id, license_row["id"], branch["id"], installation_id,
                          label, token_digest, now, now),
                     )
@@ -293,6 +581,7 @@ class EnterpriseLicenseService:
                         "activated_at": now,
                         "last_validated_at": now,
                         "revoked_at": None,
+                        "is_primary_device": 1,
                     }
                     self.authority._event(
                         connection,
@@ -307,8 +596,8 @@ class EnterpriseLicenseService:
                 connection.execute(
                     """INSERT INTO license_devices
                        (id, license_id, branch_id, installation_id, device_label,
-                        token_hash, activated_at, last_validated_at)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                        token_hash, activated_at, last_validated_at, is_primary_device)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)""",
                     (device_id, license_row["id"], branch_data["id"], installation_id,
                      label, token_digest, now, now),
                 )
@@ -322,6 +611,7 @@ class EnterpriseLicenseService:
                     "activated_at": now,
                     "last_validated_at": now,
                     "revoked_at": None,
+                    "is_primary_device": 1,
                 }
                 self.authority._event(
                     connection,
@@ -331,7 +621,748 @@ class EnterpriseLicenseService:
                     {"branch_id": branch_data["id"], "device_id": device_id},
                 )
 
+            if identity is not None:
+                stored = connection.execute(
+                    "SELECT device_fingerprint FROM license_devices WHERE id = ?",
+                    (device_id,),
+                ).fetchone()
+                if (
+                    stored is not None
+                    and stored["device_fingerprint"]
+                    and stored["device_fingerprint"] != identity["fingerprint"]
+                ):
+                    raise LicenseAuthorityError(
+                        409, "DEVICE_IDENTITY_MISMATCH",
+                        "La licencia principal ya está ligada a otra identidad criptográfica.",
+                    )
+                connection.execute(
+                    """UPDATE license_devices
+                       SET device_public_key = ?, device_fingerprint = ?,
+                           device_metadata_json = ?,
+                           approval_pin_hash = COALESCE(?, approval_pin_hash)
+                       WHERE id = ?""",
+                    (
+                        identity["public_key"],
+                        identity["fingerprint"],
+                        identity["metadata_json"],
+                        approval_pin_hash,
+                        device_id,
+                    ),
+                )
+                device_data = {
+                    **device_data,
+                    "device_public_key": identity["public_key"],
+                    "device_fingerprint": identity["fingerprint"],
+                    "device_metadata_json": identity["metadata_json"],
+                }
+            elif approval_pin_hash is not None:
+                connection.execute(
+                    "UPDATE license_devices SET approval_pin_hash = ? WHERE id = ?",
+                    (approval_pin_hash, device_id),
+                )
+
         return self._response(license_row, branch_data, device_data, token)
+
+    def request_device_access(
+        self,
+        product_code: str,
+        license_key: str,
+        installation_id: str,
+        device_label: str,
+        branch_name: str,
+        device_public_key: str,
+        device_challenge_id: str,
+        device_signature: str,
+        device_metadata: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Create an access request; the primary device chooses the final branch."""
+        license_row = self._license_by_key(product_code, license_key)
+        installation_id = installation_id.strip()
+        label = device_label.strip()[:120] or "Dispositivo"
+        name = branch_name.strip()[:120] or "Sucursal secundaria"
+        if not installation_id or len(installation_id) > 128:
+            raise LicenseAuthorityError(422, "INVALID_INSTALLATION", "El identificador del dispositivo no es válido.")
+        identity = self._consume_device_challenge(
+            device_challenge_id,
+            installation_id,
+            device_public_key,
+            device_signature,
+            "access_request",
+            device_metadata,
+        )
+        now_dt = utc_now()
+        now = iso(now_dt)
+        expiry = iso(now_dt + timedelta(minutes=30))
+        request_secret = secrets.token_urlsafe(48)
+        request_secret_digest = _token_hash(request_secret)
+
+        with database(self.database_path) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            primary = connection.execute(
+                """SELECT d.id, d.approval_pin_hash, b.id AS primary_branch_id,
+                          b.branch_code AS primary_branch_code,
+                          b.name AS primary_branch_name
+                   FROM license_devices d
+                   JOIN license_branches b ON b.id = d.branch_id
+                   WHERE d.license_id = ? AND d.revoked_at IS NULL
+                     AND d.is_primary_device = 1
+                     AND b.role = 'primary' AND b.status = 'active'
+                   ORDER BY d.activated_at LIMIT 1""",
+                (license_row["id"],),
+            ).fetchone()
+            if primary is None:
+                raise LicenseAuthorityError(
+                    409, "PRIMARY_DEVICE_REQUIRED",
+                    "La licencia todavía no tiene un dispositivo principal activo.",
+                )
+            if not primary["approval_pin_hash"]:
+                raise LicenseAuthorityError(
+                    409, "APPROVAL_PIN_NOT_CONFIGURED",
+                    "El dispositivo principal debe configurar su PIN antes de aceptar nuevos equipos.",
+                )
+
+            duplicate = connection.execute(
+                """SELECT id FROM license_devices
+                   WHERE license_id = ? AND revoked_at IS NULL
+                     AND (installation_id = ? OR device_fingerprint = ?)""",
+                (license_row["id"], installation_id, identity["fingerprint"]),
+            ).fetchone()
+            if duplicate is not None:
+                raise LicenseAuthorityError(
+                    409, "DEVICE_ALREADY_REGISTERED",
+                    "Este equipo ya está registrado en la licencia.",
+                )
+            pending_duplicate = connection.execute(
+                """SELECT id FROM license_access_requests
+                   WHERE license_id = ? AND device_fingerprint = ?
+                     AND status = 'pending' AND expires_at > ?""",
+                (license_row["id"], identity["fingerprint"], now),
+            ).fetchone()
+            if pending_duplicate is not None:
+                raise LicenseAuthorityError(
+                    409, "DEVICE_REQUEST_ALREADY_PENDING",
+                    "Este equipo ya tiene una solicitud de acceso pendiente.",
+                )
+
+            connection.execute(
+                """UPDATE license_branches SET status = 'expired'
+                   WHERE license_id = ? AND role = 'secondary' AND status = 'pending'
+                     AND id NOT IN (
+                         SELECT branch_id FROM license_access_requests
+                         WHERE status = 'pending' AND expires_at > ?
+                     )
+                     AND id NOT IN (
+                         SELECT branch_id FROM license_invitations
+                         WHERE used_at IS NULL AND revoked_at IS NULL AND expires_at > ?
+                     )""",
+                (license_row["id"], now, now),
+            )
+            branch_count = connection.execute(
+                """SELECT COUNT(*) FROM license_branches
+                   WHERE license_id = ? AND status IN ('active', 'pending')""",
+                (license_row["id"],),
+            ).fetchone()[0]
+
+            # When another branch can still be created, keep the proposed
+            # branch pending. If the branch quota is full, attach the request
+            # temporarily to the primary branch; the owner can select any
+            # existing branch with capacity during approval.
+            if branch_count < int(license_row["branch_limit"]):
+                branch_id = str(uuid.uuid4())
+                branch_code = _branch_code("secondary")
+                branch_data = {
+                    "id": branch_id,
+                    "branch_code": branch_code,
+                    "name": name,
+                    "role": "secondary",
+                    "status": "pending",
+                }
+                connection.execute(
+                    """INSERT INTO license_branches
+                       (id, license_id, branch_code, name, role, status, created_at)
+                       VALUES (?, ?, ?, ?, 'secondary', 'pending', ?)""",
+                    (branch_id, license_row["id"], branch_code, name, now),
+                )
+            else:
+                branch_data = {
+                    "id": primary["primary_branch_id"],
+                    "branch_code": primary["primary_branch_code"],
+                    "name": primary["primary_branch_name"],
+                    "role": "primary",
+                    "status": "active",
+                }
+                branch_id = primary["primary_branch_id"]
+
+            request_id = str(uuid.uuid4())
+            connection.execute(
+                """INSERT INTO license_access_requests
+                   (id, license_id, branch_id, installation_id, device_label,
+                    device_public_key, device_fingerprint, device_metadata_json,
+                    request_token_hash, status, created_at, expires_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)""",
+                (
+                    request_id,
+                    license_row["id"],
+                    branch_id,
+                    installation_id,
+                    label,
+                    identity["public_key"],
+                    identity["fingerprint"],
+                    identity["metadata_json"],
+                    request_secret_digest,
+                    now,
+                    expiry,
+                ),
+            )
+            self.authority._event(
+                connection,
+                license_row["id"],
+                "enterprise.device.access_requested",
+                "mobile",
+                {
+                    "request_id": request_id,
+                    "branch_id": branch_id,
+                    "primary_device_id": primary["id"],
+                    "device_fingerprint": identity["fingerprint"],
+                    "device_label": label,
+                },
+            )
+
+        return {
+            "request_id": request_id,
+            "request_secret": request_secret,
+            "status": "pending",
+            "branch_id": branch_data["id"],
+            "branch_code": branch_data["branch_code"],
+            "branch_name": branch_data["name"],
+            "device_label": label,
+            "device_fingerprint": identity["fingerprint"],
+            "created_at": now,
+            "expires_at": expiry,
+        }
+
+    def list_pending_access_requests(self, activation_token: str) -> list[dict[str, Any]]:
+        now = iso(utc_now())
+        with database(self.database_path) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            primary = self._primary_device_for_token(connection, activation_token)
+            expired = connection.execute(
+                """SELECT id, branch_id FROM license_access_requests
+                   WHERE license_id = ? AND status = 'pending' AND expires_at <= ?""",
+                (primary["license_id"], now),
+            ).fetchall()
+            for request in expired:
+                connection.execute(
+                    "UPDATE license_access_requests SET status = 'expired' WHERE id = ?",
+                    (request["id"],),
+                )
+                connection.execute(
+                    "UPDATE license_branches SET status = 'expired' WHERE id = ? AND status = 'pending'",
+                    (request["branch_id"],),
+                )
+            rows = connection.execute(
+                """SELECT r.id, r.branch_id, r.installation_id, r.device_label,
+                          r.device_fingerprint, r.device_metadata_json,
+                          r.created_at, r.expires_at, b.name AS branch_name,
+                          b.branch_code
+                   FROM license_access_requests r
+                   JOIN license_branches b ON b.id = r.branch_id
+                   WHERE r.license_id = ? AND r.status = 'pending'
+                     AND r.expires_at > ?
+                   ORDER BY r.created_at""",
+                (primary["license_id"], now),
+            ).fetchall()
+        result = []
+        for row in rows:
+            try:
+                metadata = json.loads(row["device_metadata_json"])
+            except json.JSONDecodeError:
+                metadata = {}
+            result.append({
+                **dict(row),
+                "device_metadata": metadata,
+            })
+        return result
+
+    def list_approvable_branches(self, activation_token: str) -> list[dict[str, Any]]:
+        """Return active branches and live capacity to the root primary device."""
+        now = iso(utc_now())
+        with database(self.database_path) as connection:
+            primary = self._primary_device_for_token(connection, activation_token)
+            rows = connection.execute(
+                """SELECT b.id, b.branch_code, b.name, b.role, b.status,
+                          (SELECT COUNT(*) FROM license_devices d
+                           WHERE d.branch_id = b.id AND d.revoked_at IS NULL)
+                              AS active_devices,
+                          (SELECT COUNT(*) FROM license_access_requests r
+                           WHERE r.branch_id = b.id AND r.status = 'pending'
+                             AND r.expires_at > ?)
+                              AS pending_requests
+                   FROM license_branches b
+                   WHERE b.license_id = ? AND b.status = 'active'
+                   ORDER BY CASE b.role WHEN 'primary' THEN 0 ELSE 1 END,
+                            b.created_at""",
+                (now, primary["license_id"]),
+            ).fetchall()
+        return [
+            {
+                **dict(row),
+                "device_limit": int(primary["devices_per_branch"]),
+                "available_seats": max(
+                    0,
+                    int(primary["devices_per_branch"])
+                    - int(row["active_devices"])
+                    - int(row["pending_requests"]),
+                ),
+            }
+            for row in rows
+        ]
+
+    @staticmethod
+    def _access_approval_document(primary, request, decision: str) -> dict[str, Any]:
+        return {
+            "schema_version": 1,
+            "document_type": "eshok_device_access_approval",
+            "license_id": primary["license_id"],
+            "request_id": request["id"],
+            "decision": decision,
+            "primary_device_id": primary["id"],
+            "device_fingerprint": primary["device_fingerprint"],
+            "request_created_at": request["created_at"],
+            "request_expires_at": request["expires_at"],
+        }
+
+    def device_approval_document(
+        self,
+        activation_token: str,
+        request_id: str,
+        decision: str,
+    ) -> dict[str, Any]:
+        if decision not in {"approve", "reject"}:
+            raise LicenseAuthorityError(
+                422, "INVALID_APPROVAL_DECISION", "La decisión de aprobación no es válida."
+            )
+        now = iso(utc_now())
+        with database(self.database_path) as connection:
+            primary = self._primary_device_for_token(connection, activation_token)
+            request = connection.execute(
+                """SELECT * FROM license_access_requests
+                   WHERE id = ? AND license_id = ?""",
+                (request_id, primary["license_id"]),
+            ).fetchone()
+            if request is None:
+                raise LicenseAuthorityError(404, "ACCESS_REQUEST_NOT_FOUND", "No se encontró la solicitud.")
+            if request["status"] != "pending" or request["expires_at"] <= now:
+                raise LicenseAuthorityError(
+                    409, "ACCESS_REQUEST_NOT_PENDING",
+                    "La solicitud ya no está pendiente o venció.",
+                )
+            if not primary["device_public_key"] or not primary["device_fingerprint"]:
+                raise LicenseAuthorityError(
+                    409, "DEVICE_BIOMETRIC_APPROVAL_UNAVAILABLE",
+                    "El equipo principal no tiene una identidad criptográfica compatible.",
+                )
+            document = self._access_approval_document(primary, request, decision)
+        return {
+            "algorithm": "ECDSA-P256-SHA256",
+            "device_fingerprint": primary["device_fingerprint"],
+            "signing_document": document,
+        }
+
+    def _verify_primary_approval_proof(
+        self,
+        connection,
+        primary,
+        request,
+        approval_pin: str | None,
+        approval_signature: str | None,
+        decision: str,
+    ) -> None:
+        if approval_pin and approval_signature:
+            raise LicenseAuthorityError(
+                422, "AMBIGUOUS_APPROVAL_PROOF",
+                "Utiliza PIN o firma biométrica, no ambos.",
+            )
+        if approval_pin:
+            self._verify_primary_approval_pin(connection, primary, request, approval_pin)
+            return
+        if not approval_signature:
+            raise LicenseAuthorityError(
+                422, "APPROVAL_PROOF_REQUIRED",
+                "La aprobación requiere PIN o firma biométrica del dispositivo principal.",
+            )
+        if not primary["device_public_key"] or not primary["device_fingerprint"]:
+            raise LicenseAuthorityError(
+                409, "DEVICE_BIOMETRIC_APPROVAL_UNAVAILABLE",
+                "El equipo principal no tiene una identidad criptográfica compatible.",
+            )
+        document = self._access_approval_document(primary, request, decision)
+        try:
+            signature = base64.b64decode(approval_signature, validate=True)
+            identity = self._normalize_device_identity(primary["device_public_key"])
+            identity["public_key_object"].verify(
+                signature,
+                canonical_document(document),
+                ec.ECDSA(hashes.SHA256()),
+            )
+        except (ValueError, InvalidSignature) as exc:
+            raise LicenseAuthorityError(
+                401, "INVALID_BIOMETRIC_APPROVAL",
+                "La firma biométrica no corresponde a esta solicitud y decisión.",
+            ) from exc
+
+    def _verify_primary_approval_pin(
+        self,
+        connection,
+        primary,
+        request,
+        approval_pin: str,
+    ) -> None:
+        pin_hash = primary["approval_pin_hash"]
+        if not pin_hash:
+            raise LicenseAuthorityError(
+                409, "APPROVAL_PIN_NOT_CONFIGURED",
+                "El dispositivo principal todavía no configuró su PIN de aprobación.",
+            )
+
+        now_dt = utc_now()
+        locked_until_value = primary["approval_pin_locked_until"]
+        if locked_until_value:
+            locked_until = datetime.fromisoformat(locked_until_value)
+            if locked_until > now_dt:
+                raise LicenseAuthorityError(
+                    429, "APPROVAL_PIN_LOCKED",
+                    "El PIN de aprobación está bloqueado temporalmente por intentos fallidos.",
+                )
+            connection.execute(
+                """UPDATE license_devices
+                   SET approval_pin_failed_attempts = 0,
+                       approval_pin_locked_until = NULL
+                   WHERE id = ?""",
+                (primary["id"],),
+            )
+
+        if verify_pin(pin_hash, approval_pin):
+            connection.execute(
+                """UPDATE license_devices
+                   SET approval_pin_failed_attempts = 0,
+                       approval_pin_locked_until = NULL
+                   WHERE id = ?""",
+                (primary["id"],),
+            )
+            return
+
+        attempts = int(primary["approval_pin_failed_attempts"] or 0) + 1
+        locked_until = (
+            iso(now_dt + timedelta(minutes=15)) if attempts >= 5 else None
+        )
+        connection.execute(
+            """UPDATE license_devices
+               SET approval_pin_failed_attempts = ?,
+                   approval_pin_locked_until = ?
+               WHERE id = ?""",
+            (attempts, locked_until, primary["id"]),
+        )
+        request_attempts = int(
+            connection.execute(
+                "SELECT failed_approval_attempts FROM license_access_requests WHERE id = ?",
+                (request["id"],),
+            ).fetchone()[0]
+        ) + 1
+        if request_attempts >= 5:
+            connection.execute(
+                """UPDATE license_access_requests
+                   SET failed_approval_attempts = ?, status = 'rejected', reviewed_at = ?
+                   WHERE id = ?""",
+                (request_attempts, iso(now_dt), request["id"]),
+            )
+            connection.execute(
+                "UPDATE license_branches SET status = 'expired' WHERE id = ? AND status = 'pending'",
+                (request["branch_id"],),
+            )
+        else:
+            connection.execute(
+                "UPDATE license_access_requests SET failed_approval_attempts = ? WHERE id = ?",
+                (request_attempts, request["id"]),
+            )
+        # Persist failed attempts before returning an authentication error.
+        connection.commit()
+        if locked_until is not None:
+            raise LicenseAuthorityError(
+                429, "APPROVAL_PIN_LOCKED",
+                "Se bloqueó temporalmente el PIN tras cinco intentos incorrectos.",
+            )
+        raise LicenseAuthorityError(
+            401, "INVALID_APPROVAL_PIN",
+            "El PIN de aprobación es incorrecto.",
+        )
+
+    def approve_device_access(
+        self,
+        activation_token: str,
+        request_id: str,
+        approval_pin: str | None = None,
+        target_branch_id: str | None = None,
+        approval_signature: str | None = None,
+    ) -> dict[str, Any]:
+        now = iso(utc_now())
+        with database(self.database_path) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            primary = self._primary_device_for_token(connection, activation_token)
+            request = connection.execute(
+                """SELECT * FROM license_access_requests
+                   WHERE id = ? AND license_id = ?""",
+                (request_id, primary["license_id"]),
+            ).fetchone()
+            if request is None:
+                raise LicenseAuthorityError(404, "ACCESS_REQUEST_NOT_FOUND", "No se encontró la solicitud.")
+            if request["status"] != "pending" or request["expires_at"] <= now:
+                if request["status"] == "pending":
+                    connection.execute(
+                        "UPDATE license_access_requests SET status = 'expired' WHERE id = ?",
+                        (request_id,),
+                    )
+                    connection.execute(
+                        "UPDATE license_branches SET status = 'expired' WHERE id = ? AND status = 'pending'",
+                        (request["branch_id"],),
+                    )
+                raise LicenseAuthorityError(
+                    409, "ACCESS_REQUEST_NOT_PENDING",
+                    "La solicitud ya no está pendiente o venció.",
+                )
+            self._verify_primary_approval_proof(
+                connection, primary, request, approval_pin, approval_signature, "approve"
+            )
+
+            proposed_branch = connection.execute(
+                """SELECT * FROM license_branches
+                   WHERE id = ? AND license_id = ? AND status IN ('active', 'pending')""",
+                (request["branch_id"], primary["license_id"]),
+            ).fetchone()
+            if proposed_branch is None:
+                raise LicenseAuthorityError(
+                    409, "ACCESS_BRANCH_NOT_AVAILABLE",
+                    "La sucursal propuesta ya no está disponible.",
+                )
+
+            if target_branch_id and target_branch_id != proposed_branch["id"]:
+                branch = connection.execute(
+                    """SELECT * FROM license_branches
+                       WHERE id = ? AND license_id = ? AND status = 'active'""",
+                    (target_branch_id, primary["license_id"]),
+                ).fetchone()
+                if branch is None:
+                    raise LicenseAuthorityError(
+                        404, "TARGET_BRANCH_NOT_FOUND",
+                        "La sucursal elegida ya no está activa en esta licencia.",
+                    )
+                if proposed_branch["status"] == "pending":
+                    connection.execute(
+                        "UPDATE license_branches SET status = 'expired' WHERE id = ?",
+                        (proposed_branch["id"],),
+                    )
+                connection.execute(
+                    "UPDATE license_access_requests SET branch_id = ? WHERE id = ?",
+                    (branch["id"], request_id),
+                )
+            else:
+                branch = proposed_branch
+
+            active_devices = connection.execute(
+                """SELECT COUNT(*) FROM license_devices
+                   WHERE branch_id = ? AND revoked_at IS NULL""",
+                (branch["id"],),
+            ).fetchone()[0]
+            other_pending = connection.execute(
+                """SELECT COUNT(*) FROM license_access_requests
+                   WHERE branch_id = ? AND id != ? AND status = 'pending'
+                     AND expires_at > ?""",
+                (branch["id"], request_id, now),
+            ).fetchone()[0]
+            if active_devices + other_pending >= int(primary["devices_per_branch"]):
+                raise LicenseAuthorityError(
+                    409, "DEVICE_LIMIT_REACHED",
+                    "La sucursal elegida alcanzó su límite de dispositivos.",
+                )
+
+            device_id = str(uuid.uuid4())
+            connection.execute(
+                """INSERT INTO license_devices
+                   (id, license_id, branch_id, installation_id, device_label,
+                    token_hash, activated_at, last_validated_at,
+                    device_public_key, device_fingerprint, device_metadata_json,
+                    is_primary_device)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)""",
+                (
+                    device_id,
+                    primary["license_id"],
+                    branch["id"],
+                    request["installation_id"],
+                    request["device_label"],
+                    request["request_token_hash"],
+                    now,
+                    now,
+                    request["device_public_key"],
+                    request["device_fingerprint"],
+                    request["device_metadata_json"],
+                ),
+            )
+            if branch["status"] == "pending":
+                connection.execute(
+                    "UPDATE license_branches SET status = 'active' WHERE id = ?",
+                    (branch["id"],),
+                )
+            connection.execute(
+                """UPDATE license_access_requests
+                   SET status = 'approved', reviewed_at = ?,
+                       branch_id = ?, reviewed_by_device_id = ?, device_id = ?
+                   WHERE id = ?""",
+                (now, branch["id"], primary["id"], device_id, request_id),
+            )
+            self.authority._event(
+                connection,
+                primary["license_id"],
+                "enterprise.device.access_approved",
+                "primary_device",
+                {
+                    "request_id": request_id,
+                    "branch_id": branch["id"],
+                    "device_id": device_id,
+                    "reviewed_by_device_id": primary["id"],
+                },
+            )
+        return {
+            "request_id": request_id,
+            "status": "approved",
+            "branch_id": branch["id"],
+            "branch_code": branch["branch_code"],
+            "branch_name": branch["name"],
+            "device_id": device_id,
+            "approved_at": now,
+        }
+
+    def reject_device_access(
+        self,
+        activation_token: str,
+        request_id: str,
+        approval_pin: str | None = None,
+        approval_signature: str | None = None,
+    ) -> dict[str, Any]:
+        now = iso(utc_now())
+        with database(self.database_path) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            primary = self._primary_device_for_token(connection, activation_token)
+            request = connection.execute(
+                """SELECT * FROM license_access_requests
+                   WHERE id = ? AND license_id = ?""",
+                (request_id, primary["license_id"]),
+            ).fetchone()
+            if request is None:
+                raise LicenseAuthorityError(404, "ACCESS_REQUEST_NOT_FOUND", "No se encontró la solicitud.")
+            if request["status"] != "pending" or request["expires_at"] <= now:
+                raise LicenseAuthorityError(
+                    409, "ACCESS_REQUEST_NOT_PENDING",
+                    "La solicitud ya no está pendiente o venció.",
+                )
+            self._verify_primary_approval_proof(
+                connection, primary, request, approval_pin, approval_signature, "reject"
+            )
+            connection.execute(
+                """UPDATE license_access_requests SET status = 'rejected',
+                   reviewed_at = ?, reviewed_by_device_id = ? WHERE id = ?""",
+                (now, primary["id"], request_id),
+            )
+            connection.execute(
+                "UPDATE license_branches SET status = 'expired' WHERE id = ? AND status = 'pending'",
+                (request["branch_id"],),
+            )
+            self.authority._event(
+                connection,
+                primary["license_id"],
+                "enterprise.device.access_rejected",
+                "primary_device",
+                {
+                    "request_id": request_id,
+                    "branch_id": request["branch_id"],
+                    "reviewed_by_device_id": primary["id"],
+                },
+            )
+        return {"request_id": request_id, "status": "rejected", "reviewed_at": now}
+
+    def check_device_access_request(
+        self,
+        request_id: str,
+        request_secret: str,
+    ) -> dict[str, Any]:
+        now = iso(utc_now())
+        secret_digest = _token_hash(request_secret.strip())
+        with database(self.database_path) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                """SELECT r.*, b.name AS branch_name, b.branch_code,
+                          b.role AS branch_role, b.status AS branch_status,
+                          l.subject, l.revoked_at AS license_revoked_at,
+                          l.not_before AS license_not_before,
+                          l.expires_at AS license_expires_at,
+                          l.permissions_json, l.branch_limit, l.devices_per_branch,
+                          p.offline_grace_days, p.status AS product_status
+                   FROM license_access_requests r
+                   JOIN license_branches b ON b.id = r.branch_id
+                   JOIN licenses l ON l.id = r.license_id
+                   JOIN products p ON p.id = l.product_id
+                   WHERE r.id = ? AND r.request_token_hash = ?""",
+                (request_id, secret_digest),
+            ).fetchone()
+            if row is None:
+                raise LicenseAuthorityError(401, "INVALID_ACCESS_REQUEST_SECRET", "La solicitud no existe o su secreto no es válido.")
+            if row["status"] == "pending" and row["expires_at"] <= now:
+                connection.execute(
+                    "UPDATE license_access_requests SET status = 'expired' WHERE id = ?",
+                    (request_id,),
+                )
+                connection.execute(
+                    "UPDATE license_branches SET status = 'expired' WHERE id = ? AND status = 'pending'",
+                    (row["branch_id"],),
+                )
+                return {"request_id": request_id, "status": "expired"}
+            if row["status"] != "approved":
+                return {
+                    "request_id": request_id,
+                    "status": row["status"],
+                    "expires_at": row["expires_at"],
+                }
+
+            device = connection.execute(
+                """SELECT * FROM license_devices
+                   WHERE id = ? AND revoked_at IS NULL""",
+                (row["device_id"],),
+            ).fetchone()
+            if device is None or row["branch_status"] != "active":
+                raise LicenseAuthorityError(
+                    403, "DEVICE_ACCESS_REVOKED",
+                    "La autorización del dispositivo ya no está activa.",
+                )
+            license_row = dict(row)
+            license_row["id"] = row["license_id"]
+            license_row["revoked_at"] = row["license_revoked_at"]
+            license_row["not_before"] = row["license_not_before"]
+            license_row["expires_at"] = row["license_expires_at"]
+            license_row["product_code"] = "eshokfix"
+            license_row["product_name"] = "eShokFix"
+            license_row["product_status"] = row["product_status"]
+            branch_data = {
+                "id": row["branch_id"],
+                "license_id": row["license_id"],
+                "branch_code": row["branch_code"],
+                "name": row["branch_name"],
+                "role": row["branch_role"],
+                "status": row["branch_status"],
+            }
+            device_data = dict(device)
+        response = self._response(license_row, branch_data, device_data, request_secret)
+        response["request_id"] = request_id
+        response["status"] = "approved"
+        return response
 
     def create_invitation(self, activation_token: str, branch_name: str,
                           expires_hours: int = 24, branch_id: str | None = None) -> dict[str, Any]:
@@ -538,16 +1569,49 @@ class EnterpriseLicenseService:
             }
         return self._response(license_row, branch_data, device_data, token)
 
-    def verify(self, activation_token: str, installation_id: str) -> dict[str, Any]:
+    def verify(
+        self,
+        activation_token: str,
+        installation_id: str,
+        device_public_key: str | None = None,
+        device_challenge_id: str | None = None,
+        device_signature: str | None = None,
+        device_metadata: dict[str, Any] | None = None,
+        require_device_proof: bool = False,
+    ) -> dict[str, Any]:
         token_digest = _token_hash(activation_token.strip())
         now = iso(utc_now())
+        identity = None
+        if any((device_public_key, device_challenge_id, device_signature)):
+            if not all((device_public_key, device_challenge_id, device_signature)):
+                raise LicenseAuthorityError(
+                    422, "DEVICE_PROOF_REQUIRED",
+                    "Faltan datos para verificar la identidad del dispositivo.",
+                )
+            identity = self._consume_device_challenge(
+                device_challenge_id,
+                installation_id,
+                device_public_key,
+                device_signature,
+                "device_validation",
+                device_metadata,
+            )
+        elif require_device_proof:
+            raise LicenseAuthorityError(
+                422, "DEVICE_PROOF_REQUIRED",
+                "La validación remota requiere demostrar la identidad criptográfica del equipo.",
+            )
+
         with database(self.database_path) as connection:
             connection.execute("BEGIN IMMEDIATE")
             row = connection.execute(
                 """SELECT d.*, b.branch_code, b.name AS branch_name, b.role,
-                          b.status AS branch_status, l.subject, l.revoked_at AS license_revoked_at,
-                          l.not_before, l.expires_at, l.branch_limit, l.devices_per_branch,
-                          p.status AS product_status, p.name AS product_name
+                          b.status AS branch_status, l.subject,
+                          l.revoked_at AS license_revoked_at,
+                          l.not_before, l.expires_at, l.branch_limit,
+                          l.devices_per_branch, l.permissions_json,
+                          p.offline_grace_days, p.status AS product_status,
+                          p.name AS product_name
                    FROM license_devices d
                    JOIN license_branches b ON b.id = d.branch_id
                    JOIN licenses l ON l.id = d.license_id
@@ -556,34 +1620,103 @@ class EnterpriseLicenseService:
                 (token_digest,),
             ).fetchone()
             if row is None:
-                raise LicenseAuthorityError(401, "INVALID_ACTIVATION", "El dispositivo ya no está autorizado.")
+                raise LicenseAuthorityError(
+                    401, "INVALID_ACTIVATION", "El dispositivo ya no está autorizado."
+                )
             if row["installation_id"] != installation_id:
-                raise LicenseAuthorityError(403, "INSTALLATION_MISMATCH", "La autorización pertenece a otro dispositivo.")
+                raise LicenseAuthorityError(
+                    403, "INSTALLATION_MISMATCH",
+                    "La autorización pertenece a otro dispositivo.",
+                )
+            stored_fingerprint = row["device_fingerprint"]
+            if stored_fingerprint and identity is None and require_device_proof:
+                raise LicenseAuthorityError(
+                    422, "DEVICE_PROOF_REQUIRED",
+                    "Este equipo debe demostrar la posesión de su clave privada.",
+                )
+            if identity is not None:
+                if stored_fingerprint and stored_fingerprint != identity["fingerprint"]:
+                    raise LicenseAuthorityError(
+                        403, "DEVICE_IDENTITY_MISMATCH",
+                        "La prueba criptográfica pertenece a otro dispositivo.",
+                    )
+                if not stored_fingerprint:
+                    connection.execute(
+                        """UPDATE license_devices
+                           SET device_public_key = ?, device_fingerprint = ?,
+                               device_metadata_json = ?
+                           WHERE id = ?""",
+                        (
+                            identity["public_key"],
+                            identity["fingerprint"],
+                            identity["metadata_json"],
+                            row["id"],
+                        ),
+                    )
             license_row = dict(row)
             license_row["revoked_at"] = row["license_revoked_at"]
             state = self.authority._status(license_row, row["product_status"], now)
             if state != "active" or row["branch_status"] != "active":
-                raise LicenseAuthorityError(403, "LICENSE_NOT_ACTIVE", "La licencia o sucursal ya no está activa.")
+                raise LicenseAuthorityError(
+                    403, "LICENSE_NOT_ACTIVE",
+                    "La licencia o sucursal ya no está activa.",
+                )
             connection.execute(
                 "UPDATE license_devices SET last_validated_at = ? WHERE id = ?",
                 (now, row["id"]),
             )
             self.authority._event(
-                connection, row["license_id"], "enterprise.device.validated", "mobile",
-                {"branch_id": row["branch_id"], "device_id": row["id"]},
+                connection,
+                row["license_id"],
+                "enterprise.device.validated",
+                "mobile",
+                {
+                    "branch_id": row["branch_id"],
+                    "device_id": row["id"],
+                    "device_fingerprint": row["device_fingerprint"],
+                },
             )
             license_data = {
-                **license_row, "id": row["license_id"],
-                "product_code": "eshokfix", "product_status": row["product_status"],
+                **license_row,
+                "id": row["license_id"],
+                "product_code": "eshokfix",
+                "product_status": row["product_status"],
             }
             branch_data = {
-                "id": row["branch_id"], "license_id": row["license_id"],
-                "branch_code": row["branch_code"], "name": row["branch_name"],
-                "role": row["role"], "status": row["branch_status"],
+                "id": row["branch_id"],
+                "license_id": row["license_id"],
+                "branch_code": row["branch_code"],
+                "name": row["branch_name"],
+                "role": row["role"],
+                "status": row["branch_status"],
             }
             device_data = dict(row)
+            if identity is not None:
+                device_data.update(
+                    {
+                        "device_public_key": identity["public_key"],
+                        "device_fingerprint": identity["fingerprint"],
+                        "device_metadata_json": identity["metadata_json"],
+                    }
+                )
             device_data["last_validated_at"] = now
-        return self._response(license_data, branch_data, device_data, activation_token)
+        return self._response(
+            license_data,
+            branch_data,
+            device_data,
+            activation_token,
+        )
+
+
+    @staticmethod
+    def _safe_device_metadata(raw_value: str | None) -> dict[str, Any]:
+        if not raw_value:
+            return {}
+        try:
+            value = json.loads(raw_value)
+        except (TypeError, json.JSONDecodeError):
+            return {}
+        return value if isinstance(value, dict) else {}
 
     def topology(self, license_id: str) -> list[dict[str, Any]]:
         with database(self.database_path) as connection:
@@ -596,8 +1729,10 @@ class EnterpriseLicenseService:
             for branch in branches:
                 devices = connection.execute(
                     """SELECT id, installation_id, device_label, activated_at,
-                              last_validated_at, revoked_at
-                       FROM license_devices WHERE branch_id = ? ORDER BY activated_at""",
+                              last_validated_at, revoked_at, device_fingerprint,
+                              device_metadata_json, is_primary_device
+                       FROM license_devices WHERE branch_id = ?
+                       ORDER BY is_primary_device DESC, activated_at, id""",
                     (branch["id"],),
                 ).fetchall()
                 invitations = connection.execute(
@@ -607,7 +1742,15 @@ class EnterpriseLicenseService:
                 ).fetchall()
                 result.append({
                     **dict(branch),
-                    "devices": [dict(item) for item in devices],
+                    "devices": [
+                        {
+                            **dict(item),
+                            "device_metadata": self._safe_device_metadata(
+                                item["device_metadata_json"]
+                            ),
+                        }
+                        for item in devices
+                    ],
                     "invitations": [dict(item) for item in invitations],
                 })
         return result
@@ -630,6 +1773,12 @@ class EnterpriseLicenseService:
                 raise LicenseAuthorityError(404, "DEVICE_NOT_FOUND", "No se encontró un dispositivo activo.")
             connection.execute(
                 "UPDATE license_devices SET revoked_at = ? WHERE id = ?", (now, device_id)
+            )
+            connection.execute(
+                """UPDATE license_access_requests
+                   SET status = 'rejected', reviewed_at = ?
+                   WHERE device_id = ? AND status = 'approved'""",
+                (now, device_id),
             )
             self.authority._event(
                 connection, license_id, "enterprise.device.revoked", actor,
@@ -667,6 +1816,12 @@ class EnterpriseLicenseService:
             )
             connection.execute(
                 "UPDATE license_invitations SET revoked_at = ? WHERE branch_id = ? AND used_at IS NULL AND revoked_at IS NULL",
+                (now, branch_id),
+            )
+            connection.execute(
+                """UPDATE license_access_requests
+                   SET status = 'rejected', reviewed_at = ?
+                   WHERE branch_id = ? AND status = 'pending'""",
                 (now, branch_id),
             )
             self.authority._event(

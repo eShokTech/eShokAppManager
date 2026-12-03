@@ -555,7 +555,8 @@ class LicenseManagerPage(QWidget):
             ("sale_note", "Nota de venta"),
             ("payment", "Pago confirmado por"),
             ("device", "Dispositivo principal"),
-            ("fingerprint", "ID de instalación"),
+            ("device_info", "Modelo / sistema"),
+            ("fingerprint", "Huella criptográfica SHA-256"),
             ("last_validated", "Última validación"),
         )
         for index, (key, label_text) in enumerate(detail_fields):
@@ -592,7 +593,7 @@ class LicenseManagerPage(QWidget):
         self.branch_table.verticalHeader().setVisible(False)
         self.branch_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.branch_table.setMinimumHeight(170)
-        self.branch_table.setMaximumHeight(240)
+        self.branch_table.setMaximumHeight(16777215)
         self.branch_table.setSizePolicy(
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
         )
@@ -600,16 +601,15 @@ class LicenseManagerPage(QWidget):
         enterprise_layout.addWidget(self.branch_table, 1, 0)
         self.device_table = QTableWidget(0, 5)
         self.device_table.setHorizontalHeaderLabels(
-            ["Dispositivo", "Estado", "Activado", "Última validación", "ID"]
+            ["Dispositivo", "Estado", "Huella SHA-256", "Activado", "Última validación"]
         )
         self.device_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.device_table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
         self.device_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.device_table.verticalHeader().setVisible(False)
         self.device_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        self.device_table.setColumnHidden(4, True)
         self.device_table.setMinimumHeight(170)
-        self.device_table.setMaximumHeight(240)
+        self.device_table.setMaximumHeight(16777215)
         self.device_table.setSizePolicy(
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
         )
@@ -624,7 +624,10 @@ class LicenseManagerPage(QWidget):
         enterprise_actions.addWidget(self.revoke_device_button)
         enterprise_actions.addStretch(1)
         enterprise_layout.addLayout(enterprise_actions, 2, 0, 1, 2)
-        details_layout.addWidget(self.enterprise_management_panel)
+        self.enterprise_management_panel.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
+        )
+        details_layout.addWidget(self.enterprise_management_panel, 1)
         self.enterprise_management_panel.hide()
 
         self.events_table = QTableWidget(0, 4)
@@ -636,10 +639,10 @@ class LicenseManagerPage(QWidget):
         self.events_table.horizontalHeader().setSectionResizeMode(
             QHeaderView.ResizeMode.Stretch
         )
-        self.events_table.setMaximumHeight(210)
+        self.events_table.setMaximumHeight(16777215)
         self.events_table.setMinimumHeight(120)
         details_layout.addWidget(QLabel("Historial de esta licencia"))
-        details_layout.addWidget(self.events_table)
+        details_layout.addWidget(self.events_table, 1)
 
         details_actions = QHBoxLayout()
         self.reveal_key_pin_input = QLineEdit()
@@ -1210,6 +1213,16 @@ class LicenseManagerPage(QWidget):
         status = str(details.get("status", "unknown"))
         is_eshokfix = str(details.get("product_code", "")).lower() == "eshokfix"
         payment_confirmed = details.get("payment_confirmed") is True
+        raw_device_metadata = (primary_device or {}).get("device_metadata")
+        device_metadata = raw_device_metadata if isinstance(raw_device_metadata, dict) else {}
+        device_info_parts = [
+            str(device_metadata.get(key) or "").strip()
+            for key in ("manufacturer", "model", "os_version")
+        ]
+        device_info_parts = [part for part in device_info_parts if part]
+        device_info = " · ".join(device_info_parts) or (
+            "Metadatos no disponibles" if primary_device else "Pendiente de vinculación"
+        )
         values = {
             "license_id": str(details.get("id") or selected.get("id") or "—"),
             "product": (
@@ -1257,16 +1270,15 @@ class LicenseManagerPage(QWidget):
             ),
             "device": (
                 str(primary_device.get("device_label") or "Equipo principal")
-                if primary_device else
-                str(details.get("device_label") or "Pendiente de vinculación")
+                if primary_device else "Pendiente de vinculación"
             ),
+            "device_info": device_info,
             "fingerprint": str(
-                primary_device.get("installation_id")
-                if primary_device else details.get("installation_id") or "—"
+                primary_device.get("device_fingerprint") or "Identidad pendiente"
+                if primary_device else "Sin vincular"
             ),
             "last_validated": _format_datetime(
-                primary_device.get("last_validated_at")
-                if primary_device else details.get("last_validated_at")
+                primary_device.get("last_validated_at") if primary_device else None
             ),
         }
         for key, value in values.items():
@@ -1340,19 +1352,32 @@ class LicenseManagerPage(QWidget):
         self.device_table.setRowCount(len(devices))
         for row, device in enumerate(devices):
             status = "Revocado" if device.get("revoked_at") else "Activo"
+            fingerprint = str(device.get("device_fingerprint") or "")
+            fingerprint_short = (
+                fingerprint[:16] + ("…" if len(fingerprint) > 16 else "")
+                if fingerprint else "Sin huella criptográfica"
+            )
             values = (
                 str(device.get("device_label") or "Dispositivo"),
                 status,
+                fingerprint_short,
                 _format_datetime(device.get("activated_at")),
                 _format_datetime(device.get("last_validated_at")),
-                str(device.get("id") or "—"),
             )
             for column, value in enumerate(values):
                 item = QTableWidgetItem(value)
                 if column == 0:
                     item.setData(Qt.ItemDataRole.UserRole, device.get("id"))
-                if column == 4:
-                    item.setToolTip(value)
+                    metadata = device.get("device_metadata")
+                    if isinstance(metadata, dict):
+                        item.setToolTip(" · ".join(
+                            str(metadata[key]) for key in ("manufacturer", "model", "os_version")
+                            if metadata.get(key)
+                        ))
+                if column == 2:
+                    item.setToolTip(
+                        fingerprint or "Este equipo todavía no tiene identidad criptográfica."
+                    )
                 self.device_table.setItem(row, column, item)
         self.device_table.blockSignals(False)
         self.update_enterprise_action_state()

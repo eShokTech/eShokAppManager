@@ -73,6 +73,14 @@ class LicenseValidationRequest(BaseModel):
     activation_token: str = Field(min_length=20, max_length=256)
 
 
+class EnterpriseDeviceChallengeRequest(BaseModel):
+    installation_id: str = Field(min_length=1, max_length=128)
+    device_public_key: str = Field(min_length=80, max_length=4096)
+    purpose: str = Field(
+        pattern=r"^(primary_activation|access_request|device_validation)$"
+    )
+
+
 class EnterprisePrimaryActivationRequest(BaseModel):
     product_code: str = Field(default="eshokfix", min_length=2, max_length=64)
     license_key: str = Field(min_length=16, max_length=64)
@@ -80,6 +88,43 @@ class EnterprisePrimaryActivationRequest(BaseModel):
     device_label: str = Field(default="Dispositivo principal", max_length=120)
     branch_name: str = Field(default="Sucursal principal", min_length=1, max_length=120)
     recover_existing: bool = False
+    device_public_key: str | None = Field(default=None, min_length=80, max_length=4096)
+    device_challenge_id: str | None = Field(default=None, max_length=64)
+    device_signature: str | None = Field(default=None, min_length=80, max_length=256)
+    device_metadata: dict[str, Any] = Field(default_factory=dict)
+    approval_pin: str | None = Field(default=None, min_length=6, max_length=6, pattern=r"^[0-9]{6}$")
+
+
+class EnterpriseDeviceAccessRequest(BaseModel):
+    product_code: str = Field(default="eshokfix", min_length=2, max_length=64)
+    license_key: str = Field(min_length=16, max_length=64)
+    installation_id: str = Field(min_length=1, max_length=128)
+    device_label: str = Field(default="Dispositivo", max_length=120)
+    branch_name: str = Field(default="Sucursal secundaria", min_length=1, max_length=120)
+    device_public_key: str = Field(min_length=80, max_length=4096)
+    device_challenge_id: str = Field(min_length=1, max_length=64)
+    device_signature: str = Field(min_length=80, max_length=256)
+    device_metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class EnterprisePendingRequestsRequest(BaseModel):
+    activation_token: str = Field(min_length=32, max_length=256)
+
+
+class EnterpriseAccessApprovalDocumentRequest(BaseModel):
+    activation_token: str = Field(min_length=32, max_length=256)
+    decision: str = Field(pattern=r"^(approve|reject)$")
+
+
+class EnterpriseAccessDecisionRequest(BaseModel):
+    activation_token: str = Field(min_length=32, max_length=256)
+    approval_pin: str | None = Field(default=None, min_length=6, max_length=6, pattern=r"^[0-9]{6}$")
+    approval_signature: str | None = Field(default=None, min_length=80, max_length=256)
+    target_branch_id: str | None = Field(default=None, max_length=64)
+
+
+class EnterpriseAccessStatusRequest(BaseModel):
+    request_secret: str = Field(min_length=32, max_length=256)
 
 
 class EnterpriseInvitationRequest(BaseModel):
@@ -98,6 +143,10 @@ class EnterpriseJoinRequest(BaseModel):
 class EnterpriseVerifyRequest(BaseModel):
     activation_token: str = Field(min_length=32, max_length=256)
     installation_id: str = Field(min_length=1, max_length=128)
+    device_public_key: str | None = Field(default=None, min_length=80, max_length=4096)
+    device_challenge_id: str | None = Field(default=None, max_length=64)
+    device_signature: str | None = Field(default=None, min_length=80, max_length=256)
+    device_metadata: dict[str, Any] = Field(default_factory=dict)
 
 
 class EnterpriseRevokeRequest(BaseModel):
@@ -428,6 +477,56 @@ def create_app(
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
+    def attach_enterprise_primary_summary(
+        license_data: dict[str, Any],
+        branches: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        """Expose the registered primary device consistently in list and detail views."""
+        product_code = str(
+            license_data.get("product_code") or license_data.get("product") or ""
+        ).strip().lower()
+        if product_code != "eshokfix":
+            return license_data
+        topology = branches if branches is not None else app.state.enterprise_licenses.topology(
+            str(license_data.get("id") or "")
+        )
+        license_data["enterprise_branches"] = topology
+        primary_branch = next(
+            (item for item in topology if item.get("role") == "primary"),
+            None,
+        )
+        primary_device = next(
+            (
+                device for device in (primary_branch or {}).get("devices", [])
+                if device.get("revoked_at") is None
+                and device.get("is_primary_device")
+            ),
+            None,
+        )
+        license_data["device_label"] = (
+            str(primary_device.get("device_label") or "Equipo principal")
+            if primary_device else "Pendiente de vinculación"
+        )
+        license_data["installation_id"] = (
+            str(primary_device.get("installation_id") or "")
+            if primary_device else None
+        )
+        license_data["device_fingerprint"] = (
+            str(primary_device.get("device_fingerprint") or "")
+            if primary_device else None
+        )
+        license_data["device_metadata"] = (
+            primary_device.get("device_metadata", {})
+            if primary_device else {}
+        )
+        license_data["activated_at"] = (
+            primary_device.get("activated_at") if primary_device else None
+        )
+        license_data["last_validated_at"] = (
+            primary_device.get("last_validated_at") if primary_device else None
+        )
+        return license_data
+
     @app.get("/api/v1/licenses")
     def licenses(
         limit: int = 500,
@@ -436,6 +535,10 @@ def create_app(
         account: dict[str, Any] = Depends(administrator),  # noqa: B008
     ) -> list[dict[str, Any]]:
         rows = app.state.license_authority.list_licenses()
+        rows = [
+            attach_enterprise_primary_summary(dict(row))
+            for row in rows
+        ]
         if status_filter:
             if status_filter == "blocked":
                 status_filter = "revoked"
@@ -500,7 +603,7 @@ def create_app(
         try:
             details = app.state.license_authority.get_license(license_id)
             branches = app.state.enterprise_licenses.topology(license_id)
-            details["enterprise_branches"] = branches
+            attach_enterprise_primary_summary(details, branches)
             details["active_branches"] = sum(1 for branch in branches if branch["status"] == "active")
             details["active_devices"] = sum(
                 1 for branch in branches
@@ -511,6 +614,19 @@ def create_app(
                 license_id=license_id,
             )
             return details
+        except LicenseAuthorityError as exc:
+            raise authority_error(exc) from exc
+
+    @app.post("/api/v1/device-identity/challenges")
+    def create_device_identity_challenge(
+        payload: EnterpriseDeviceChallengeRequest,
+    ) -> dict[str, Any]:
+        try:
+            return app.state.enterprise_licenses.issue_device_challenge(
+                payload.installation_id,
+                payload.device_public_key,
+                payload.purpose,
+            )
         except LicenseAuthorityError as exc:
             raise authority_error(exc) from exc
 
@@ -526,6 +642,106 @@ def create_app(
                 payload.device_label,
                 payload.branch_name,
                 payload.recover_existing,
+                payload.device_public_key,
+                payload.device_challenge_id,
+                payload.device_signature,
+                payload.device_metadata,
+                payload.approval_pin,
+            )
+        except LicenseAuthorityError as exc:
+            raise authority_error(exc) from exc
+
+    @app.post("/api/v1/licenses/access-requests")
+    def request_enterprise_device_access(
+        payload: EnterpriseDeviceAccessRequest,
+    ) -> dict[str, Any]:
+        try:
+            result = app.state.enterprise_licenses.request_device_access(
+                payload.product_code,
+                payload.license_key,
+                payload.installation_id,
+                payload.device_label,
+                payload.branch_name,
+                payload.device_public_key,
+                payload.device_challenge_id,
+                payload.device_signature,
+                payload.device_metadata,
+            )
+            connection_url = public_gateway_url(config.data_dir)
+            if connection_url:
+                result["connection_url"] = connection_url
+            return result
+        except LicenseAuthorityError as exc:
+            raise authority_error(exc) from exc
+
+    @app.post("/api/v1/licenses/access-requests/pending")
+    def list_enterprise_access_requests(
+        payload: EnterprisePendingRequestsRequest,
+    ) -> dict[str, Any]:
+        try:
+            return {
+                "requests": app.state.enterprise_licenses.list_pending_access_requests(
+                    payload.activation_token
+                ),
+                "branches": app.state.enterprise_licenses.list_approvable_branches(
+                    payload.activation_token
+                ),
+            }
+        except LicenseAuthorityError as exc:
+            raise authority_error(exc) from exc
+
+    @app.post("/api/v1/licenses/access-requests/{request_id}/approval-document")
+    def get_enterprise_access_approval_document(
+        request_id: str,
+        payload: EnterpriseAccessApprovalDocumentRequest,
+    ) -> dict[str, Any]:
+        try:
+            return app.state.enterprise_licenses.device_approval_document(
+                payload.activation_token, request_id, payload.decision
+            )
+        except LicenseAuthorityError as exc:
+            raise authority_error(exc) from exc
+
+    @app.post("/api/v1/licenses/access-requests/{request_id}/approve")
+    def approve_enterprise_access_request(
+        request_id: str,
+        payload: EnterpriseAccessDecisionRequest,
+    ) -> dict[str, Any]:
+        try:
+            return app.state.enterprise_licenses.approve_device_access(
+                payload.activation_token,
+                request_id,
+                payload.approval_pin,
+                payload.target_branch_id,
+                payload.approval_signature,
+            )
+        except LicenseAuthorityError as exc:
+            raise authority_error(exc) from exc
+
+    @app.post("/api/v1/licenses/access-requests/{request_id}/reject")
+    def reject_enterprise_access_request(
+        request_id: str,
+        payload: EnterpriseAccessDecisionRequest,
+    ) -> dict[str, Any]:
+        try:
+            return app.state.enterprise_licenses.reject_device_access(
+                payload.activation_token,
+                request_id,
+                payload.approval_pin,
+                payload.approval_signature,
+            )
+        except LicenseAuthorityError as exc:
+            raise authority_error(exc) from exc
+
+    @app.post("/api/v1/licenses/access-requests/{request_id}/status")
+    def check_enterprise_access_request(
+        request_id: str,
+        payload: EnterpriseAccessStatusRequest,
+    ) -> dict[str, Any]:
+        try:
+            return app.state.enterprise_licenses.check_device_access_request(
+                request_id,
+                payload.request_secret,
             )
         except LicenseAuthorityError as exc:
             raise authority_error(exc) from exc
@@ -569,6 +785,10 @@ def create_app(
             return app.state.enterprise_licenses.verify(
                 payload.activation_token,
                 payload.installation_id,
+                payload.device_public_key,
+                payload.device_challenge_id,
+                payload.device_signature,
+                payload.device_metadata,
             )
         except LicenseAuthorityError as exc:
             raise authority_error(exc) from exc

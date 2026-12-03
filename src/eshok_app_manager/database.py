@@ -101,6 +101,27 @@ CREATE INDEX IF NOT EXISTS idx_license_events_license_id
 """
 
 
+LECTURA_SCHEMA = """
+CREATE TABLE IF NOT EXISTS lectura_operations (
+    sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+    license_id TEXT NOT NULL REFERENCES licenses(id) ON DELETE RESTRICT,
+    branch_id TEXT NOT NULL REFERENCES license_branches(id) ON DELETE RESTRICT,
+    device_id TEXT NOT NULL REFERENCES license_devices(id) ON DELETE RESTRICT,
+    operation_id TEXT NOT NULL,
+    entity_type TEXT NOT NULL,
+    entity_id TEXT NOT NULL,
+    action TEXT NOT NULL CHECK (action IN ('upsert', 'delete')),
+    payload_json TEXT NOT NULL,
+    base_sequence INTEGER NOT NULL DEFAULT 0,
+    conflict_with_sequence INTEGER,
+    created_at TEXT NOT NULL,
+    UNIQUE (license_id, operation_id)
+);
+CREATE INDEX IF NOT EXISTS idx_lectura_operations_license_sequence
+    ON lectura_operations(license_id, sequence);
+"""
+
+
 ENTERPRISE_LICENSE_SCHEMA = """
 CREATE TABLE IF NOT EXISTS license_branches (
     id TEXT PRIMARY KEY,
@@ -147,6 +168,44 @@ CREATE INDEX IF NOT EXISTS idx_license_invitations_branch_id
     ON license_invitations(branch_id);
 CREATE INDEX IF NOT EXISTS idx_license_invitations_expiry
     ON license_invitations(expires_at);
+
+CREATE TABLE IF NOT EXISTS license_device_challenges (
+    id TEXT PRIMARY KEY,
+    installation_id TEXT NOT NULL,
+    device_public_key TEXT NOT NULL,
+    device_fingerprint TEXT NOT NULL,
+    purpose TEXT NOT NULL CHECK (purpose IN ('primary_activation', 'access_request', 'device_validation')),
+    nonce TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    used_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_device_challenges_expiry
+    ON license_device_challenges(expires_at);
+CREATE TABLE IF NOT EXISTS license_access_requests (
+    id TEXT PRIMARY KEY,
+    license_id TEXT NOT NULL REFERENCES licenses(id) ON DELETE RESTRICT,
+    branch_id TEXT NOT NULL REFERENCES license_branches(id) ON DELETE RESTRICT,
+    installation_id TEXT NOT NULL,
+    device_label TEXT NOT NULL,
+    device_public_key TEXT NOT NULL,
+    device_fingerprint TEXT NOT NULL,
+    device_metadata_json TEXT NOT NULL DEFAULT '{}',
+    request_token_hash TEXT NOT NULL UNIQUE,
+    status TEXT NOT NULL DEFAULT 'pending'
+        CHECK (status IN ('pending', 'approved', 'rejected', 'expired')),
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    reviewed_at TEXT,
+    reviewed_by_device_id TEXT REFERENCES license_devices(id) ON DELETE RESTRICT,
+    device_id TEXT REFERENCES license_devices(id) ON DELETE RESTRICT,
+    failed_approval_attempts INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_license_access_requests_pending
+    ON license_access_requests(license_id, status, expires_at);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_license_access_pending_fingerprint
+    ON license_access_requests(license_id, device_fingerprint)
+    WHERE status = 'pending';
 """
 
 
@@ -209,6 +268,50 @@ def initialize(path: Path) -> None:
                 "ALTER TABLE licenses ADD COLUMN payment_confirmed_by TEXT"
             )
         connection.executescript(ENTERPRISE_LICENSE_SCHEMA)
+        # Phase 8: append-only operation log for Lectura eShok.
+        connection.executescript(LECTURA_SCHEMA)
+
+
+        # Phase 9: cryptographic device identity and primary-device approvals.
+        device_columns = {
+            row["name"]
+            for row in connection.execute("PRAGMA table_info(license_devices)").fetchall()
+        }
+        device_migrations = {
+            "device_public_key": "TEXT",
+            "device_fingerprint": "TEXT",
+            "device_metadata_json": "TEXT NOT NULL DEFAULT '{}'",
+            "approval_pin_hash": "TEXT",
+            "approval_pin_failed_attempts": "INTEGER NOT NULL DEFAULT 0",
+            "approval_pin_locked_until": "TEXT",
+            "is_primary_device": "INTEGER NOT NULL DEFAULT 0",
+        }
+        needs_primary_device_backfill = "is_primary_device" not in device_columns
+        for column, definition in device_migrations.items():
+            if column not in device_columns:
+                connection.execute(
+                    f"ALTER TABLE license_devices ADD COLUMN {column} {definition}"
+                )
+        # Backfill once only: a revoked root must never promote a secondary device.
+        if needs_primary_device_backfill:
+            connection.execute(
+                """UPDATE license_devices SET is_primary_device = 1
+                   WHERE id IN (
+                       SELECT d.id
+                       FROM license_devices d
+                       JOIN license_branches b ON b.id = d.branch_id
+                       WHERE b.role = 'primary' AND d.revoked_at IS NULL
+                         AND NOT EXISTS (
+                             SELECT 1 FROM license_devices earlier
+                             WHERE earlier.branch_id = d.branch_id
+                               AND earlier.revoked_at IS NULL
+                               AND (
+                                   earlier.activated_at < d.activated_at
+                                   OR (earlier.activated_at = d.activated_at AND earlier.id < d.id)
+                               )
+                         )
+                   )"""
+            )
 
         applied_at = datetime.now(UTC).isoformat()
         connection.execute(
@@ -231,7 +334,15 @@ def initialize(path: Path) -> None:
             "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (5, ?)",
             (applied_at,),
         )
-        connection.execute("PRAGMA user_version = 5")
+        connection.execute(
+            "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (6, ?)",
+            (applied_at,),
+        )
+        connection.execute(
+            "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (7, ?)",
+            (applied_at,),
+        )
+        connection.execute("PRAGMA user_version = 7")
         connection.commit()
     finally:
         connection.close()
