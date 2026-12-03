@@ -673,6 +673,7 @@ class EnterpriseLicenseService:
         device_signature: str,
         device_metadata: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        """Create an access request; the primary device chooses the final branch."""
         license_row = self._license_by_key(product_code, license_key)
         installation_id = installation_id.strip()
         label = device_label.strip()[:120] or "Dispositivo"
@@ -696,10 +697,13 @@ class EnterpriseLicenseService:
         with database(self.database_path) as connection:
             connection.execute("BEGIN IMMEDIATE")
             primary = connection.execute(
-                """SELECT d.id, d.approval_pin_hash
+                """SELECT d.id, d.approval_pin_hash, b.id AS primary_branch_id,
+                          b.branch_code AS primary_branch_code,
+                          b.name AS primary_branch_name
                    FROM license_devices d
                    JOIN license_branches b ON b.id = d.branch_id
                    WHERE d.license_id = ? AND d.revoked_at IS NULL
+                     AND d.is_primary_device = 1
                      AND b.role = 'primary' AND b.status = 'active'
                    ORDER BY d.activated_at LIMIT 1""",
                 (license_row["id"],),
@@ -756,20 +760,37 @@ class EnterpriseLicenseService:
                    WHERE license_id = ? AND status IN ('active', 'pending')""",
                 (license_row["id"],),
             ).fetchone()[0]
-            if branch_count >= int(license_row["branch_limit"]):
-                raise LicenseAuthorityError(
-                    409, "BRANCH_LIMIT_REACHED",
-                    "La licencia ya alcanzó el límite de sucursales autorizadas.",
-                )
 
-            branch_id = str(uuid.uuid4())
-            branch_code = _branch_code("secondary")
-            connection.execute(
-                """INSERT INTO license_branches
-                   (id, license_id, branch_code, name, role, status, created_at)
-                   VALUES (?, ?, ?, ?, 'secondary', 'pending', ?)""",
-                (branch_id, license_row["id"], branch_code, name, now),
-            )
+            # When another branch can still be created, keep the proposed
+            # branch pending. If the branch quota is full, attach the request
+            # temporarily to the primary branch; the owner can select any
+            # existing branch with capacity during approval.
+            if branch_count < int(license_row["branch_limit"]):
+                branch_id = str(uuid.uuid4())
+                branch_code = _branch_code("secondary")
+                branch_data = {
+                    "id": branch_id,
+                    "branch_code": branch_code,
+                    "name": name,
+                    "role": "secondary",
+                    "status": "pending",
+                }
+                connection.execute(
+                    """INSERT INTO license_branches
+                       (id, license_id, branch_code, name, role, status, created_at)
+                       VALUES (?, ?, ?, ?, 'secondary', 'pending', ?)""",
+                    (branch_id, license_row["id"], branch_code, name, now),
+                )
+            else:
+                branch_data = {
+                    "id": primary["primary_branch_id"],
+                    "branch_code": primary["primary_branch_code"],
+                    "name": primary["primary_branch_name"],
+                    "role": "primary",
+                    "status": "active",
+                }
+                branch_id = primary["primary_branch_id"]
+
             request_id = str(uuid.uuid4())
             connection.execute(
                 """INSERT INTO license_access_requests
@@ -809,9 +830,9 @@ class EnterpriseLicenseService:
             "request_id": request_id,
             "request_secret": request_secret,
             "status": "pending",
-            "branch_id": branch_id,
-            "branch_code": branch_code,
-            "branch_name": name,
+            "branch_id": branch_data["id"],
+            "branch_code": branch_data["branch_code"],
+            "branch_name": branch_data["name"],
             "device_label": label,
             "device_fingerprint": identity["fingerprint"],
             "created_at": now,
@@ -952,6 +973,7 @@ class EnterpriseLicenseService:
         activation_token: str,
         request_id: str,
         approval_pin: str,
+        target_branch_id: str | None = None,
     ) -> dict[str, Any]:
         now = iso(utc_now())
         with database(self.database_path) as connection:
@@ -980,25 +1002,55 @@ class EnterpriseLicenseService:
                 )
             self._verify_primary_approval_pin(connection, primary, request, approval_pin)
 
-            branch = connection.execute(
+            proposed_branch = connection.execute(
                 """SELECT * FROM license_branches
-                   WHERE id = ? AND license_id = ? AND status = 'pending'""",
+                   WHERE id = ? AND license_id = ? AND status IN ('active', 'pending')""",
                 (request["branch_id"], primary["license_id"]),
             ).fetchone()
-            if branch is None:
+            if proposed_branch is None:
                 raise LicenseAuthorityError(
-                    409, "ACCESS_BRANCH_NOT_PENDING",
-                    "La sucursal solicitada ya no está disponible.",
+                    409, "ACCESS_BRANCH_NOT_AVAILABLE",
+                    "La sucursal propuesta ya no está disponible.",
                 )
-            device_count = connection.execute(
+
+            if target_branch_id and target_branch_id != proposed_branch["id"]:
+                branch = connection.execute(
+                    """SELECT * FROM license_branches
+                       WHERE id = ? AND license_id = ? AND status = 'active'""",
+                    (target_branch_id, primary["license_id"]),
+                ).fetchone()
+                if branch is None:
+                    raise LicenseAuthorityError(
+                        404, "TARGET_BRANCH_NOT_FOUND",
+                        "La sucursal elegida ya no está activa en esta licencia.",
+                    )
+                if proposed_branch["status"] == "pending":
+                    connection.execute(
+                        "UPDATE license_branches SET status = 'expired' WHERE id = ?",
+                        (proposed_branch["id"],),
+                    )
+                connection.execute(
+                    "UPDATE license_access_requests SET branch_id = ? WHERE id = ?",
+                    (branch["id"], request_id),
+                )
+            else:
+                branch = proposed_branch
+
+            active_devices = connection.execute(
                 """SELECT COUNT(*) FROM license_devices
                    WHERE branch_id = ? AND revoked_at IS NULL""",
                 (branch["id"],),
             ).fetchone()[0]
-            if device_count >= int(primary["devices_per_branch"]):
+            other_pending = connection.execute(
+                """SELECT COUNT(*) FROM license_access_requests
+                   WHERE branch_id = ? AND id != ? AND status = 'pending'
+                     AND expires_at > ?""",
+                (branch["id"], request_id, now),
+            ).fetchone()[0]
+            if active_devices + other_pending >= int(primary["devices_per_branch"]):
                 raise LicenseAuthorityError(
                     409, "DEVICE_LIMIT_REACHED",
-                    "La sucursal alcanzó el límite de dispositivos.",
+                    "La sucursal elegida alcanzó su límite de dispositivos.",
                 )
 
             device_id = str(uuid.uuid4())
@@ -1006,8 +1058,9 @@ class EnterpriseLicenseService:
                 """INSERT INTO license_devices
                    (id, license_id, branch_id, installation_id, device_label,
                     token_hash, activated_at, last_validated_at,
-                    device_public_key, device_fingerprint, device_metadata_json)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    device_public_key, device_fingerprint, device_metadata_json,
+                    is_primary_device)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)""",
                 (
                     device_id,
                     primary["license_id"],
@@ -1022,16 +1075,17 @@ class EnterpriseLicenseService:
                     request["device_metadata_json"],
                 ),
             )
-            connection.execute(
-                "UPDATE license_branches SET status = 'active' WHERE id = ?",
-                (branch["id"],),
-            )
+            if branch["status"] == "pending":
+                connection.execute(
+                    "UPDATE license_branches SET status = 'active' WHERE id = ?",
+                    (branch["id"],),
+                )
             connection.execute(
                 """UPDATE license_access_requests
                    SET status = 'approved', reviewed_at = ?,
-                       reviewed_by_device_id = ?, device_id = ?
+                       branch_id = ?, reviewed_by_device_id = ?, device_id = ?
                    WHERE id = ?""",
-                (now, primary["id"], device_id, request_id),
+                (now, branch["id"], primary["id"], device_id, request_id),
             )
             self.authority._event(
                 connection,
