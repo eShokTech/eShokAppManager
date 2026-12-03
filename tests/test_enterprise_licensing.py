@@ -633,7 +633,7 @@ def test_device_challenge_is_single_use_and_bad_pin_attempts_persist(tmp_path):
     )
     assert request.status_code == 200, request.text
     request_id = request.json()["request_id"]
-    for _ in range(5):
+    for attempt in range(5):
         failed = client.post(
             f"/api/v1/licenses/access-requests/{request_id}/approve",
             json={
@@ -641,7 +641,7 @@ def test_device_challenge_is_single_use_and_bad_pin_attempts_persist(tmp_path):
                 "approval_pin": "000000",
             },
         )
-        assert failed.status_code == 401
+        assert failed.status_code == (429 if attempt == 4 else 401)
     final_status = client.post(
         f"/api/v1/licenses/access-requests/{request_id}/status",
         json={"request_secret": request.json()["request_secret"]},
