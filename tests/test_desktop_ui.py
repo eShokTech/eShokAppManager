@@ -174,6 +174,20 @@ def test_license_details_show_and_copy_license_id_for_existing_licenses(
         "license_document": {"permissions": ["use"]},
         "key_id": "3f2e657a6554c522",
         "revocation_reason": None,
+        "enterprise_branches": [
+            {
+                "id": "branch-primary", "branch_code": "PRI-123456",
+                "name": "Sucursal principal", "role": "primary", "status": "active",
+                "devices": [{
+                    "id": "device-primary", "device_label": "POCO F6",
+                    "installation_id": "install-fingerprint-001",
+                    "activated_at": "2026-12-02T20:07:00+00:00",
+                    "last_validated_at": "2026-12-03T14:20:00+00:00",
+                    "revoked_at": None,
+                }],
+                "invitations": [],
+            }
+        ],
     }
 
     page = LicenseManagerPage(client, "session-token", lambda: None)
@@ -189,6 +203,9 @@ def test_license_details_show_and_copy_license_id_for_existing_licenses(
         page.show_license_details()
 
         assert page.detail_labels["license_id"].text() == existing_license_id
+        assert page.detail_labels["device"].text() == "POCO F6"
+        assert page.detail_labels["fingerprint"].text() == "install-fingerprint-001"
+        assert page.detail_labels["last_validated"].text() == "03/12/2026 14:20"
         assert not page.details_panel.isHidden()
         assert page.license_views.currentWidget() is page.details_page
         assert page.copy_license_id_button.isEnabled()
