@@ -410,7 +410,7 @@ def create_public_license_app(
                     })
         except WebSocketDisconnect:
             return
-        except asyncio.TimeoutError:
+        except TimeoutError:
             await websocket.close(code=4408, reason="Tiempo de autenticación agotado")
         except LicenseAuthorityError:
             await websocket.close(code=4401, reason="Sesión de dispositivo no autorizada")
