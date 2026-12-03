@@ -614,6 +614,9 @@ def test_device_identity_primary_and_secondary_approval_flow(tmp_path):
         for device in branch["devices"]
         if device.get("is_primary_device") == 0 and device.get("revoked_at") is None
     )
+    client.app.state.enterprise_licenses.revoke_device(
+        issued["id"], member_device_id, "test", "remove secondary member"
+    )
     client.app.state.enterprise_licenses.release_primary_device(
         issued["id"],
         primary_device_id,
