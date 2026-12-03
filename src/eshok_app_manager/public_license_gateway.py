@@ -14,8 +14,6 @@ from .api import (
     EnterpriseAccessStatusRequest,
     EnterpriseDeviceAccessRequest,
     EnterpriseDeviceChallengeRequest,
-    EnterpriseInvitationRequest,
-    EnterpriseJoinRequest,
     EnterprisePendingRequestsRequest,
     EnterprisePrimaryActivationRequest,
     EnterpriseVerifyRequest,
@@ -169,6 +167,27 @@ def create_public_license_app(
     def activate_enterprise_primary(
         payload: EnterprisePrimaryActivationRequest,
     ) -> dict[str, object]:
+        if not all((
+            payload.device_public_key,
+            payload.device_challenge_id,
+            payload.device_signature,
+            payload.approval_pin,
+        )):
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "code": "DEVICE_PROOF_REQUIRED",
+                    "message": "El alta principal requiere identidad del dispositivo y PIN de aprobación.",
+                },
+            )
+        if payload.recover_existing:
+            raise HTTPException(
+                status_code=403,
+                detail={
+                    "code": "ADMIN_RECOVERY_REQUIRED",
+                    "message": "El reemplazo del equipo principal requiere autorización administrativa.",
+                },
+            )
         try:
             return enterprise.activate_primary(
                 payload.product_code,
@@ -246,33 +265,6 @@ def create_public_license_app(
         try:
             return enterprise.check_device_access_request(
                 request_id, payload.request_secret
-            )
-        except LicenseAuthorityError as exc:
-            raise raise_authority_error(exc) from exc
-
-    @app.post("/api/v1/licenses/invitations")
-    def create_enterprise_invitation(
-        payload: EnterpriseInvitationRequest,
-    ) -> dict[str, object]:
-        try:
-            return enterprise.create_invitation(
-                payload.activation_token,
-                payload.branch_name,
-                payload.expires_hours,
-                payload.branch_id,
-            )
-        except LicenseAuthorityError as exc:
-            raise raise_authority_error(exc) from exc
-
-    @app.post("/api/v1/licenses/join")
-    def join_enterprise_branch(
-        payload: EnterpriseJoinRequest,
-    ) -> dict[str, object]:
-        try:
-            return enterprise.join_branch(
-                payload.invitation_code,
-                payload.installation_id,
-                payload.device_label,
             )
         except LicenseAuthorityError as exc:
             raise raise_authority_error(exc) from exc
