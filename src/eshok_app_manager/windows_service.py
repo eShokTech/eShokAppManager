@@ -70,7 +70,7 @@ win32event = importlib.import_module("win32event")
 win32service = importlib.import_module("win32service")
 win32serviceutil = importlib.import_module("win32serviceutil")
 
-from .remote_gateway import RemoteGatewayRuntime
+RemoteGatewayRuntime = importlib.import_module("eshok_app_manager.remote_gateway").RemoteGatewayRuntime
 
 
 class ServiceUvicornServer(uvicorn.Server):
