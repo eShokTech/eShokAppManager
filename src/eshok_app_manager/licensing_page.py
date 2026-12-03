@@ -486,7 +486,7 @@ class LicenseManagerPage(QWidget):
         reissue_actions = QHBoxLayout()
         reissue_actions.addStretch(1)
         reissue_cancel = QPushButton("Cancelar")
-        reissue_cancel.clicked.connect(self.reissue_panel.hide)
+        reissue_cancel.clicked.connect(self.show_license_list)
         self.reissue_confirm_button = QPushButton("Generar nueva clave")
         self.reissue_confirm_button.setObjectName("primaryButton")
         self.reissue_confirm_button.clicked.connect(self.reissue_license_key)
@@ -648,7 +648,7 @@ class LicenseManagerPage(QWidget):
         self.renew_confirm_button.setObjectName("primaryButton")
         self.renew_confirm_button.clicked.connect(self.renew_license)
         renew_cancel = QPushButton("Cancelar")
-        renew_cancel.clicked.connect(self.renew_panel.hide)
+        renew_cancel.clicked.connect(self.show_license_list)
         renew_row.addWidget(renew_cancel)
         renew_row.addWidget(self.renew_confirm_button)
         renew_layout.addLayout(renew_row)
@@ -669,7 +669,7 @@ class LicenseManagerPage(QWidget):
         self.revoke_confirm_button.setObjectName("primaryButton")
         self.revoke_confirm_button.clicked.connect(self.revoke_license)
         revoke_cancel = QPushButton("Cancelar")
-        revoke_cancel.clicked.connect(self.revoke_panel.hide)
+        revoke_cancel.clicked.connect(self.show_license_list)
         revoke_row.addWidget(self.revoke_reason_input, 1)
         revoke_row.addWidget(revoke_cancel)
         revoke_row.addWidget(self.revoke_confirm_button)
@@ -937,6 +937,8 @@ class LicenseManagerPage(QWidget):
         ):
             panel.hide()
         self.issue_toggle_button.setText("Generar licencia")
+        self.activation_code_input.clear()
+        self.activation_copy_status.clear()
         self.tabs.setCurrentIndex(0)
         self.license_views.setCurrentWidget(self.license_list_page)
 
@@ -1576,6 +1578,7 @@ class LicenseManagerPage(QWidget):
                 self.activation_code_input.setText(key)
                 self.activation_copy_status.clear()
                 self.activation_panel.show()
+                self.license_views.setCurrentWidget(self.activation_page)
                 self._set_feedback(
                     "Nueva clave generada. La clave anterior quedó invalidada; copia y resguarda esta antes de ocultarla."
                 )
@@ -1619,6 +1622,7 @@ class LicenseManagerPage(QWidget):
         else:
             self.renew_panel.hide()
             self.refresh_all(silent=True)
+            self.show_license_list()
             self._set_feedback(
                 "Licencia renovada. El documento quedó firmado nuevamente."
             )
@@ -1668,6 +1672,7 @@ class LicenseManagerPage(QWidget):
         else:
             self.revoke_panel.hide()
             self.refresh_all(silent=True)
+            self.show_license_list()
             self._set_feedback("Licencia bloqueada correctamente.")
         finally:
             self.revoke_confirm_button.setEnabled(True)
