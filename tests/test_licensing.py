@@ -404,6 +404,8 @@ def test_eshokfix_requires_enterprise_primary_activation_without_license_uuid(li
     assert generic_activation.status_code == 409
     assert generic_activation.json()["detail"]["code"] == "ENTERPRISE_ACTIVATION_REQUIRED"
 
+    # The primary route is available, but it refuses to bind a seat without
+    # a challenge signed by the phone's persistent hardware-backed identity.
     primary_activation = client.post(
         "/api/v1/licenses/activate-primary",
         json={
@@ -414,11 +416,8 @@ def test_eshokfix_requires_enterprise_primary_activation_without_license_uuid(li
             "branch_name": "Sucursal principal",
         },
     )
-    assert primary_activation.status_code == 200, primary_activation.text
-    payload = primary_activation.json()
-    assert payload["activation_token"]
-    assert payload["lease"]["payload"]["license_id"] == issued["id"]
-    assert payload["lease"]["payload"]["branch_role"] == "primary"
+    assert primary_activation.status_code == 422
+    assert primary_activation.json()["detail"]["code"] == "DEVICE_PROOF_REQUIRED"
 
     wrong_product = client.post(
         "/api/v1/licenses/activate-primary",
@@ -430,9 +429,6 @@ def test_eshokfix_requires_enterprise_primary_activation_without_license_uuid(li
     )
     assert wrong_product.status_code == 401
     assert wrong_product.json()["detail"]["code"] == "INVALID_LICENSE_KEY"
-
-
-
 def test_reissuing_commercial_key_invalidates_old_key_but_keeps_active_devices(licensing_client):
     client, headers, _key_store, _settings = licensing_client
     create_product(client, headers, code="genericapp")
@@ -502,101 +498,40 @@ def test_prefixing_a_legacy_key_preserves_its_original_activation_hash():
     assert legacy_hash in activation_code_hashes(canonical_key)
 
 
-def test_primary_license_recovery_replaces_one_existing_seat_and_invalidates_old_token(
+def test_primary_license_customer_cannot_recover_or_replace_a_device_without_paid_release(
     licensing_client,
 ):
     client, headers, _key_store, _settings = licensing_client
     create_product(client, headers)
     issued = issue_license(client, headers, branch_limit=1, devices_per_branch=1)
-    license_key = issued["license_key"]
 
-    first = client.post(
+    recovery = client.post(
         "/api/v1/licenses/activate-primary",
         json={
             "product_code": "eshokfix",
-            "license_key": license_key,
-            "installation_id": "original-installation",
-            "device_label": "Telefono original",
-            "branch_name": "Sucursal principal",
-        },
-    )
-    assert first.status_code == 200, first.text
-    first_payload = first.json()
-    original_device_id = first_payload["lease"]["payload"]["device_id"]
-    original_token = first_payload["activation_token"]
-
-    recovered = client.post(
-        "/api/v1/licenses/activate-primary",
-        json={
-            "product_code": "eshokfix",
-            "license_key": license_key,
+            "license_key": issued["license_key"],
             "installation_id": "reinstalled-app-installation",
             "device_label": "Telefono recuperado",
             "branch_name": "Sucursal principal",
             "recover_existing": True,
         },
     )
-    assert recovered.status_code == 200, recovered.text
-    recovered_payload = recovered.json()
-    assert recovered_payload["lease"]["payload"]["device_id"] == original_device_id
-    assert recovered_payload["lease"]["payload"]["device_fingerprint"] == "reinstalled-app-installation"
-
-    old_token = client.post(
-        "/api/v1/licenses/verify",
-        json={
-            "activation_token": original_token,
-            "installation_id": "original-installation",
-        },
-    )
-    assert old_token.status_code >= 400
-
-
-def test_primary_license_does_not_automatically_recover_multiple_active_devices(
+    assert recovery.status_code == 409
+    assert recovery.json()["detail"]["code"] == "PRIMARY_DEVICE_RELEASE_REQUIRED"
+def test_primary_license_does_not_allow_customer_side_primary_recovery(
     licensing_client,
 ):
     client, headers, _key_store, _settings = licensing_client
     create_product(client, headers)
     issued = issue_license(client, headers, branch_limit=1, devices_per_branch=2)
-    license_key = issued["license_key"]
 
-    primary = client.post(
-        "/api/v1/licenses/activate-primary",
-        json={
-            "product_code": "eshokfix",
-            "license_key": license_key,
-            "installation_id": "primary-installation",
-            "device_label": "Telefono principal",
-            "branch_name": "Sucursal principal",
-        },
-    )
-    assert primary.status_code == 200, primary.text
-    primary_payload = primary.json()
-    primary_branch_id = primary_payload["lease"]["payload"]["branch_id"]
-    invitation = client.post(
-        "/api/v1/licenses/invitations",
-        json={
-            "activation_token": primary_payload["activation_token"],
-            "branch_name": "Equipo adicional",
-            "branch_id": primary_branch_id,
-            "expires_hours": 24,
-        },
-    )
-    assert invitation.status_code == 200, invitation.text
-    joined = client.post(
-        "/api/v1/licenses/join",
-        json={
-            "invitation_code": invitation.json()["invitation_code"],
-            "installation_id": "second-primary-branch-device",
-            "device_label": "Equipo adicional",
-        },
-    )
-    assert joined.status_code == 200, joined.text
-
+    # Even a customer that knows the commercial key cannot replace the root
+    # device. Only the paid, audited App Manager release path may free it.
     ambiguous = client.post(
         "/api/v1/licenses/activate-primary",
         json={
             "product_code": "eshokfix",
-            "license_key": license_key,
+            "license_key": issued["license_key"],
             "installation_id": "new-installation",
             "device_label": "Recuperación",
             "branch_name": "Sucursal principal",
@@ -604,10 +539,7 @@ def test_primary_license_does_not_automatically_recover_multiple_active_devices(
         },
     )
     assert ambiguous.status_code == 409
-    assert ambiguous.json()["detail"]["code"] == "PRIMARY_DEVICE_RECOVERY_AMBIGUOUS"
-
-
-
+    assert ambiguous.json()["detail"]["code"] == "PRIMARY_DEVICE_RELEASE_REQUIRED"
 def test_license_issuance_requires_payment_confirmation(licensing_client):
     client, headers, _key_store, _settings = licensing_client
     create_product(client, headers)
