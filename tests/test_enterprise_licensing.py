@@ -468,7 +468,7 @@ def _device_proof(
 
 def test_device_identity_primary_and_secondary_approval_flow(tmp_path):
     client, _settings = _setup(tmp_path)
-    _headers, issued = _issue(client, branch_limit=3, devices_per_branch=2)
+    headers, issued = _issue(client, branch_limit=3, devices_per_branch=2)
 
     primary_identity = _device_proof(
         client, "installation-primary", "primary_activation"
