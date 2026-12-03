@@ -261,7 +261,7 @@ class LicenseManagerPage(QWidget):
         header_layout.setContentsMargins(14, 12, 14, 12)
         back_button = QPushButton("‹  Volver a licencias")
         back_button.setObjectName("backButton")
-        back_button.clicked.connect(self.show_license_list)
+        back_button.clicked.connect(self.show_previous_license_view)
         title_column = QVBoxLayout()
         heading = QLabel(title)
         heading.setObjectName("sectionTitle")
@@ -956,6 +956,13 @@ class LicenseManagerPage(QWidget):
             (item for item in self.licenses if item.get("id") == license_id),
             None,
         )
+
+    def show_previous_license_view(self) -> None:
+        """Return to the originating screen when a nested action is cancelled."""
+        if self.license_views.currentWidget() is self.inline_action_page:
+            self.cancel_inline_action()
+        else:
+            self.show_license_list()
 
     def show_license_list(self) -> None:
         """Return to the persistent license list without opening another window."""
