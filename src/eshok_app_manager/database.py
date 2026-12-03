@@ -206,6 +206,17 @@ CREATE INDEX IF NOT EXISTS idx_license_access_requests_pending
 CREATE UNIQUE INDEX IF NOT EXISTS idx_license_access_pending_fingerprint
     ON license_access_requests(license_id, device_fingerprint)
     WHERE status = 'pending';
+CREATE TABLE IF NOT EXISTS enterprise_primary_device_releases (
+    id TEXT PRIMARY KEY,
+    license_id TEXT NOT NULL REFERENCES licenses(id) ON DELETE RESTRICT,
+    device_id TEXT NOT NULL REFERENCES license_devices(id) ON DELETE RESTRICT,
+    payment_reference TEXT NOT NULL UNIQUE,
+    reason TEXT NOT NULL,
+    released_by TEXT NOT NULL,
+    released_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_primary_device_releases_license
+    ON enterprise_primary_device_releases(license_id, released_at);
 """
 
 
@@ -342,7 +353,11 @@ def initialize(path: Path) -> None:
             "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (7, ?)",
             (applied_at,),
         )
-        connection.execute("PRAGMA user_version = 7")
+        connection.execute(
+            "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (8, ?)",
+            (applied_at,),
+        )
+        connection.execute("PRAGMA user_version = 8")
         connection.commit()
     finally:
         connection.close()
