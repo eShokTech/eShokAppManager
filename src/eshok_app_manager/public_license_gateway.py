@@ -10,8 +10,13 @@ import uvicorn
 from fastapi import FastAPI, HTTPException
 
 from .api import (
+    EnterpriseAccessDecisionRequest,
+    EnterpriseAccessStatusRequest,
+    EnterpriseDeviceAccessRequest,
+    EnterpriseDeviceChallengeRequest,
     EnterpriseInvitationRequest,
     EnterpriseJoinRequest,
+    EnterprisePendingRequestsRequest,
     EnterprisePrimaryActivationRequest,
     EnterpriseVerifyRequest,
     LicenseChallengeRequest,
@@ -147,6 +152,19 @@ def create_public_license_app(
         except LicenseAuthorityError as exc:
             raise raise_authority_error(exc) from exc
 
+    @app.post("/api/v1/device-identity/challenges")
+    def create_device_identity_challenge(
+        payload: EnterpriseDeviceChallengeRequest,
+    ) -> dict[str, object]:
+        try:
+            return enterprise.issue_device_challenge(
+                payload.installation_id,
+                payload.device_public_key,
+                payload.purpose,
+            )
+        except LicenseAuthorityError as exc:
+            raise raise_authority_error(exc) from exc
+
     @app.post("/api/v1/licenses/activate-primary")
     def activate_enterprise_primary(
         payload: EnterprisePrimaryActivationRequest,
@@ -159,6 +177,75 @@ def create_public_license_app(
                 payload.device_label,
                 payload.branch_name,
                 payload.recover_existing,
+                payload.device_public_key,
+                payload.device_challenge_id,
+                payload.device_signature,
+                payload.device_metadata,
+                payload.approval_pin,
+            )
+        except LicenseAuthorityError as exc:
+            raise raise_authority_error(exc) from exc
+
+    @app.post("/api/v1/licenses/access-requests")
+    def request_enterprise_device_access(
+        payload: EnterpriseDeviceAccessRequest,
+    ) -> dict[str, object]:
+        try:
+            return enterprise.request_device_access(
+                payload.product_code,
+                payload.license_key,
+                payload.installation_id,
+                payload.device_label,
+                payload.branch_name,
+                payload.device_public_key,
+                payload.device_challenge_id,
+                payload.device_signature,
+                payload.device_metadata,
+            )
+        except LicenseAuthorityError as exc:
+            raise raise_authority_error(exc) from exc
+
+    @app.post("/api/v1/licenses/access-requests/pending")
+    def list_enterprise_access_requests(
+        payload: EnterprisePendingRequestsRequest,
+    ) -> list[dict[str, object]]:
+        try:
+            return enterprise.list_pending_access_requests(payload.activation_token)
+        except LicenseAuthorityError as exc:
+            raise raise_authority_error(exc) from exc
+
+    @app.post("/api/v1/licenses/access-requests/{request_id}/approve")
+    def approve_enterprise_access_request(
+        request_id: str,
+        payload: EnterpriseAccessDecisionRequest,
+    ) -> dict[str, object]:
+        try:
+            return enterprise.approve_device_access(
+                payload.activation_token, request_id, payload.approval_pin
+            )
+        except LicenseAuthorityError as exc:
+            raise raise_authority_error(exc) from exc
+
+    @app.post("/api/v1/licenses/access-requests/{request_id}/reject")
+    def reject_enterprise_access_request(
+        request_id: str,
+        payload: EnterpriseAccessDecisionRequest,
+    ) -> dict[str, object]:
+        try:
+            return enterprise.reject_device_access(
+                payload.activation_token, request_id, payload.approval_pin
+            )
+        except LicenseAuthorityError as exc:
+            raise raise_authority_error(exc) from exc
+
+    @app.post("/api/v1/licenses/access-requests/{request_id}/status")
+    def check_enterprise_access_request(
+        request_id: str,
+        payload: EnterpriseAccessStatusRequest,
+    ) -> dict[str, object]:
+        try:
+            return enterprise.check_device_access_request(
+                request_id, payload.request_secret
             )
         except LicenseAuthorityError as exc:
             raise raise_authority_error(exc) from exc
