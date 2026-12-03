@@ -73,6 +73,12 @@ class LicenseValidationRequest(BaseModel):
     activation_token: str = Field(min_length=20, max_length=256)
 
 
+class EnterpriseDeviceChallengeRequest(BaseModel):
+    installation_id: str = Field(min_length=1, max_length=128)
+    device_public_key: str = Field(min_length=80, max_length=4096)
+    purpose: str = Field(pattern=r"^(primary_activation|access_request)$")
+
+
 class EnterprisePrimaryActivationRequest(BaseModel):
     product_code: str = Field(default="eshokfix", min_length=2, max_length=64)
     license_key: str = Field(min_length=16, max_length=64)
@@ -80,6 +86,36 @@ class EnterprisePrimaryActivationRequest(BaseModel):
     device_label: str = Field(default="Dispositivo principal", max_length=120)
     branch_name: str = Field(default="Sucursal principal", min_length=1, max_length=120)
     recover_existing: bool = False
+    device_public_key: str | None = Field(default=None, min_length=80, max_length=4096)
+    device_challenge_id: str | None = Field(default=None, max_length=64)
+    device_signature: str | None = Field(default=None, min_length=80, max_length=256)
+    device_metadata: dict[str, Any] = Field(default_factory=dict)
+    approval_pin: str | None = Field(default=None, min_length=6, max_length=6, pattern=r"^[0-9]{6}$")
+
+
+class EnterpriseDeviceAccessRequest(BaseModel):
+    product_code: str = Field(default="eshokfix", min_length=2, max_length=64)
+    license_key: str = Field(min_length=16, max_length=64)
+    installation_id: str = Field(min_length=1, max_length=128)
+    device_label: str = Field(default="Dispositivo", max_length=120)
+    branch_name: str = Field(default="Sucursal secundaria", min_length=1, max_length=120)
+    device_public_key: str = Field(min_length=80, max_length=4096)
+    device_challenge_id: str = Field(min_length=1, max_length=64)
+    device_signature: str = Field(min_length=80, max_length=256)
+    device_metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class EnterprisePendingRequestsRequest(BaseModel):
+    activation_token: str = Field(min_length=32, max_length=256)
+
+
+class EnterpriseAccessDecisionRequest(BaseModel):
+    activation_token: str = Field(min_length=32, max_length=256)
+    approval_pin: str = Field(min_length=6, max_length=6, pattern=r"^[0-9]{6}$")
+
+
+class EnterpriseAccessStatusRequest(BaseModel):
+    request_secret: str = Field(min_length=32, max_length=256)
 
 
 class EnterpriseInvitationRequest(BaseModel):
