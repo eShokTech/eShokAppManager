@@ -260,11 +260,14 @@ class EShokAppManagerService(win32serviceutil.ServiceFramework):
         super().__init__(args)
         self.stop_event = win32event.CreateEvent(None, 0, 0, None)
         self.server: uvicorn.Server | None = None
+        self.remote_gateway = None
 
     def SvcStop(self):
         self.ReportServiceStatus(win32service.SERVICE_STOP_PENDING)
         if self.server:
             self.server.should_exit = True
+        if self.remote_gateway:
+            self.remote_gateway.stop()
         win32event.SetEvent(self.stop_event)
 
     def SvcDoRun(self):
@@ -310,11 +313,25 @@ class EShokAppManagerService(win32serviceutil.ServiceFramework):
             )
             self.server = ServiceUvicornServer(config)
 
+            # The customer-facing license gateway and HTTPS tunnel are owned by
+            # this same Windows service. No second launcher/service is required.
+            from .remote_gateway import RemoteGatewayRuntime
+
+            self.remote_gateway = RemoteGatewayRuntime(
+                settings,
+                log=servicemanager.LogInfoMsg,
+            )
+            self.remote_gateway.start()
+
             self.ReportServiceStatus(win32service.SERVICE_RUNNING)
             servicemanager.LogInfoMsg(
                 f"eShok App Manager: servicio iniciado; datos={settings.data_dir}"
             )
-            self.server.run()
+            try:
+                self.server.run()
+            finally:
+                if self.remote_gateway:
+                    self.remote_gateway.stop()
             servicemanager.LogInfoMsg("eShok App Manager: servicio detenido")
         except Exception as exc:
             servicemanager.LogErrorMsg(
