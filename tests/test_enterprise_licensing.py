@@ -564,6 +564,40 @@ def test_device_identity_primary_and_secondary_approval_flow(tmp_path):
         secondary_identity["device_fingerprint"]
     )
 
+    # Revoking the root does not silently promote a member on database restart.
+    topology_after_join = client.get(
+        f"/api/v1/licenses/{issued['id']}",
+        headers=headers,
+    ).json()["enterprise_branches"]
+    primary_device_id = next(
+        device["id"]
+        for branch in topology_after_join
+        for device in branch["devices"]
+        if device.get("is_primary_device") == 1
+    )
+    member_device_id = next(
+        device["id"]
+        for branch in topology_after_join
+        for device in branch["devices"]
+        if device.get("is_primary_device") == 0 and device.get("revoked_at") is None
+    )
+    client.app.state.enterprise_licenses.revoke_device(
+        issued["id"], primary_device_id, "test", "root device replacement",
+    )
+    from eshok_app_manager.database import initialize
+    initialize(_settings.database_path)
+    with pytest.raises(Exception):
+        client.app.state.enterprise_licenses.list_pending_access_requests(
+            pending["request_secret"]
+        )
+    from eshok_app_manager.database import database
+    with database(_settings.database_path) as connection:
+        member = connection.execute(
+            "SELECT is_primary_device FROM license_devices WHERE id = ?",
+            (member_device_id,),
+        ).fetchone()
+    assert member["is_primary_device"] == 0
+
     replay = client.post(
         "/api/v1/device-identity/challenges",
         json={
