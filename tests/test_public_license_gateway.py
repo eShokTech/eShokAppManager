@@ -176,8 +176,9 @@ def test_public_gateway_exposes_enterprise_client_flow_but_not_admin_controls(tm
             json={"activation_token": primary_data["activation_token"]},
         )
         assert pending.status_code == 200, pending.text
-        assert len(pending.json()) == 1
-        assert pending.json()[0]["device_fingerprint"] == (
+        pending_requests = pending.json()["requests"]
+        assert len(pending_requests) == 1
+        assert pending_requests[0]["device_fingerprint"] == (
             secondary_request.json()["device_fingerprint"]
         )
 
