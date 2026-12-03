@@ -257,6 +257,8 @@ def initialize(path: Path) -> None:
             "device_fingerprint": "TEXT",
             "device_metadata_json": "TEXT NOT NULL DEFAULT '{}'",
             "approval_pin_hash": "TEXT",
+            "approval_pin_failed_attempts": "INTEGER NOT NULL DEFAULT 0",
+            "approval_pin_locked_until": "TEXT",
         }
         for column, definition in device_migrations.items():
             if column not in device_columns:
