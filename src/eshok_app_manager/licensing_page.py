@@ -550,7 +550,8 @@ class LicenseManagerPage(QWidget):
             ("sale_note", "Nota de venta"),
             ("payment", "Pago confirmado por"),
             ("device", "Dispositivo principal"),
-            ("fingerprint", "Huella de instalación"),
+            ("device_info", "Modelo y sistema"),
+            ("fingerprint", "Huella criptográfica"),
             ("last_validated", "Última validación"),
         )
         for index, (key, label_text) in enumerate(detail_fields):
@@ -592,14 +593,13 @@ class LicenseManagerPage(QWidget):
         enterprise_layout.addWidget(self.branch_table, 1, 0)
         self.device_table = QTableWidget(0, 5)
         self.device_table.setHorizontalHeaderLabels(
-            ["Dispositivo", "Estado", "Activado", "Última validación", "ID"]
+            ["Dispositivo", "Estado", "Huella", "Activado", "Última validación"]
         )
         self.device_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.device_table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
         self.device_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.device_table.verticalHeader().setVisible(False)
         self.device_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        self.device_table.setColumnHidden(4, True)
         self.device_table.setMinimumHeight(150)
         self.device_table.setMaximumHeight(210)
         self.device_table.itemSelectionChanged.connect(self.update_enterprise_action_state)
@@ -1186,6 +1186,18 @@ class LicenseManagerPage(QWidget):
         self.current_license_id = str(details.get("id") or selected.get("id") or "")
         self.current_details = details
         self.enterprise_branches = details.get("enterprise_branches", [])
+        primary_branch = next(
+            (branch for branch in self.enterprise_branches if branch.get("role") == "primary"),
+            {},
+        )
+        primary_device = next(
+            (
+                device for device in primary_branch.get("devices", [])
+                if device.get("revoked_at") is None
+            ),
+            {},
+        )
+        primary_metadata = primary_device.get("device_metadata", {})
         status = str(details.get("status", "unknown"))
         is_eshokfix = str(details.get("product_code", "")).lower() == "eshokfix"
         payment_confirmed = details.get("payment_confirmed") is True
@@ -1234,9 +1246,26 @@ class LicenseManagerPage(QWidget):
                 + " · " + _format_datetime(details.get("payment_confirmed_at"))
                 if payment_confirmed else "No confirmado"
             ),
-            "device": str(details.get("device_label") or "Sin activar"),
-            "fingerprint": str(details.get("installation_id") or "—"),
-            "last_validated": _format_datetime(details.get("last_validated_at")),
+            "device": str(
+                primary_device.get("device_label")
+                or details.get("device_label")
+                or "Sin activar"
+            ),
+            "device_info": " · ".join(
+                str(primary_metadata.get(key))
+                for key in ("manufacturer", "model", "os_version", "app_version")
+                if primary_metadata.get(key)
+            ) or "Información no disponible",
+            "fingerprint": str(
+                primary_device.get("device_fingerprint")
+                or details.get("device_fingerprint")
+                or details.get("installation_id")
+                or "—"
+            ),
+            "last_validated": _format_datetime(
+                primary_device.get("last_validated_at")
+                or details.get("last_validated_at")
+            ),
         }
         for key, value in values.items():
             self.detail_labels[key].setText(value)
@@ -1309,19 +1338,21 @@ class LicenseManagerPage(QWidget):
         self.device_table.setRowCount(len(devices))
         for row, device in enumerate(devices):
             status = "Revocado" if device.get("revoked_at") else "Activo"
+            fingerprint = str(device.get("device_fingerprint") or "—")
             values = (
                 str(device.get("device_label") or "Dispositivo"),
                 status,
+                fingerprint[:16] + ("…" if len(fingerprint) > 16 else ""),
                 _format_datetime(device.get("activated_at")),
                 _format_datetime(device.get("last_validated_at")),
-                str(device.get("id") or "—"),
             )
             for column, value in enumerate(values):
                 item = QTableWidgetItem(value)
                 if column == 0:
                     item.setData(Qt.ItemDataRole.UserRole, device.get("id"))
-                if column == 4:
-                    item.setToolTip(value)
+                    item.setToolTip(str(device.get("id") or ""))
+                elif column == 2:
+                    item.setToolTip(fingerprint)
                 self.device_table.setItem(row, column, item)
         self.device_table.blockSignals(False)
         self.update_enterprise_action_state()
