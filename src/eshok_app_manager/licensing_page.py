@@ -618,10 +618,15 @@ class LicenseManagerPage(QWidget):
         enterprise_actions = QHBoxLayout()
         self.revoke_branch_button = QPushButton("Liberar sucursal secundaria")
         self.revoke_branch_button.clicked.connect(self.revoke_selected_enterprise_branch)
-        self.revoke_device_button = QPushButton("Liberar dispositivo")
+        self.revoke_device_button = QPushButton("Liberar dispositivo secundario")
         self.revoke_device_button.clicked.connect(self.revoke_selected_enterprise_device)
+        self.release_primary_device_button = QPushButton("Liberar principal (con pago)")
+        self.release_primary_device_button.clicked.connect(
+            self.release_selected_primary_device
+        )
         enterprise_actions.addWidget(self.revoke_branch_button)
         enterprise_actions.addWidget(self.revoke_device_button)
+        enterprise_actions.addWidget(self.release_primary_device_button)
         enterprise_actions.addStretch(1)
         enterprise_layout.addLayout(enterprise_actions, 2, 0, 1, 2)
         self.enterprise_management_panel.setSizePolicy(
@@ -677,6 +682,27 @@ class LicenseManagerPage(QWidget):
         self.inline_action_reason_input.setPlaceholderText("Motivo (mínimo cinco caracteres)")
         inline_action_layout.addWidget(self.inline_action_description)
         inline_action_layout.addWidget(self.inline_action_reason_input)
+        self.primary_release_controls = QWidget()
+        primary_release_layout = QHBoxLayout(self.primary_release_controls)
+        primary_release_layout.setContentsMargins(0, 0, 0, 0)
+        self.primary_release_pin_input = QLineEdit()
+        self.primary_release_pin_input.setMaxLength(6)
+        self.primary_release_pin_input.setEchoMode(QLineEdit.EchoMode.Password)
+        self.primary_release_pin_input.setInputMethodHints(Qt.InputMethodHint.ImhDigitsOnly)
+        self.primary_release_pin_input.setPlaceholderText("PIN de administrador")
+        self.primary_release_payment_reference_input = QLineEdit()
+        self.primary_release_payment_reference_input.setMaxLength(160)
+        self.primary_release_payment_reference_input.setPlaceholderText(
+            "Referencia de pago / recibo"
+        )
+        self.primary_release_payment_confirmed = QCheckBox(
+            "Confirmo que el pago fue recibido"
+        )
+        primary_release_layout.addWidget(self.primary_release_pin_input)
+        primary_release_layout.addWidget(self.primary_release_payment_reference_input, 1)
+        primary_release_layout.addWidget(self.primary_release_payment_confirmed)
+        inline_action_layout.addWidget(self.primary_release_controls)
+        self.primary_release_controls.hide()
         inline_action_buttons = QHBoxLayout()
         inline_action_buttons.addStretch(1)
         cancel_inline_action = QPushButton("Cancelar")
@@ -1400,16 +1426,32 @@ class LicenseManagerPage(QWidget):
         self.revoke_branch_button.setEnabled(branch_can_be_disabled)
 
         device_row = self.device_table.currentRow()
-        device_active = False
+        selected_device = None
         if device_row >= 0:
             first = self.device_table.item(device_row, 0)
             device_id = first.data(Qt.ItemDataRole.UserRole) if first else None
             if branch and device_id:
-                device_active = any(
-                    item.get("id") == device_id and item.get("revoked_at") is None
-                    for item in branch.get("devices", [])
+                selected_device = next(
+                    (
+                        item for item in branch.get("devices", [])
+                        if item.get("id") == device_id
+                    ),
+                    None,
                 )
-        self.revoke_device_button.setEnabled(device_active)
+        device_active = bool(
+            selected_device is not None and selected_device.get("revoked_at") is None
+        )
+        is_primary_device = bool(
+            device_active
+            and (
+                selected_device.get("is_primary_device")
+                or (branch and branch.get("role") == "primary")
+            )
+        )
+        self.revoke_device_button.setEnabled(device_active and not is_primary_device)
+        self.release_primary_device_button.setEnabled(
+            device_active and is_primary_device
+        )
 
     def revoke_selected_enterprise_branch(self) -> None:
         branch_row = self.branch_table.currentRow()
@@ -1444,11 +1486,65 @@ class LicenseManagerPage(QWidget):
         device_label = device_item.text() if device_item else "dispositivo"
         if not device_id:
             return
+        selected_device = next(
+            (
+                device for branch in self.enterprise_branches
+                for device in branch.get("devices", [])
+                if device.get("id") == device_id
+            ),
+            None,
+        )
+        if selected_device and selected_device.get("is_primary_device"):
+            self._set_feedback(
+                "El principal requiere el procedimiento de liberación con pago y PIN administrativo.",
+                error=True,
+            )
+            return
         self.begin_inline_action(
             "device",
             str(device_id),
             device_label,
-            "Escribe el motivo. El dispositivo perderá esta autorización y tendrá que volver a incorporarse para usar la licencia.",
+            "Escribe el motivo. El dispositivo secundario perderá esta autorización y tendrá que solicitar acceso de nuevo.",
+        )
+
+    def release_selected_primary_device(self) -> None:
+        branch_row = self.branch_table.currentRow()
+        device_row = self.device_table.currentRow()
+        if branch_row < 0 or device_row < 0 or not self.current_license_id:
+            return
+        branch_item = self.branch_table.item(branch_row, 0)
+        branch_id = branch_item.data(Qt.ItemDataRole.UserRole) if branch_item else None
+        branch = next(
+            (item for item in self.enterprise_branches if item.get("id") == branch_id),
+            None,
+        )
+        device_item = self.device_table.item(device_row, 0)
+        device_id = device_item.data(Qt.ItemDataRole.UserRole) if device_item else None
+        device = next(
+            (
+                item for item in (branch or {}).get("devices", [])
+                if item.get("id") == device_id
+            ),
+            None,
+        )
+        if (
+            device is None
+            or device.get("revoked_at") is not None
+            or not (
+                device.get("is_primary_device")
+                or (branch and branch.get("role") == "primary")
+            )
+        ):
+            self._set_feedback(
+                "Selecciona el dispositivo principal activo para liberar esta plaza.",
+                error=True,
+            )
+            return
+        self.begin_inline_action(
+            "primary_device_release",
+            str(device_id),
+            str(device.get("device_label") or "Dispositivo principal"),
+            "Esta operación libera la plaza principal para vincular otro teléfono. Requiere pago recibido, referencia verificable y PIN de administrador. La acción quedará registrada en auditoría.",
         )
 
     def reveal_selected_license_key(self) -> None:
@@ -1506,8 +1602,13 @@ class LicenseManagerPage(QWidget):
         self.pending_inline_action = (action, target_id, target_label)
         self.inline_action_description.setText(description)
         self.inline_action_reason_input.clear()
+        self.primary_release_pin_input.clear()
+        self.primary_release_payment_reference_input.clear()
+        self.primary_release_payment_confirmed.setChecked(False)
+        self.primary_release_controls.setVisible(action == "primary_device_release")
         self.inline_action_confirm_button.setText(
-            "Confirmar liberación" if action in {"release", "branch", "device"}
+            "Confirmar liberación principal" if action == "primary_device_release"
+            else "Confirmar liberación" if action in {"release", "branch", "device"}
             else "Confirmar eliminación"
         )
         self.inline_action_panel.show()
@@ -1518,6 +1619,10 @@ class LicenseManagerPage(QWidget):
     def cancel_inline_action(self) -> None:
         self.pending_inline_action = None
         self.inline_action_reason_input.clear()
+        self.primary_release_pin_input.clear()
+        self.primary_release_payment_reference_input.clear()
+        self.primary_release_payment_confirmed.setChecked(False)
+        self.primary_release_controls.hide()
         self.inline_action_panel.hide()
         return_page = self._action_return_page or self.license_list_page
         self.license_views.setCurrentWidget(return_page)
@@ -1573,7 +1678,11 @@ class LicenseManagerPage(QWidget):
             ),
             "device": (
                 "Confirmar liberación de dispositivo",
-                f"Se revocará la autorización de {target_label}. ¿Continuar?",
+                f"Se revocará la autorización secundaria de {target_label}. ¿Continuar?",
+            ),
+            "primary_device_release": (
+                "Confirmar liberación del principal",
+                f"Se liberará la plaza principal de {target_label} para que otra instalación pueda vincularse. Solo continuar si el pago está recibido. ¿Continuar?",
             ),
             "delete": (
                 "Eliminar licencia bloqueada",
@@ -1612,7 +1721,44 @@ class LicenseManagerPage(QWidget):
                 self.client.revoke_enterprise_device(
                     self.token, self.current_license_id, target_id, reason
                 )
-                feedback = "Dispositivo liberado correctamente."
+                feedback = "Dispositivo secundario liberado correctamente."
+            elif action == "primary_device_release":
+                if not self.current_license_id:
+                    raise APIError("No hay una licencia seleccionada.")
+                pin = self.primary_release_pin_input.text().strip()
+                payment_reference = self.primary_release_payment_reference_input.text().strip()
+                if len(pin) != 6 or not pin.isdigit():
+                    self._set_feedback(
+                        "Introduce el PIN administrativo de seis dígitos.",
+                        error=True,
+                    )
+                    self.primary_release_pin_input.setFocus()
+                    return
+                if len(payment_reference) < 3:
+                    self._set_feedback(
+                        "Introduce la referencia del pago recibido.",
+                        error=True,
+                    )
+                    self.primary_release_payment_reference_input.setFocus()
+                    return
+                if not self.primary_release_payment_confirmed.isChecked():
+                    self._set_feedback(
+                        "Confirma que el pago de liberación fue recibido.",
+                        error=True,
+                    )
+                    return
+                result = self.client.release_primary_device(
+                    self.token,
+                    self.current_license_id,
+                    target_id,
+                    reason,
+                    payment_reference,
+                    pin,
+                )
+                feedback = (
+                    "Plaza principal liberada y registrada en auditoría. "
+                    f"Referencia: {result.get('payment_reference', payment_reference)}."
+                )
             else:
                 self.client.delete_license(self.token, target_id, reason)
                 feedback = "Licencia bloqueada eliminada. El evento permanece en auditoría."
@@ -1624,7 +1770,7 @@ class LicenseManagerPage(QWidget):
 
         self.cancel_inline_action()
         self.refresh_all(silent=True)
-        if action in {"branch", "device"}:
+        if action in {"branch", "device", "primary_device_release"}:
             self.show_license_details()
         else:
             self.details_panel.hide()
