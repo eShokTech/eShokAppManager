@@ -20,6 +20,8 @@ def test_remote_launcher_resolves_existing_data_directory_without_python_c() -> 
     assert "ESHOK_APP_MANAGER_DATA" in script
     assert "app-manager.sqlite3" in script
     assert "$env:ESHOK_APP_MANAGER_DATA = $DataDirectory" in script
+    assert "GetEnvironmentVariable" not in script
+    assert "No usaré el perfil del usuario como respaldo" in script
     assert "python.exe -c" not in script
     assert "windows_service import read_service_data_directory" not in script
 
