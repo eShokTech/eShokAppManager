@@ -7,13 +7,12 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from fastapi.testclient import TestClient
 
-from eshok_app_manager.licensing import LicenseAuthorityError, canonical_document
-
 from eshok_app_manager.api import create_app, create_owner
 from eshok_app_manager.config import Settings
 from eshok_app_manager.database import database
 from eshok_app_manager.enterprise_licensing import public_gateway_url
 from eshok_app_manager.key_store import Ed25519KeyStore
+from eshok_app_manager.licensing import LicenseAuthorityError, canonical_document
 from eshok_app_manager.security import hash_pin
 
 
@@ -469,7 +468,7 @@ def _device_proof(
 
 def test_device_identity_primary_and_secondary_approval_flow(tmp_path):
     client, _settings = _setup(tmp_path)
-    headers, issued = _issue(client, branch_limit=3, devices_per_branch=2)
+    _headers, issued = _issue(client, branch_limit=3, devices_per_branch=2)
 
     primary_identity = _device_proof(
         client, "installation-primary", "primary_activation"
