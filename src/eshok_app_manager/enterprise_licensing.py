@@ -1353,7 +1353,8 @@ class EnterpriseLicenseService:
             for branch in branches:
                 devices = connection.execute(
                     """SELECT id, installation_id, device_label, activated_at,
-                              last_validated_at, revoked_at
+                              last_validated_at, revoked_at, device_fingerprint,
+                              device_metadata_json
                        FROM license_devices WHERE branch_id = ? ORDER BY activated_at""",
                     (branch["id"],),
                 ).fetchall()
@@ -1364,7 +1365,16 @@ class EnterpriseLicenseService:
                 ).fetchall()
                 result.append({
                     **dict(branch),
-                    "devices": [dict(item) for item in devices],
+                    "devices": [
+                        {
+                            **dict(item),
+                            "device_metadata": (
+                                json.loads(item["device_metadata_json"])
+                                if item["device_metadata_json"] else {}
+                            ),
+                        }
+                        for item in devices
+                    ],
                     "invitations": [dict(item) for item in invitations],
                 })
         return result
