@@ -418,6 +418,14 @@ def test_enterprise_license_key_requires_prefix_and_rejects_over_capacity(tmp_pa
     client.close()
 
 
+class _DeviceProof(dict):
+    """JSON-safe public proof with its private test key kept out-of-band."""
+
+    def __init__(self, values, private_key):
+        super().__init__(values)
+        self.private_key = private_key
+
+
 def _device_proof(
     client: TestClient,
     installation_id: str,
@@ -444,8 +452,7 @@ def _device_proof(
         canonical_document(signing_document),
         ec.ECDSA(hashes.SHA256()),
     )
-    return {
-        "private_key": private_key,
+    return _DeviceProof({
         "device_public_key": public_key,
         "device_challenge_id": challenge.json()["challenge_id"],
         "device_signature": base64.b64encode(signature).decode("ascii"),
@@ -457,7 +464,7 @@ def _device_proof(
             "app_version": "0.2.0",
         },
         "device_fingerprint": challenge.json()["device_fingerprint"],
-    }
+    }, private_key)
 
 
 def test_device_identity_primary_and_secondary_approval_flow(tmp_path):
@@ -595,7 +602,7 @@ def test_device_identity_primary_and_secondary_approval_flow(tmp_path):
 
     validation_identity = _device_proof(
         client, "installation-secondary", "device_validation",
-        secondary_identity["private_key"],
+        secondary_identity.private_key,
     )
     verified = client.post(
         "/api/v1/licenses/verify",
@@ -812,7 +819,7 @@ def test_primary_biometric_approval_is_bound_to_request_and_decision(tmp_path):
     assert document["request_id"] == access["request_id"]
     assert document["decision"] == "approve"
 
-    signature = primary_identity["private_key"].sign(
+    signature = primary_identity.private_key.sign(
         canonical_document(document),
         ec.ECDSA(hashes.SHA256()),
     )
