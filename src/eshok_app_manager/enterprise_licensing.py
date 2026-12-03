@@ -1450,11 +1450,6 @@ class EnterpriseLicenseService:
                             row["id"],
                         ),
                     )
-                    row = connection.execute(
-                        "SELECT * FROM license_devices WHERE id = ?",
-                        (row["id"],),
-                    ).fetchone()
-
             license_row = dict(row)
             license_row["revoked_at"] = row["license_revoked_at"]
             state = self.authority._status(license_row, row["product_status"], now)
@@ -1493,6 +1488,14 @@ class EnterpriseLicenseService:
                 "status": row["branch_status"],
             }
             device_data = dict(row)
+            if identity is not None:
+                device_data.update(
+                    {
+                        "device_public_key": identity["public_key"],
+                        "device_fingerprint": identity["fingerprint"],
+                        "device_metadata_json": identity["metadata_json"],
+                    }
+                )
             device_data["last_validated_at"] = now
         return self._response(
             license_data,
