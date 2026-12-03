@@ -83,6 +83,16 @@ El servicio utiliza la carpeta de datos guardada durante la instalación/actuali
 
 ## Operación diaria sin ADB
 
+El servicio `eShokAppManager` arranca automáticamente con Windows y mantiene el gateway local listo para Tailscale Funnel. Para uso remoto normal no necesitas abrir App Manager Desktop, ejecutar un BAT ni conectar el teléfono: cuando Tailscale Funnel está configurado, el teléfono usa directamente la URL HTTPS pública.
+
+Para abrir el panel administrativo de la PC, puedes ejecutar `INICIAR_ESHOK.bat` o `eshok-manager-desktop`. El lanzador verifica el servicio y abre el panel, pero **omite ADB por defecto**. No necesita un teléfono conectado.
+
+ADB queda como herramienta opcional de depuración local. Para habilitar únicamente esa función, ejecuta:
+
+~~~powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\iniciar_eshok.ps1 -EnableAdbBridge
+~~~
+
 ## Acceso remoto permanente sin ADB
 
 La forma recomendada para pruebas remotas es **Tailscale Funnel**. Da a esta PC una dirección HTTPS estable `*.ts.net`, accesible desde cualquier red. El teléfono no necesita instalar Tailscale y no necesita USB, ADB, `adb reverse`, Quick Tunnel ni abrir puertos en el router.
