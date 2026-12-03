@@ -741,6 +741,46 @@ class LicenseAuthority:
                           l.expires_at, l.revoked_at,
                           p.code AS product_code, p.name AS product_name,
                           p.status AS product_status,
+                          COALESCE(
+                              (SELECT d.device_label FROM license_devices d
+                               JOIN license_branches b ON b.id = d.branch_id
+                               WHERE d.license_id = l.id AND d.revoked_at IS NULL
+                                 AND b.role = 'primary' AND b.status = 'active'
+                               ORDER BY d.activated_at LIMIT 1),
+                              (SELECT a.device_label FROM license_activations a
+                               WHERE a.license_id = l.id AND a.deactivated_at IS NULL
+                               ORDER BY a.last_validated_at DESC LIMIT 1)
+                          ) AS device_label,
+                          COALESCE(
+                              (SELECT d.installation_id FROM license_devices d
+                               JOIN license_branches b ON b.id = d.branch_id
+                               WHERE d.license_id = l.id AND d.revoked_at IS NULL
+                                 AND b.role = 'primary' AND b.status = 'active'
+                               ORDER BY d.activated_at LIMIT 1),
+                              (SELECT a.installation_id FROM license_activations a
+                               WHERE a.license_id = l.id AND a.deactivated_at IS NULL
+                               ORDER BY a.last_validated_at DESC LIMIT 1)
+                          ) AS installation_id,
+                          COALESCE(
+                              (SELECT d.activated_at FROM license_devices d
+                               JOIN license_branches b ON b.id = d.branch_id
+                               WHERE d.license_id = l.id AND d.revoked_at IS NULL
+                                 AND b.role = 'primary' AND b.status = 'active'
+                               ORDER BY d.activated_at LIMIT 1),
+                              (SELECT a.activated_at FROM license_activations a
+                               WHERE a.license_id = l.id AND a.deactivated_at IS NULL
+                               ORDER BY a.activated_at LIMIT 1)
+                          ) AS activated_at,
+                          COALESCE(
+                              (SELECT d.last_validated_at FROM license_devices d
+                               JOIN license_branches b ON b.id = d.branch_id
+                               WHERE d.license_id = l.id AND d.revoked_at IS NULL
+                                 AND b.role = 'primary' AND b.status = 'active'
+                               ORDER BY d.last_validated_at DESC LIMIT 1),
+                              (SELECT a.last_validated_at FROM license_activations a
+                               WHERE a.license_id = l.id AND a.deactivated_at IS NULL
+                               ORDER BY a.last_validated_at DESC LIMIT 1)
+                          ) AS last_validated_at,
                           (SELECT COUNT(*) FROM license_activations a
                            WHERE a.license_id = l.id AND a.deactivated_at IS NULL)
                               AS active_activations,
@@ -793,7 +833,47 @@ class LicenseAuthority:
         with database(self.database_path) as connection:
             row = connection.execute(
                 """SELECT l.*, p.code AS product_code, p.name AS product_name,
-                          p.status AS product_status
+                          p.status AS product_status,
+                          COALESCE(
+                              (SELECT d.device_label FROM license_devices d
+                               JOIN license_branches b ON b.id = d.branch_id
+                               WHERE d.license_id = l.id AND d.revoked_at IS NULL
+                                 AND b.role = 'primary' AND b.status = 'active'
+                               ORDER BY d.activated_at LIMIT 1),
+                              (SELECT a.device_label FROM license_activations a
+                               WHERE a.license_id = l.id AND a.deactivated_at IS NULL
+                               ORDER BY a.last_validated_at DESC LIMIT 1)
+                          ) AS device_label,
+                          COALESCE(
+                              (SELECT d.installation_id FROM license_devices d
+                               JOIN license_branches b ON b.id = d.branch_id
+                               WHERE d.license_id = l.id AND d.revoked_at IS NULL
+                                 AND b.role = 'primary' AND b.status = 'active'
+                               ORDER BY d.activated_at LIMIT 1),
+                              (SELECT a.installation_id FROM license_activations a
+                               WHERE a.license_id = l.id AND a.deactivated_at IS NULL
+                               ORDER BY a.last_validated_at DESC LIMIT 1)
+                          ) AS installation_id,
+                          COALESCE(
+                              (SELECT d.activated_at FROM license_devices d
+                               JOIN license_branches b ON b.id = d.branch_id
+                               WHERE d.license_id = l.id AND d.revoked_at IS NULL
+                                 AND b.role = 'primary' AND b.status = 'active'
+                               ORDER BY d.activated_at LIMIT 1),
+                              (SELECT a.activated_at FROM license_activations a
+                               WHERE a.license_id = l.id AND a.deactivated_at IS NULL
+                               ORDER BY a.activated_at LIMIT 1)
+                          ) AS activated_at,
+                          COALESCE(
+                              (SELECT d.last_validated_at FROM license_devices d
+                               JOIN license_branches b ON b.id = d.branch_id
+                               WHERE d.license_id = l.id AND d.revoked_at IS NULL
+                                 AND b.role = 'primary' AND b.status = 'active'
+                               ORDER BY d.last_validated_at DESC LIMIT 1),
+                              (SELECT a.last_validated_at FROM license_activations a
+                               WHERE a.license_id = l.id AND a.deactivated_at IS NULL
+                               ORDER BY a.last_validated_at DESC LIMIT 1)
+                          ) AS last_validated_at
                    FROM licenses l JOIN products p ON p.id = l.product_id
                    WHERE l.id = ?""",
                 (license_id,),
@@ -1156,6 +1236,10 @@ class LicenseAuthority:
             "active_devices": row.get("active_devices", 0),
             "active_branches": row.get("active_branches", 0),
             "active_activations": row.get("active_activations", 0),
+            "device_label": row.get("device_label"),
+            "installation_id": row.get("installation_id"),
+            "activated_at": row.get("activated_at"),
+            "last_validated_at": row.get("last_validated_at"),
             "issued_at": row["issued_at"],
             "not_before": row["not_before"],
             "expires_at": row["expires_at"],

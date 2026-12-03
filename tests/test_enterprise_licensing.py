@@ -84,6 +84,24 @@ def test_eshoK_enterprise_primary_and_secondary_branch_activation(tmp_path):
     assert primary_payload["branch_name"] == "Sucursal principal"
     assert primary_payload["device_fingerprint"] == "device-primary-001"
 
+    # The license list and detail summary must report the same primary device
+    # that appears in the enterprise branch topology.
+    listed = client.get("/api/v1/licenses", headers=headers)
+    assert listed.status_code == 200, listed.text
+    listed_license = next(item for item in listed.json() if item["id"] == issued["id"])
+    assert listed_license["device_label"] == "PC principal"
+    assert listed_license["installation_id"] == "device-primary-001"
+    assert listed_license["activated_at"]
+    assert listed_license["last_validated_at"]
+
+    primary_details = client.get(
+        f"/api/v1/licenses/{issued['id']}",
+        headers=headers,
+    )
+    assert primary_details.status_code == 200, primary_details.text
+    assert primary_details.json()["device_label"] == "PC principal"
+    assert primary_details.json()["installation_id"] == "device-primary-001"
+
     invitation = client.post(
         "/api/v1/licenses/invitations",
         json={

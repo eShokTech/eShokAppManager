@@ -3,7 +3,7 @@ from __future__ import annotations
 from unittest.mock import Mock
 
 import pytest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QSizePolicy
 
 from eshok_app_manager.client import APIError, AuthSession
 from eshok_app_manager.config import Settings
@@ -294,8 +294,13 @@ def test_license_overview_uses_compact_table_and_live_summary_metrics(
         assert page.overview_metrics["active"].text() == "1"
         assert page.overview_metrics["attention"].text() == "1"
         assert page.overview_metrics["products"].text() == "1"
+        assert page.overview_metrics["container"].parentWidget() is page
         assert not page.license_table.isColumnHidden(4)
         assert page.license_table.isColumnHidden(6)
-        assert page.license_table.height() < 220
+        assert page.license_table.minimumHeight() >= 260
+        assert (
+            page.license_table.sizePolicy().verticalPolicy()
+            == QSizePolicy.Policy.Expanding
+        )
     finally:
         page.close()

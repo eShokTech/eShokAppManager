@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSpinBox,
     QStackedWidget,
     QTableWidget,
@@ -85,39 +86,38 @@ class LicenseManagerPage(QWidget):
         self.more_licenses_available = False
         self.current_details: dict[str, Any] | None = None
 
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
-        content = QWidget()
-        layout = QVBoxLayout(content)
-        layout.setContentsMargins(20, 16, 20, 16)
-        layout.setSpacing(12)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 14, 18, 14)
+        layout.setSpacing(9)
 
+        heading = QHBoxLayout()
+        title_column = QVBoxLayout()
         title = QLabel("Licencias")
         title.setObjectName("pageTitle")
         description = QLabel(
-            "Consulta, genera, libera, bloquea y administra licencias de todos los productos eShok."
+            "Administra licencias, equipos autorizados y productos eShok."
         )
         description.setObjectName("mutedText")
-        layout.addWidget(title)
-        layout.addWidget(description)
+        title_column.addWidget(title)
+        title_column.addWidget(description)
+        heading.addLayout(title_column, 1)
+        layout.addLayout(heading)
+
         self.overview_metrics = self._build_overview_metrics()
+        layout.addWidget(self.overview_metrics["container"])
 
         self.tabs = QTabWidget()
+        self.tabs.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
+        )
         self.tabs.addTab(self._build_licenses_tab(), "Licencias")
         self.tabs.addTab(self._build_products_tab(), "Productos")
-        layout.addWidget(self.tabs)
+        layout.addWidget(self.tabs, 1)
 
         self.feedback_label = QLabel("")
         self.feedback_label.setObjectName("mutedText")
         self.feedback_label.setWordWrap(True)
         layout.addWidget(self.feedback_label)
-        layout.addStretch(1)
-
-        scroll.setWidget(content)
-        outer.addWidget(scroll)
         self.refresh_all(silent=True)
 
     @staticmethod
@@ -296,8 +296,11 @@ class LicenseManagerPage(QWidget):
         page_layout.addWidget(self.license_views, 1)
         list_page = QWidget()
         layout = QVBoxLayout(list_page)
-        layout.setContentsMargins(4, 8, 4, 8)
-        layout.setSpacing(10)
+        layout.setContentsMargins(4, 8, 4, 4)
+        layout.setSpacing(8)
+        list_page.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
+        )
 
         table_heading = QHBoxLayout()
         section_title = QLabel("Licencias emitidas")
@@ -464,13 +467,15 @@ class LicenseManagerPage(QWidget):
         self.license_table.horizontalHeader().setSectionResizeMode(
             QHeaderView.ResizeMode.Stretch
         )
-        self.license_table.setMinimumHeight(144)
-        self.license_table.setMaximumHeight(410)
+        self.license_table.setMinimumHeight(260)
+        self.license_table.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
+        )
         self.license_table.itemSelectionChanged.connect(self.update_action_state)
         self.license_table.cellDoubleClicked.connect(
             lambda _row, _column: self.show_license_details()
         )
-        layout.addWidget(self.license_table)
+        layout.addWidget(self.license_table, 1)
 
         actions = QHBoxLayout()
         self.details_button = QPushButton("Ver detalle")
@@ -562,10 +567,16 @@ class LicenseManagerPage(QWidget):
         self.enterprise_branches: list[dict[str, Any]] = []
         self.current_license_id: str | None = None
         self.enterprise_management_panel = QFrame()
-        enterprise_layout = QVBoxLayout(self.enterprise_management_panel)
+        enterprise_layout = QGridLayout(self.enterprise_management_panel)
         enterprise_layout.setContentsMargins(0, 10, 0, 0)
-        enterprise_layout.setSpacing(8)
-        enterprise_layout.addWidget(QLabel("Sucursales de esta empresa"))
+        enterprise_layout.setHorizontalSpacing(12)
+        enterprise_layout.setVerticalSpacing(7)
+        branch_heading = QLabel("Sucursales de esta empresa")
+        device_heading = QLabel("Dispositivos de la sucursal seleccionada")
+        branch_heading.setObjectName("sectionTitle")
+        device_heading.setObjectName("sectionTitle")
+        enterprise_layout.addWidget(branch_heading, 0, 0)
+        enterprise_layout.addWidget(device_heading, 0, 1)
         self.branch_table = QTableWidget(0, 4)
         self.branch_table.setHorizontalHeaderLabels(
             ["Sucursal", "Código", "Estado", "Dispositivos"]
@@ -575,11 +586,10 @@ class LicenseManagerPage(QWidget):
         self.branch_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.branch_table.verticalHeader().setVisible(False)
         self.branch_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        self.branch_table.setMaximumHeight(160)
-        self.branch_table.setMinimumHeight(52)
+        self.branch_table.setMinimumHeight(150)
+        self.branch_table.setMaximumHeight(210)
         self.branch_table.itemSelectionChanged.connect(self.populate_enterprise_devices)
-        enterprise_layout.addWidget(self.branch_table)
-        enterprise_layout.addWidget(QLabel("Dispositivos registrados en la sucursal seleccionada"))
+        enterprise_layout.addWidget(self.branch_table, 1, 0)
         self.device_table = QTableWidget(0, 5)
         self.device_table.setHorizontalHeaderLabels(
             ["Dispositivo", "Estado", "Activado", "Última validación", "ID"]
@@ -589,10 +599,11 @@ class LicenseManagerPage(QWidget):
         self.device_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.device_table.verticalHeader().setVisible(False)
         self.device_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        self.device_table.setMaximumHeight(170)
-        self.device_table.setMinimumHeight(52)
+        self.device_table.setColumnHidden(4, True)
+        self.device_table.setMinimumHeight(150)
+        self.device_table.setMaximumHeight(210)
         self.device_table.itemSelectionChanged.connect(self.update_enterprise_action_state)
-        enterprise_layout.addWidget(self.device_table)
+        enterprise_layout.addWidget(self.device_table, 1, 1)
         enterprise_actions = QHBoxLayout()
         self.revoke_branch_button = QPushButton("Liberar sucursal secundaria")
         self.revoke_branch_button.clicked.connect(self.revoke_selected_enterprise_branch)
@@ -601,7 +612,7 @@ class LicenseManagerPage(QWidget):
         enterprise_actions.addWidget(self.revoke_branch_button)
         enterprise_actions.addWidget(self.revoke_device_button)
         enterprise_actions.addStretch(1)
-        enterprise_layout.addLayout(enterprise_actions)
+        enterprise_layout.addLayout(enterprise_actions, 2, 0, 1, 2)
         details_layout.addWidget(self.enterprise_management_panel)
         self.enterprise_management_panel.hide()
 
@@ -780,9 +791,11 @@ class LicenseManagerPage(QWidget):
         self.product_table.horizontalHeader().setSectionResizeMode(
             QHeaderView.ResizeMode.Stretch
         )
-        self.product_table.setMinimumHeight(220)
-        layout.addWidget(self.product_table)
-        layout.addStretch(1)
+        self.product_table.setMinimumHeight(260)
+        self.product_table.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
+        )
+        layout.addWidget(self.product_table, 1)
         return page
 
     def update_license_mode(self, _index: int = 0) -> None:
@@ -914,8 +927,6 @@ class LicenseManagerPage(QWidget):
             if license_data.get("id") == selected_id:
                 self.license_table.selectRow(row)
         self.license_table.blockSignals(False)
-        visible_rows = min(len(self.licenses), 8)
-        self.license_table.setFixedHeight(max(120, min(410, 42 + visible_rows * 40)))
         self.filter_licenses(self.license_search.text())
         self.license_count_label.setText(
             f"{len(self.licenses)} cargadas"
@@ -1276,9 +1287,6 @@ class LicenseManagerPage(QWidget):
         else:
             self.device_table.setRowCount(0)
         self.populate_enterprise_devices()
-        self.branch_table.setFixedHeight(
-            max(52, min(160, 30 + self.branch_table.rowCount() * 28))
-        )
         self.details_panel.show()
         self.renew_panel.hide()
         self.revoke_panel.hide()
@@ -1316,9 +1324,6 @@ class LicenseManagerPage(QWidget):
                     item.setToolTip(value)
                 self.device_table.setItem(row, column, item)
         self.device_table.blockSignals(False)
-        self.device_table.setFixedHeight(
-            max(52, min(170, 30 + self.device_table.rowCount() * 28))
-        )
         self.update_enterprise_action_state()
 
     def update_enterprise_action_state(self) -> None:
