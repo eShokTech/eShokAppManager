@@ -202,11 +202,15 @@ def test_public_gateway_exposes_enterprise_client_flow_but_not_admin_controls(tm
         assert secondary_lease["payload"]["branch_id"] == request_data["branch_id"]
         assert _verify_lease(secondary_lease, key_data["public_key"])
 
+        validation_identity = _device_proof(
+            client, "remote-secondary-001", "device_validation"
+        )
         verified = client.post(
             "/api/v1/licenses/verify",
             json={
                 "activation_token": secondary_data["activation_token"],
                 "installation_id": "remote-secondary-001",
+                **validation_identity,
             },
         )
         assert verified.status_code == 200, verified.text
