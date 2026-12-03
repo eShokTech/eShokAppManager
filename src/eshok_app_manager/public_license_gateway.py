@@ -1,17 +1,22 @@
 from __future__ import annotations
 
+import asyncio
 import ctypes
+import json
 import os
 import sys
 from dataclasses import replace
 from pathlib import Path
 
 import uvicorn
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 
 from .api import (
-    EnterpriseInvitationRequest,
-    EnterpriseJoinRequest,
+    EnterpriseAccessDecisionRequest,
+    EnterpriseAccessStatusRequest,
+    EnterpriseDeviceAccessRequest,
+    EnterpriseDeviceChallengeRequest,
+    EnterprisePendingRequestsRequest,
     EnterprisePrimaryActivationRequest,
     EnterpriseVerifyRequest,
     LicenseChallengeRequest,
@@ -147,10 +152,43 @@ def create_public_license_app(
         except LicenseAuthorityError as exc:
             raise raise_authority_error(exc) from exc
 
+    @app.post("/api/v1/device-identity/challenges")
+    def create_device_identity_challenge(
+        payload: EnterpriseDeviceChallengeRequest,
+    ) -> dict[str, object]:
+        try:
+            return enterprise.issue_device_challenge(
+                payload.installation_id,
+                payload.device_public_key,
+                payload.purpose,
+            )
+        except LicenseAuthorityError as exc:
+            raise raise_authority_error(exc) from exc
+
     @app.post("/api/v1/licenses/activate-primary")
     def activate_enterprise_primary(
         payload: EnterprisePrimaryActivationRequest,
     ) -> dict[str, object]:
+        if not all((
+            payload.device_public_key,
+            payload.device_challenge_id,
+            payload.device_signature,
+        )):
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "code": "DEVICE_PROOF_REQUIRED",
+                    "message": "El alta principal requiere identidad del dispositivo y PIN de aprobación.",
+                },
+            )
+        if payload.recover_existing:
+            raise HTTPException(
+                status_code=403,
+                detail={
+                    "code": "ADMIN_RECOVERY_REQUIRED",
+                    "message": "El reemplazo del equipo principal requiere autorización administrativa.",
+                },
+            )
         try:
             return enterprise.activate_primary(
                 payload.product_code,
@@ -159,33 +197,75 @@ def create_public_license_app(
                 payload.device_label,
                 payload.branch_name,
                 payload.recover_existing,
+                payload.device_public_key,
+                payload.device_challenge_id,
+                payload.device_signature,
+                payload.device_metadata,
+                payload.approval_pin,
             )
         except LicenseAuthorityError as exc:
             raise raise_authority_error(exc) from exc
 
-    @app.post("/api/v1/licenses/invitations")
-    def create_enterprise_invitation(
-        payload: EnterpriseInvitationRequest,
+    @app.post("/api/v1/licenses/access-requests")
+    def request_enterprise_device_access(
+        payload: EnterpriseDeviceAccessRequest,
     ) -> dict[str, object]:
         try:
-            return enterprise.create_invitation(
-                payload.activation_token,
-                payload.branch_name,
-                payload.expires_hours,
-                payload.branch_id,
-            )
-        except LicenseAuthorityError as exc:
-            raise raise_authority_error(exc) from exc
-
-    @app.post("/api/v1/licenses/join")
-    def join_enterprise_branch(
-        payload: EnterpriseJoinRequest,
-    ) -> dict[str, object]:
-        try:
-            return enterprise.join_branch(
-                payload.invitation_code,
+            return enterprise.request_device_access(
+                payload.product_code,
+                payload.license_key,
                 payload.installation_id,
                 payload.device_label,
+                payload.branch_name,
+                payload.device_public_key,
+                payload.device_challenge_id,
+                payload.device_signature,
+                payload.device_metadata,
+            )
+        except LicenseAuthorityError as exc:
+            raise raise_authority_error(exc) from exc
+
+    @app.post("/api/v1/licenses/access-requests/pending")
+    def list_enterprise_access_requests(
+        payload: EnterprisePendingRequestsRequest,
+    ) -> dict[str, object]:
+        try:
+            return {"requests": enterprise.list_pending_access_requests(payload.activation_token)}
+        except LicenseAuthorityError as exc:
+            raise raise_authority_error(exc) from exc
+
+    @app.post("/api/v1/licenses/access-requests/{request_id}/approve")
+    def approve_enterprise_access_request(
+        request_id: str,
+        payload: EnterpriseAccessDecisionRequest,
+    ) -> dict[str, object]:
+        try:
+            return enterprise.approve_device_access(
+                payload.activation_token, request_id, payload.approval_pin
+            )
+        except LicenseAuthorityError as exc:
+            raise raise_authority_error(exc) from exc
+
+    @app.post("/api/v1/licenses/access-requests/{request_id}/reject")
+    def reject_enterprise_access_request(
+        request_id: str,
+        payload: EnterpriseAccessDecisionRequest,
+    ) -> dict[str, object]:
+        try:
+            return enterprise.reject_device_access(
+                payload.activation_token, request_id, payload.approval_pin
+            )
+        except LicenseAuthorityError as exc:
+            raise raise_authority_error(exc) from exc
+
+    @app.post("/api/v1/licenses/access-requests/{request_id}/status")
+    def check_enterprise_access_request(
+        request_id: str,
+        payload: EnterpriseAccessStatusRequest,
+    ) -> dict[str, object]:
+        try:
+            return enterprise.check_device_access_request(
+                request_id, payload.request_secret
             )
         except LicenseAuthorityError as exc:
             raise raise_authority_error(exc) from exc
@@ -194,13 +274,79 @@ def create_public_license_app(
     def verify_enterprise_device(
         payload: EnterpriseVerifyRequest,
     ) -> dict[str, object]:
+        if not all((
+            payload.device_public_key,
+            payload.device_challenge_id,
+            payload.device_signature,
+        )):
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "code": "DEVICE_PROOF_REQUIRED",
+                    "message": "La validación remota requiere demostrar la identidad del equipo.",
+                },
+            )
         try:
             return enterprise.verify(
                 payload.activation_token,
                 payload.installation_id,
+                payload.device_public_key,
+                payload.device_challenge_id,
+                payload.device_signature,
+                payload.device_metadata,
+                require_device_proof=True,
             )
         except LicenseAuthorityError as exc:
             raise raise_authority_error(exc) from exc
+
+    @app.websocket("/api/v1/live/primary")
+    async def primary_live_notifications(websocket: WebSocket) -> None:
+        """Push pending primary-device access requests over the existing HTTPS tunnel."""
+        await websocket.accept()
+        try:
+            authentication = await asyncio.wait_for(
+                websocket.receive_json(),
+                timeout=10,
+            )
+            activation_token = (
+                authentication.get("activation_token")
+                if isinstance(authentication, dict)
+                else None
+            )
+            if not isinstance(activation_token, str) or len(activation_token) < 32:
+                await websocket.close(code=4401, reason="Autenticación requerida")
+                return
+
+            pending = enterprise.list_pending_access_requests(activation_token)
+            snapshot = json.dumps(pending, ensure_ascii=False, sort_keys=True)
+            await websocket.send_json({
+                "type": "ready",
+                "requests": pending,
+            })
+
+            while True:
+                await asyncio.sleep(2)
+                pending = enterprise.list_pending_access_requests(activation_token)
+                current_snapshot = json.dumps(
+                    pending,
+                    ensure_ascii=False,
+                    sort_keys=True,
+                )
+                if current_snapshot != snapshot:
+                    snapshot = current_snapshot
+                    await websocket.send_json({
+                        "type": "access_requests_changed",
+                        "requests": pending,
+                    })
+        except WebSocketDisconnect:
+            return
+        except asyncio.TimeoutError:
+            await websocket.close(code=4408, reason="Tiempo de autenticación agotado")
+        except LicenseAuthorityError:
+            await websocket.close(code=4401, reason="Sesión de dispositivo no autorizada")
+        except (RuntimeError, ValueError):
+            # A disconnected client may close while the server is sending an event.
+            return
 
     @app.post("/api/v1/licenses/{license_id}/validate")
     def validate(

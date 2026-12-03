@@ -147,6 +147,43 @@ CREATE INDEX IF NOT EXISTS idx_license_invitations_branch_id
     ON license_invitations(branch_id);
 CREATE INDEX IF NOT EXISTS idx_license_invitations_expiry
     ON license_invitations(expires_at);
+CREATE TABLE IF NOT EXISTS license_device_challenges (
+    id TEXT PRIMARY KEY,
+    installation_id TEXT NOT NULL,
+    device_public_key TEXT NOT NULL,
+    device_fingerprint TEXT NOT NULL,
+    purpose TEXT NOT NULL CHECK (purpose IN ('primary_activation', 'access_request', 'device_validation')),
+    nonce TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    used_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_device_challenges_expiry
+    ON license_device_challenges(expires_at);
+CREATE TABLE IF NOT EXISTS license_access_requests (
+    id TEXT PRIMARY KEY,
+    license_id TEXT NOT NULL REFERENCES licenses(id) ON DELETE RESTRICT,
+    branch_id TEXT NOT NULL REFERENCES license_branches(id) ON DELETE RESTRICT,
+    installation_id TEXT NOT NULL,
+    device_label TEXT NOT NULL,
+    device_public_key TEXT NOT NULL,
+    device_fingerprint TEXT NOT NULL,
+    device_metadata_json TEXT NOT NULL DEFAULT '{}',
+    request_token_hash TEXT NOT NULL UNIQUE,
+    status TEXT NOT NULL DEFAULT 'pending'
+        CHECK (status IN ('pending', 'approved', 'rejected', 'expired')),
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    reviewed_at TEXT,
+    reviewed_by_device_id TEXT REFERENCES license_devices(id) ON DELETE RESTRICT,
+    device_id TEXT REFERENCES license_devices(id) ON DELETE RESTRICT,
+    failed_approval_attempts INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_license_access_requests_pending
+    ON license_access_requests(license_id, status, expires_at);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_license_access_pending_fingerprint
+    ON license_access_requests(license_id, device_fingerprint)
+    WHERE status = 'pending';
 """
 
 
@@ -210,6 +247,26 @@ def initialize(path: Path) -> None:
             )
         connection.executescript(ENTERPRISE_LICENSE_SCHEMA)
 
+        # Device identity, approval PIN and approval-request support.
+        device_columns = {
+            row["name"]
+            for row in connection.execute("PRAGMA table_info(license_devices)").fetchall()
+        }
+        device_migrations = {
+            "device_public_key": "TEXT",
+            "device_fingerprint": "TEXT",
+            "device_metadata_json": "TEXT NOT NULL DEFAULT '{}'",
+            "approval_pin_hash": "TEXT",
+            "approval_pin_failed_attempts": "INTEGER NOT NULL DEFAULT 0",
+            "approval_pin_locked_until": "TEXT",
+        }
+        for column, definition in device_migrations.items():
+            if column not in device_columns:
+                connection.execute(
+                    f"ALTER TABLE license_devices ADD COLUMN {column} {definition}"
+                )
+        connection.executescript(ENTERPRISE_LICENSE_SCHEMA)
+
         applied_at = datetime.now(UTC).isoformat()
         connection.execute(
             "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (1, ?)",
@@ -231,7 +288,11 @@ def initialize(path: Path) -> None:
             "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (5, ?)",
             (applied_at,),
         )
-        connection.execute("PRAGMA user_version = 5")
+        connection.execute(
+            "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (6, ?)",
+            (applied_at,),
+        )
+        connection.execute("PRAGMA user_version = 6")
         connection.commit()
     finally:
         connection.close()
