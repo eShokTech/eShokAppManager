@@ -17,17 +17,17 @@ from .public_license_gateway import create_public_license_app
 
 PUBLIC_GATEWAY_HOST = "127.0.0.1"
 PUBLIC_GATEWAY_PORT = 8788
-TUNNEL_URL_PATTERN = re.compile(r"https://[a-zA-Z0-9-]+\\.trycloudflare\\.com")
+TUNNEL_URL_PATTERN = re.compile(r"https://[a-zA-Z0-9-]+\.trycloudflare\.com")
 
 
 def find_cloudflared(data_dir: Path) -> str | None:
     """Find cloudflared independently of the interactive user's PATH."""
     candidates = [
         data_dir / "bin" / "cloudflared.exe",
-        Path(os.environ.get("ProgramFiles", r"C:\\Program Files")) / "cloudflared" / "cloudflared.exe",
+        Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "cloudflared" / "cloudflared.exe",
         Path(os.environ.get("ProgramFiles", r"C:\\Program Files")) / "Cloudflare" / "cloudflared.exe",
-        Path(os.environ.get("ProgramFiles(x86)", r"C:\\Program Files (x86)")) / "cloudflared" / "cloudflared.exe",
-        Path(os.environ.get("ProgramData", r"C:\\ProgramData")) / "chocolatey" / "bin" / "cloudflared.exe",
+        Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "cloudflared" / "cloudflared.exe",
+        Path(os.environ.get("ProgramData", r"C:\ProgramData")) / "chocolatey" / "bin" / "cloudflared.exe",
     ]
     for candidate in candidates:
         if candidate.is_file():
