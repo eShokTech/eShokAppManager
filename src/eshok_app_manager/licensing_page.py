@@ -77,6 +77,7 @@ class LicenseManagerPage(QWidget):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.client = client
         self.token = token
         self.on_back = on_back
@@ -252,8 +253,9 @@ class LicenseManagerPage(QWidget):
     def _build_internal_page(self, title: str, panel: QFrame, description: str) -> QWidget:
         """Wrap a form or detail card in a scrollable in-window screen."""
         page = QWidget()
+        page.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         page_layout = QVBoxLayout(page)
-        page_layout.setContentsMargins(18, 14, 18, 18)
+        page_layout.setContentsMargins(16, 12, 16, 14)
         page_layout.setSpacing(12)
         header = QFrame()
         header.setObjectName("internalPageHeader")
@@ -281,9 +283,9 @@ class LicenseManagerPage(QWidget):
         content_layout = QVBoxLayout(content)
         content_layout.setContentsMargins(0, 0, 0, 0)
         content_layout.setSpacing(12)
+        panel.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         panel.show()
-        content_layout.addWidget(panel)
-        content_layout.addStretch(1)
+        content_layout.addWidget(panel, 1)
         scroll.setWidget(content)
         page_layout.addWidget(scroll, 1)
         return page
@@ -293,6 +295,9 @@ class LicenseManagerPage(QWidget):
         page_layout = QVBoxLayout(page)
         page_layout.setContentsMargins(0, 0, 0, 0)
         self.license_views = QStackedWidget()
+        self.license_views.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
+        )
         page_layout.addWidget(self.license_views, 1)
         list_page = QWidget()
         layout = QVBoxLayout(list_page)
@@ -467,7 +472,7 @@ class LicenseManagerPage(QWidget):
         self.license_table.horizontalHeader().setSectionResizeMode(
             QHeaderView.ResizeMode.Stretch
         )
-        self.license_table.setMinimumHeight(260)
+        self.license_table.setMinimumHeight(300)
         self.license_table.setSizePolicy(
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
         )
@@ -550,7 +555,7 @@ class LicenseManagerPage(QWidget):
             ("sale_note", "Nota de venta"),
             ("payment", "Pago confirmado por"),
             ("device", "Dispositivo principal"),
-            ("fingerprint", "Huella de instalación"),
+            ("fingerprint", "ID de instalación"),
             ("last_validated", "Última validación"),
         )
         for index, (key, label_text) in enumerate(detail_fields):
@@ -586,8 +591,11 @@ class LicenseManagerPage(QWidget):
         self.branch_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.branch_table.verticalHeader().setVisible(False)
         self.branch_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        self.branch_table.setMinimumHeight(150)
-        self.branch_table.setMaximumHeight(210)
+        self.branch_table.setMinimumHeight(170)
+        self.branch_table.setMaximumHeight(240)
+        self.branch_table.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
+        )
         self.branch_table.itemSelectionChanged.connect(self.populate_enterprise_devices)
         enterprise_layout.addWidget(self.branch_table, 1, 0)
         self.device_table = QTableWidget(0, 5)
@@ -600,8 +608,11 @@ class LicenseManagerPage(QWidget):
         self.device_table.verticalHeader().setVisible(False)
         self.device_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.device_table.setColumnHidden(4, True)
-        self.device_table.setMinimumHeight(150)
-        self.device_table.setMaximumHeight(210)
+        self.device_table.setMinimumHeight(170)
+        self.device_table.setMaximumHeight(240)
+        self.device_table.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
+        )
         self.device_table.itemSelectionChanged.connect(self.update_enterprise_action_state)
         enterprise_layout.addWidget(self.device_table, 1, 1)
         enterprise_actions = QHBoxLayout()
@@ -625,8 +636,8 @@ class LicenseManagerPage(QWidget):
         self.events_table.horizontalHeader().setSectionResizeMode(
             QHeaderView.ResizeMode.Stretch
         )
-        self.events_table.setMaximumHeight(180)
-        self.events_table.setMinimumHeight(52)
+        self.events_table.setMaximumHeight(210)
+        self.events_table.setMinimumHeight(120)
         details_layout.addWidget(QLabel("Historial de esta licencia"))
         details_layout.addWidget(self.events_table)
 
@@ -1186,6 +1197,16 @@ class LicenseManagerPage(QWidget):
         self.current_license_id = str(details.get("id") or selected.get("id") or "")
         self.current_details = details
         self.enterprise_branches = details.get("enterprise_branches", [])
+        primary_branch = next(
+            (branch for branch in self.enterprise_branches
+             if branch.get("role") == "primary" and branch.get("status") == "active"),
+            None,
+        )
+        primary_device = next(
+            (device for device in (primary_branch or {}).get("devices", [])
+             if device.get("revoked_at") is None),
+            None,
+        )
         status = str(details.get("status", "unknown"))
         is_eshokfix = str(details.get("product_code", "")).lower() == "eshokfix"
         payment_confirmed = details.get("payment_confirmed") is True
@@ -1234,9 +1255,19 @@ class LicenseManagerPage(QWidget):
                 + " · " + _format_datetime(details.get("payment_confirmed_at"))
                 if payment_confirmed else "No confirmado"
             ),
-            "device": str(details.get("device_label") or "Sin activar"),
-            "fingerprint": str(details.get("installation_id") or "—"),
-            "last_validated": _format_datetime(details.get("last_validated_at")),
+            "device": (
+                str(primary_device.get("device_label") or "Equipo principal")
+                if primary_device else
+                str(details.get("device_label") or "Pendiente de vinculación")
+            ),
+            "fingerprint": str(
+                primary_device.get("installation_id")
+                if primary_device else details.get("installation_id") or "—"
+            ),
+            "last_validated": _format_datetime(
+                primary_device.get("last_validated_at")
+                if primary_device else details.get("last_validated_at")
+            ),
         }
         for key, value in values.items():
             self.detail_labels[key].setText(value)
