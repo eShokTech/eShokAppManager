@@ -70,6 +70,8 @@ win32event = importlib.import_module("win32event")
 win32service = importlib.import_module("win32service")
 win32serviceutil = importlib.import_module("win32serviceutil")
 
+from .remote_gateway import RemoteGatewayRuntime
+
 
 class ServiceUvicornServer(uvicorn.Server):
     """Uvicorn server controlled by the Windows Service Control Manager.
@@ -315,8 +317,6 @@ class EShokAppManagerService(win32serviceutil.ServiceFramework):
 
             # The customer-facing license gateway and HTTPS tunnel are owned by
             # this same Windows service. No second launcher/service is required.
-            from .remote_gateway import RemoteGatewayRuntime
-
             self.remote_gateway = RemoteGatewayRuntime(
                 settings,
                 log=servicemanager.LogInfoMsg,
