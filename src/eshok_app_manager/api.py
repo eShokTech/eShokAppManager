@@ -112,6 +112,7 @@ class EnterprisePendingRequestsRequest(BaseModel):
 class EnterpriseAccessDecisionRequest(BaseModel):
     activation_token: str = Field(min_length=32, max_length=256)
     approval_pin: str = Field(min_length=6, max_length=6, pattern=r"^[0-9]{6}$")
+    target_branch_id: str | None = Field(default=None, max_length=64)
 
 
 class EnterpriseAccessStatusRequest(BaseModel):
@@ -616,9 +617,14 @@ def create_app(
         payload: EnterprisePendingRequestsRequest,
     ) -> dict[str, Any]:
         try:
-            return {"requests": app.state.enterprise_licenses.list_pending_access_requests(
-                payload.activation_token
-            )}
+            return {
+                "requests": app.state.enterprise_licenses.list_pending_access_requests(
+                    payload.activation_token
+                ),
+                "branches": app.state.enterprise_licenses.list_approvable_branches(
+                    payload.activation_token
+                ),
+            }
         except LicenseAuthorityError as exc:
             raise authority_error(exc) from exc
 
@@ -632,6 +638,7 @@ def create_app(
                 payload.activation_token,
                 request_id,
                 payload.approval_pin,
+                payload.target_branch_id,
             )
         except LicenseAuthorityError as exc:
             raise authority_error(exc) from exc
