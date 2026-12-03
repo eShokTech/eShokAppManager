@@ -550,6 +550,19 @@ def create_app(
         except LicenseAuthorityError as exc:
             raise authority_error(exc) from exc
 
+    @app.post("/api/v1/device-identity/challenges")
+    def create_device_identity_challenge(
+        payload: EnterpriseDeviceChallengeRequest,
+    ) -> dict[str, Any]:
+        try:
+            return app.state.enterprise_licenses.issue_device_challenge(
+                payload.installation_id,
+                payload.device_public_key,
+                payload.purpose,
+            )
+        except LicenseAuthorityError as exc:
+            raise authority_error(exc) from exc
+
     @app.post("/api/v1/licenses/activate-primary")
     def activate_enterprise_primary(
         payload: EnterprisePrimaryActivationRequest,
@@ -562,6 +575,86 @@ def create_app(
                 payload.device_label,
                 payload.branch_name,
                 payload.recover_existing,
+                payload.device_public_key,
+                payload.device_challenge_id,
+                payload.device_signature,
+                payload.device_metadata,
+                payload.approval_pin,
+            )
+        except LicenseAuthorityError as exc:
+            raise authority_error(exc) from exc
+
+    @app.post("/api/v1/licenses/access-requests")
+    def request_enterprise_device_access(
+        payload: EnterpriseDeviceAccessRequest,
+    ) -> dict[str, Any]:
+        try:
+            result = app.state.enterprise_licenses.request_device_access(
+                payload.product_code,
+                payload.license_key,
+                payload.installation_id,
+                payload.device_label,
+                payload.branch_name,
+                payload.device_public_key,
+                payload.device_challenge_id,
+                payload.device_signature,
+                payload.device_metadata,
+            )
+            connection_url = public_gateway_url(config.data_dir)
+            if connection_url:
+                result["connection_url"] = connection_url
+            return result
+        except LicenseAuthorityError as exc:
+            raise authority_error(exc) from exc
+
+    @app.post("/api/v1/licenses/access-requests/pending")
+    def list_enterprise_access_requests(
+        payload: EnterprisePendingRequestsRequest,
+    ) -> list[dict[str, Any]]:
+        try:
+            return app.state.enterprise_licenses.list_pending_access_requests(
+                payload.activation_token
+            )
+        except LicenseAuthorityError as exc:
+            raise authority_error(exc) from exc
+
+    @app.post("/api/v1/licenses/access-requests/{request_id}/approve")
+    def approve_enterprise_access_request(
+        request_id: str,
+        payload: EnterpriseAccessDecisionRequest,
+    ) -> dict[str, Any]:
+        try:
+            return app.state.enterprise_licenses.approve_device_access(
+                payload.activation_token,
+                request_id,
+                payload.approval_pin,
+            )
+        except LicenseAuthorityError as exc:
+            raise authority_error(exc) from exc
+
+    @app.post("/api/v1/licenses/access-requests/{request_id}/reject")
+    def reject_enterprise_access_request(
+        request_id: str,
+        payload: EnterpriseAccessDecisionRequest,
+    ) -> dict[str, Any]:
+        try:
+            return app.state.enterprise_licenses.reject_device_access(
+                payload.activation_token,
+                request_id,
+                payload.approval_pin,
+            )
+        except LicenseAuthorityError as exc:
+            raise authority_error(exc) from exc
+
+    @app.post("/api/v1/licenses/access-requests/{request_id}/status")
+    def check_enterprise_access_request(
+        request_id: str,
+        payload: EnterpriseAccessStatusRequest,
+    ) -> dict[str, Any]:
+        try:
+            return app.state.enterprise_licenses.check_device_access_request(
+                request_id,
+                payload.request_secret,
             )
         except LicenseAuthorityError as exc:
             raise authority_error(exc) from exc
