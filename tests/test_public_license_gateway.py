@@ -157,3 +157,18 @@ def test_public_gateway_exposes_enterprise_client_flow_but_not_admin_controls(tm
         )
         assert generic_validation.status_code == 409
         assert generic_validation.json()["detail"]["code"] == "ENTERPRISE_VALIDATION_REQUIRED"
+
+
+def test_public_gateway_refuses_to_create_a_missing_authority_database(tmp_path):
+    data_dir = tmp_path / "missing-authority"
+    settings = Settings(data_dir=data_dir)
+    key_store = Ed25519KeyStore(data_dir / "keys", protector=TestProtector())
+
+    try:
+        create_public_license_app(settings, key_store)
+    except FileNotFoundError as exc:
+        assert "no creará una base alternativa" in str(exc)
+    else:
+        raise AssertionError("The public gateway must not initialize a missing authority database.")
+
+    assert not settings.database_path.exists()
