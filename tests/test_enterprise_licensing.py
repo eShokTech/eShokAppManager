@@ -11,6 +11,7 @@ from eshok_app_manager.licensing import LicenseAuthorityError, canonical_documen
 
 from eshok_app_manager.api import create_app, create_owner
 from eshok_app_manager.config import Settings
+from eshok_app_manager.database import database
 from eshok_app_manager.enterprise_licensing import public_gateway_url
 from eshok_app_manager.key_store import Ed25519KeyStore
 from eshok_app_manager.security import hash_pin
@@ -891,6 +892,7 @@ def test_primary_device_requires_paid_admin_release_before_rebinding(tmp_path):
 
     ordinary_revoke = client.post(
         f"/api/v1/licenses/{license_id}/devices/{device_id}/revoke",
+        headers=_headers,
         json={"reason": "Intento de liberación"},
     )
     assert ordinary_revoke.status_code == 409
@@ -900,6 +902,7 @@ def test_primary_device_requires_paid_admin_release_before_rebinding(tmp_path):
 
     missing_payment = client.post(
         f"/api/v1/licenses/{license_id}/devices/{device_id}/release-primary",
+        headers=_headers,
         json={
             "payment_confirmed": False,
             "payment_reference": "RECIBO-001",
@@ -911,6 +914,7 @@ def test_primary_device_requires_paid_admin_release_before_rebinding(tmp_path):
 
     wrong_pin = client.post(
         f"/api/v1/licenses/{license_id}/devices/{device_id}/release-primary",
+        headers=_headers,
         json={
             "payment_confirmed": True,
             "payment_reference": "RECIBO-001",
@@ -922,6 +926,7 @@ def test_primary_device_requires_paid_admin_release_before_rebinding(tmp_path):
 
     released = client.post(
         f"/api/v1/licenses/{license_id}/devices/{device_id}/release-primary",
+        headers=_headers,
         json={
             "payment_confirmed": True,
             "payment_reference": "RECIBO-001",
