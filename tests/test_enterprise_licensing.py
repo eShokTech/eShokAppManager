@@ -493,10 +493,11 @@ def test_device_identity_primary_and_secondary_approval_flow(tmp_path):
         json={"activation_token": primary_data["activation_token"]},
     )
     assert listed.status_code == 200, listed.text
-    assert len(listed.json()) == 1
-    assert listed.json()[0]["device_label"] == "Samsung sucursal centro"
-    assert listed.json()[0]["device_fingerprint"] == secondary_identity["device_fingerprint"]
-    assert "request_secret" not in listed.json()[0]
+    listed_requests = listed.json()["requests"]
+    assert len(listed_requests) == 1
+    assert listed_requests[0]["device_label"] == "Samsung sucursal centro"
+    assert listed_requests[0]["device_fingerprint"] == secondary_identity["device_fingerprint"]
+    assert "request_secret" not in listed_requests[0]
 
     topology = client.get(
         f"/api/v1/licenses/{issued['id']}",
