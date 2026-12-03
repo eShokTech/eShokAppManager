@@ -503,6 +503,16 @@ def test_device_identity_primary_and_secondary_approval_flow(tmp_path):
     assert registered_primary["device_metadata"]["model"] == "Pixel Test"
     assert registered_primary["device_metadata"]["os_version"] == "Android 16"
 
+    unproven_validation = client.post(
+        "/api/v1/licenses/verify",
+        json={
+            "activation_token": primary_data["activation_token"],
+            "installation_id": "installation-primary",
+        },
+    )
+    assert unproven_validation.status_code == 422
+    assert unproven_validation.json()["detail"]["code"] == "DEVICE_PROOF_REQUIRED"
+
     secondary_identity = _device_proof(
         client, "installation-secondary", "access_request"
     )
