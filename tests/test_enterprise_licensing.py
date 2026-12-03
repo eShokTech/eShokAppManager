@@ -2,11 +2,12 @@ from __future__ import annotations
 
 import base64
 
+import pytest
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from fastapi.testclient import TestClient
 
-from eshok_app_manager.licensing import canonical_document
+from eshok_app_manager.licensing import LicenseAuthorityError, canonical_document
 
 from eshok_app_manager.api import create_app, create_owner
 from eshok_app_manager.config import Settings
@@ -586,10 +587,11 @@ def test_device_identity_primary_and_secondary_approval_flow(tmp_path):
     )
     from eshok_app_manager.database import initialize
     initialize(_settings.database_path)
-    with pytest.raises(Exception):
+    with pytest.raises(LicenseAuthorityError) as error:
         client.app.state.enterprise_licenses.list_pending_access_requests(
             pending["request_secret"]
         )
+    assert error.value.code == "INVALID_ACTIVATION"
     from eshok_app_manager.database import database
     with database(_settings.database_path) as connection:
         member = connection.execute(
