@@ -410,7 +410,13 @@ class EShokAppManagerService(win32serviceutil.ServiceFramework):
             tailscale_public_url = read_tailscale_funnel_url(settings.data_dir)
             public_url_file = settings.data_dir / "public_license_gateway_url.txt"
 
-            if remote is not None:
+            if tailscale_public_url is not None:
+                # Prefer the new no-domain Tailscale mode if an older Cloudflare
+                # configuration is still present on this PC.
+                public_url = tailscale_public_url
+                public_url_file.parent.mkdir(parents=True, exist_ok=True)
+                public_url_file.write_text(public_url, encoding="utf-8")
+            elif remote is not None:
                 # Keep compatibility with an existing named Cloudflare Tunnel.
                 # Its GitHub token is protected separately with machine DPAPI.
                 settings = replace(settings, github_token=remote.github_token)
@@ -418,13 +424,6 @@ class EShokAppManagerService(win32serviceutil.ServiceFramework):
                 public_url_file.parent.mkdir(parents=True, exist_ok=True)
                 public_url_file.write_text(public_url, encoding="utf-8")
                 self._start_tunnel_supervisor(remote, settings.data_dir)
-            elif tailscale_public_url is not None:
-                # Tailscale Funnel is persisted by the Tailscale Windows service.
-                # Only the stable public URL is needed here; no user token or
-                # interactive connector process is required after setup.
-                public_url = tailscale_public_url
-                public_url_file.parent.mkdir(parents=True, exist_ok=True)
-                public_url_file.write_text(public_url, encoding="utf-8")
             else:
                 public_url = None
                 # Do not advertise an expired or disabled URL in invitations.
