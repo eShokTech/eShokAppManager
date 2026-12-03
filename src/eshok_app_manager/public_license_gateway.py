@@ -1,13 +1,15 @@
 from __future__ import annotations
 
+import asyncio
 import ctypes
+import json
 import os
 import sys
 from dataclasses import replace
 from pathlib import Path
 
 import uvicorn
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 
 from .api import (
     EnterpriseAccessDecisionRequest,
@@ -280,6 +282,55 @@ def create_public_license_app(
             )
         except LicenseAuthorityError as exc:
             raise raise_authority_error(exc) from exc
+
+    @app.websocket("/api/v1/live/primary")
+    async def primary_live_notifications(websocket: WebSocket) -> None:
+        """Push pending primary-device access requests over the existing HTTPS tunnel."""
+        await websocket.accept()
+        try:
+            authentication = await asyncio.wait_for(
+                websocket.receive_json(),
+                timeout=10,
+            )
+            activation_token = (
+                authentication.get("activation_token")
+                if isinstance(authentication, dict)
+                else None
+            )
+            if not isinstance(activation_token, str) or len(activation_token) < 32:
+                await websocket.close(code=4401, reason="Autenticación requerida")
+                return
+
+            pending = enterprise.list_pending_access_requests(activation_token)
+            snapshot = json.dumps(pending, ensure_ascii=False, sort_keys=True)
+            await websocket.send_json({
+                "type": "ready",
+                "requests": pending,
+            })
+
+            while True:
+                await asyncio.sleep(2)
+                pending = enterprise.list_pending_access_requests(activation_token)
+                current_snapshot = json.dumps(
+                    pending,
+                    ensure_ascii=False,
+                    sort_keys=True,
+                )
+                if current_snapshot != snapshot:
+                    snapshot = current_snapshot
+                    await websocket.send_json({
+                        "type": "access_requests_changed",
+                        "requests": pending,
+                    })
+        except WebSocketDisconnect:
+            return
+        except asyncio.TimeoutError:
+            await websocket.close(code=4408, reason="Tiempo de autenticación agotado")
+        except LicenseAuthorityError:
+            await websocket.close(code=4401, reason="Sesión de dispositivo no autorizada")
+        except (RuntimeError, ValueError):
+            # A disconnected client may close while the server is sending an event.
+            return
 
     @app.post("/api/v1/licenses/{license_id}/validate")
     def validate(
