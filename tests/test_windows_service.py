@@ -44,6 +44,11 @@ def test_service_reports_running_and_uses_persisted_database(tmp_path):
             return_value=settings.data_dir,
         ),
         patch.object(api, "create_app", create_app),
+        patch.object(
+            windows_service,
+            "RemoteGatewayRuntime",
+            create=True,
+        ) as remote_gateway_builder,
         patch.object(windows_service.uvicorn, "Config", config_builder),
         patch.object(
             windows_service,
@@ -53,6 +58,10 @@ def test_service_reports_running_and_uses_persisted_database(tmp_path):
         patch.object(windows_service.servicemanager, "LogInfoMsg"),
         patch.object(windows_service.servicemanager, "LogErrorMsg"),
     ):
+        from eshok_app_manager import remote_gateway
+
+        remote_runtime = Mock()
+        remote_gateway_builder.return_value = remote_runtime
         service.SvcDoRun()
 
     assert lifecycle.mock_calls == [
@@ -62,6 +71,9 @@ def test_service_reports_running_and_uses_persisted_database(tmp_path):
     server_builder.assert_called_once()
     assert server_builder.call_args.args[0] is config_builder.return_value
     assert service.server is fake_server
+    remote_gateway_builder.assert_called_once()
+    remote_runtime.start.assert_called_once()
+    remote_runtime.stop.assert_called_once()
     create_app.assert_called_once()
     assert create_app.call_args.args[0].database_path == settings.database_path
     config_builder.assert_called_once()
