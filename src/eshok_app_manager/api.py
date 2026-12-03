@@ -76,7 +76,9 @@ class LicenseValidationRequest(BaseModel):
 class EnterpriseDeviceChallengeRequest(BaseModel):
     installation_id: str = Field(min_length=1, max_length=128)
     device_public_key: str = Field(min_length=80, max_length=4096)
-    purpose: str = Field(pattern=r"^(primary_activation|access_request)$")
+    purpose: str = Field(
+        pattern=r"^(primary_activation|access_request|device_validation)$"
+    )
 
 
 class EnterprisePrimaryActivationRequest(BaseModel):
