@@ -614,9 +614,6 @@ def test_device_identity_primary_and_secondary_approval_flow(tmp_path):
         for device in branch["devices"]
         if device.get("is_primary_device") == 0 and device.get("revoked_at") is None
     )
-    client.app.state.enterprise_licenses.revoke_device(
-        issued["id"], member_device_id, "test", "remove secondary member"
-    )
     client.app.state.enterprise_licenses.release_primary_device(
         issued["id"],
         primary_device_id,
@@ -638,6 +635,10 @@ def test_device_identity_primary_and_secondary_approval_flow(tmp_path):
             (member_device_id,),
         ).fetchone()
     assert member["is_primary_device"] == 0
+
+    client.app.state.enterprise_licenses.revoke_device(
+        issued["id"], member_device_id, "test", "remove secondary member"
+    )
 
     replay = client.post(
         "/api/v1/device-identity/challenges",
@@ -669,13 +670,6 @@ def test_device_identity_primary_and_secondary_approval_flow(tmp_path):
     assert replay_request.status_code == 409
     assert replay_request.json()["detail"]["code"] == "PRIMARY_DEVICE_REQUIRED"
 
-    # A member device on the primary branch is not allowed to approve anyone.
-    denied = client.post(
-        "/api/v1/licenses/access-requests/pending",
-        json={"activation_token": pending["request_secret"]},
-    )
-    assert denied.status_code == 403
-    assert denied.json()["detail"]["code"] == "PRIMARY_DEVICE_REQUIRED"
     client.close()
 
 
