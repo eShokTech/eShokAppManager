@@ -417,11 +417,11 @@ class EnterpriseLicenseService:
             device_metadata,
         )
         approval_pin_hash = None
-            if approval_pin:
-                try:
-                    approval_pin_hash = hash_pin(approval_pin)
-                except ValueError as exc:
-                    raise LicenseAuthorityError(422, "INVALID_APPROVAL_PIN", str(exc)) from exc
+        if approval_pin:
+            try:
+                approval_pin_hash = hash_pin(approval_pin)
+            except ValueError as exc:
+                raise LicenseAuthorityError(422, "INVALID_APPROVAL_PIN", str(exc)) from exc
         label = device_label.strip()[:120] or "Dispositivo principal"
         name = branch_name.strip()[:120] or "Sucursal principal"
         if not installation_id or len(installation_id) > 128:
