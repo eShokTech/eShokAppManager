@@ -837,3 +837,144 @@ def test_primary_biometric_approval_is_bound_to_request_and_decision(tmp_path):
     assert replay.status_code == 401
     assert replay.json()["detail"]["code"] == "INVALID_BIOMETRIC_APPROVAL"
     client.close()
+
+def test_primary_device_requires_paid_admin_release_before_rebinding(tmp_path):
+    client, _settings = _setup(tmp_path)
+    _headers, issued = _issue(client, branch_limit=2, devices_per_branch=2)
+
+    primary_identity = _device_proof(
+        client, "primary-paid-release-old", "primary_activation"
+    )
+    primary = client.post(
+        "/api/v1/licenses/activate-primary",
+        json={
+            "product_code": "eshokfix",
+            "license_key": issued["license_key"],
+            "installation_id": "primary-paid-release-old",
+            "device_label": "Principal anterior",
+            "branch_name": "Sucursal principal",
+            "device_public_key": primary_identity["device_public_key"],
+            "device_challenge_id": primary_identity["device_challenge_id"],
+            "device_signature": primary_identity["device_signature"],
+            "device_metadata": primary_identity["device_metadata"],
+            "approval_pin": "482951",
+        },
+    )
+    assert primary.status_code == 200, primary.text
+    primary_data = primary.json()
+    device_id = primary_data["lease"]["payload"]["device_id"]
+    license_id = issued["id"]
+    assert primary_data["lease"]["payload"]["device_role"] == "primary"
+
+    # Customer-side recovery and ordinary revoke must never move the root seat.
+    replacement_identity = _device_proof(
+        client, "primary-paid-release-new", "primary_activation"
+    )
+    recovery = client.post(
+        "/api/v1/licenses/activate-primary",
+        json={
+            "product_code": "eshokfix",
+            "license_key": issued["license_key"],
+            "installation_id": "primary-paid-release-new",
+            "device_label": "Principal nuevo",
+            "branch_name": "Sucursal principal",
+            "recover_existing": True,
+            "device_public_key": replacement_identity["device_public_key"],
+            "device_challenge_id": replacement_identity["device_challenge_id"],
+            "device_signature": replacement_identity["device_signature"],
+            "device_metadata": replacement_identity["device_metadata"],
+            "approval_pin": "482951",
+        },
+    )
+    assert recovery.status_code == 409
+    assert recovery.json()["detail"]["code"] == "PRIMARY_DEVICE_RELEASE_REQUIRED"
+
+    ordinary_revoke = client.post(
+        f"/api/v1/licenses/{license_id}/devices/{device_id}/revoke",
+        json={"reason": "Intento de liberación"},
+    )
+    assert ordinary_revoke.status_code == 409
+    assert ordinary_revoke.json()["detail"]["code"] == (
+        "PRIMARY_DEVICE_RELEASE_PAYMENT_REQUIRED"
+    )
+
+    missing_payment = client.post(
+        f"/api/v1/licenses/{license_id}/devices/{device_id}/release-primary",
+        json={
+            "payment_confirmed": False,
+            "payment_reference": "RECIBO-001",
+            "reason": "Cambio de teléfono",
+            "pin": "123456",
+        },
+    )
+    assert missing_payment.status_code == 422
+
+    wrong_pin = client.post(
+        f"/api/v1/licenses/{license_id}/devices/{device_id}/release-primary",
+        json={
+            "payment_confirmed": True,
+            "payment_reference": "RECIBO-001",
+            "reason": "Cambio de teléfono",
+            "pin": "000000",
+        },
+    )
+    assert wrong_pin.status_code == 401
+
+    released = client.post(
+        f"/api/v1/licenses/{license_id}/devices/{device_id}/release-primary",
+        json={
+            "payment_confirmed": True,
+            "payment_reference": "RECIBO-001",
+            "reason": "Cambio de teléfono autorizado",
+            "pin": "123456",
+        },
+    )
+    assert released.status_code == 200, released.text
+    assert released.json()["status"] == "released"
+    assert released.json()["payment_reference"] == "RECIBO-001"
+
+    old_token = client.post(
+        "/api/v1/licenses/verify",
+        json={
+            "activation_token": primary_data["activation_token"],
+            "installation_id": "primary-paid-release-old",
+        },
+    )
+    assert old_token.status_code == 401
+
+    new_identity = _device_proof(
+        client, "primary-paid-release-new", "primary_activation"
+    )
+    rebound = client.post(
+        "/api/v1/licenses/activate-primary",
+        json={
+            "product_code": "eshokfix",
+            "license_key": issued["license_key"],
+            "installation_id": "primary-paid-release-new",
+            "device_label": "Principal nuevo",
+            "branch_name": "Sucursal principal",
+            "device_public_key": new_identity["device_public_key"],
+            "device_challenge_id": new_identity["device_challenge_id"],
+            "device_signature": new_identity["device_signature"],
+            "device_metadata": new_identity["device_metadata"],
+            "approval_pin": "482951",
+        },
+    )
+    assert rebound.status_code == 200, rebound.text
+    assert rebound.json()["lease"]["payload"]["device_role"] == "primary"
+    assert (
+        rebound.json()["lease"]["payload"]["device_fingerprint"]
+        == new_identity["device_fingerprint"]
+    )
+
+    with database(_settings.database_path) as connection:
+        release_rows = connection.execute(
+            """SELECT payment_reference, reason, released_by
+               FROM enterprise_primary_device_releases
+               WHERE license_id = ?""",
+            (license_id,),
+        ).fetchall()
+    assert len(release_rows) == 1
+    assert release_rows[0]["payment_reference"] == "RECIBO-001"
+    assert release_rows[0]["released_by"] == "owner"
+    client.close()
