@@ -186,6 +186,35 @@ class LicenseManagerPage(QWidget):
                 color: #8C8298;
                 font-size: 10px;
             }
+            QFrame#metricCard, QFrame#internalPageHeader {
+                background: #FFFFFF;
+                border: 1px solid #E8E2EF;
+                border-radius: 14px;
+            }
+            QLabel#sectionTitle {
+                color: #30253E;
+                font-size: 15px;
+                font-weight: 800;
+            }
+            QPushButton#backButton {
+                background: #F1ECF8;
+                color: #60429E;
+                border: 1px solid #E4DCF0;
+                border-radius: 9px;
+                padding: 9px 13px;
+                font-weight: 750;
+            }
+            QPushButton#backButton:hover { background: #E8E0F3; }
+            QTableWidget {
+                background: #FFFFFF;
+                alternate-background-color: #FAF8FC;
+                border: 1px solid #E8E2EF;
+                border-radius: 10px;
+                gridline-color: #F0ECF4;
+                selection-background-color: #E8E0F3;
+                selection-color: #30253E;
+            }
+            QTableWidget::item { padding: 7px; }
             QTableWidget#licenseTable {
                 background: #FFFFFF;
                 alternate-background-color: #F8F6FB;
