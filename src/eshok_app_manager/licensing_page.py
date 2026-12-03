@@ -1442,11 +1442,7 @@ class LicenseManagerPage(QWidget):
             selected_device is not None and selected_device.get("revoked_at") is None
         )
         is_primary_device = bool(
-            device_active
-            and (
-                selected_device.get("is_primary_device")
-                or (branch and branch.get("role") == "primary")
-            )
+            device_active and selected_device.get("is_primary_device")
         )
         self.revoke_device_button.setEnabled(device_active and not is_primary_device)
         self.release_primary_device_button.setEnabled(
@@ -1494,16 +1490,7 @@ class LicenseManagerPage(QWidget):
             ),
             None,
         )
-        branch_item = self.branch_table.item(branch_row, 0)
-        branch_id = branch_item.data(Qt.ItemDataRole.UserRole) if branch_item else None
-        selected_branch = next(
-            (item for item in self.enterprise_branches if item.get("id") == branch_id),
-            None,
-        )
-        if selected_device and (
-            selected_device.get("is_primary_device")
-            or (selected_branch and selected_branch.get("role") == "primary")
-        ):
+        if selected_device and selected_device.get("is_primary_device"):
             self._set_feedback(
                 "El principal requiere el procedimiento de liberación con pago y PIN administrativo.",
                 error=True,
@@ -1539,10 +1526,7 @@ class LicenseManagerPage(QWidget):
         if (
             device is None
             or device.get("revoked_at") is not None
-            or not (
-                device.get("is_primary_device")
-                or (branch and branch.get("role") == "primary")
-            )
+            or not device.get("is_primary_device")
         ):
             self._set_feedback(
                 "Selecciona el dispositivo principal activo para liberar esta plaza.",
