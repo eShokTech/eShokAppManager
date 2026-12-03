@@ -197,6 +197,13 @@ def test_license_details_show_and_copy_license_id_for_existing_licenses(
 
         assert QApplication.clipboard().text() == existing_license_id
         assert page.feedback_label.text() == "ID de licencia copiado al portapapeles."
+        page.begin_inline_action(
+            "device", "device-001", "Teléfono de prueba",
+            "Indica el motivo para liberar este dispositivo.",
+        )
+        assert page.license_views.currentWidget() is page.inline_action_page
+        page.show_previous_license_view()
+        assert page.license_views.currentWidget() is page.details_page
         page.show_license_list()
         assert page.license_views.currentWidget() is page.license_list_page
         assert page.license_table.rowCount() == 2
