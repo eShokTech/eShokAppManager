@@ -567,10 +567,16 @@ class LicenseManagerPage(QWidget):
         self.enterprise_branches: list[dict[str, Any]] = []
         self.current_license_id: str | None = None
         self.enterprise_management_panel = QFrame()
-        enterprise_layout = QVBoxLayout(self.enterprise_management_panel)
+        enterprise_layout = QGridLayout(self.enterprise_management_panel)
         enterprise_layout.setContentsMargins(0, 10, 0, 0)
-        enterprise_layout.setSpacing(8)
-        enterprise_layout.addWidget(QLabel("Sucursales de esta empresa"))
+        enterprise_layout.setHorizontalSpacing(12)
+        enterprise_layout.setVerticalSpacing(7)
+        branch_heading = QLabel("Sucursales de esta empresa")
+        device_heading = QLabel("Dispositivos de la sucursal seleccionada")
+        branch_heading.setObjectName("sectionTitle")
+        device_heading.setObjectName("sectionTitle")
+        enterprise_layout.addWidget(branch_heading, 0, 0)
+        enterprise_layout.addWidget(device_heading, 0, 1)
         self.branch_table = QTableWidget(0, 4)
         self.branch_table.setHorizontalHeaderLabels(
             ["Sucursal", "Código", "Estado", "Dispositivos"]
@@ -580,11 +586,10 @@ class LicenseManagerPage(QWidget):
         self.branch_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.branch_table.verticalHeader().setVisible(False)
         self.branch_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        self.branch_table.setMaximumHeight(160)
-        self.branch_table.setMinimumHeight(52)
+        self.branch_table.setMinimumHeight(150)
+        self.branch_table.setMaximumHeight(210)
         self.branch_table.itemSelectionChanged.connect(self.populate_enterprise_devices)
-        enterprise_layout.addWidget(self.branch_table)
-        enterprise_layout.addWidget(QLabel("Dispositivos registrados en la sucursal seleccionada"))
+        enterprise_layout.addWidget(self.branch_table, 1, 0)
         self.device_table = QTableWidget(0, 5)
         self.device_table.setHorizontalHeaderLabels(
             ["Dispositivo", "Estado", "Activado", "Última validación", "ID"]
@@ -594,10 +599,11 @@ class LicenseManagerPage(QWidget):
         self.device_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.device_table.verticalHeader().setVisible(False)
         self.device_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        self.device_table.setMaximumHeight(170)
-        self.device_table.setMinimumHeight(52)
+        self.device_table.setColumnHidden(4, True)
+        self.device_table.setMinimumHeight(150)
+        self.device_table.setMaximumHeight(210)
         self.device_table.itemSelectionChanged.connect(self.update_enterprise_action_state)
-        enterprise_layout.addWidget(self.device_table)
+        enterprise_layout.addWidget(self.device_table, 1, 1)
         enterprise_actions = QHBoxLayout()
         self.revoke_branch_button = QPushButton("Liberar sucursal secundaria")
         self.revoke_branch_button.clicked.connect(self.revoke_selected_enterprise_branch)
@@ -606,7 +612,7 @@ class LicenseManagerPage(QWidget):
         enterprise_actions.addWidget(self.revoke_branch_button)
         enterprise_actions.addWidget(self.revoke_device_button)
         enterprise_actions.addStretch(1)
-        enterprise_layout.addLayout(enterprise_actions)
+        enterprise_layout.addLayout(enterprise_actions, 2, 0, 1, 2)
         details_layout.addWidget(self.enterprise_management_panel)
         self.enterprise_management_panel.hide()
 
@@ -1281,9 +1287,6 @@ class LicenseManagerPage(QWidget):
         else:
             self.device_table.setRowCount(0)
         self.populate_enterprise_devices()
-        self.branch_table.setFixedHeight(
-            max(52, min(160, 30 + self.branch_table.rowCount() * 28))
-        )
         self.details_panel.show()
         self.renew_panel.hide()
         self.revoke_panel.hide()
@@ -1321,9 +1324,6 @@ class LicenseManagerPage(QWidget):
                     item.setToolTip(value)
                 self.device_table.setItem(row, column, item)
         self.device_table.blockSignals(False)
-        self.device_table.setFixedHeight(
-            max(52, min(170, 30 + self.device_table.rowCount() * 28))
-        )
         self.update_enterprise_action_state()
 
     def update_enterprise_action_state(self) -> None:
