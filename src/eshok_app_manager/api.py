@@ -796,6 +796,7 @@ def create_app(
                 payload.device_challenge_id,
                 payload.device_signature,
                 payload.device_metadata,
+                require_device_proof=True,
             )
         except LicenseAuthorityError as exc:
             raise authority_error(exc) from exc
