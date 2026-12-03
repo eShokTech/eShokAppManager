@@ -582,6 +582,7 @@ class EnterpriseLicenseService:
                         "activated_at": now,
                         "last_validated_at": now,
                         "revoked_at": None,
+                        "is_primary_device": 1,
                     }
                     self.authority._event(
                         connection,
@@ -882,6 +883,40 @@ class EnterpriseLicenseService:
                 "device_metadata": metadata,
             })
         return result
+
+    def list_approvable_branches(self, activation_token: str) -> list[dict[str, Any]]:
+        """Return active branches and live capacity to the root primary device."""
+        now = iso(utc_now())
+        with database(self.database_path) as connection:
+            primary = self._primary_device_for_token(connection, activation_token)
+            rows = connection.execute(
+                """SELECT b.id, b.branch_code, b.name, b.role, b.status,
+                          (SELECT COUNT(*) FROM license_devices d
+                           WHERE d.branch_id = b.id AND d.revoked_at IS NULL)
+                              AS active_devices,
+                          (SELECT COUNT(*) FROM license_access_requests r
+                           WHERE r.branch_id = b.id AND r.status = 'pending'
+                             AND r.expires_at > ?)
+                              AS pending_requests
+                   FROM license_branches b
+                   WHERE b.license_id = ? AND b.status = 'active'
+                   ORDER BY CASE b.role WHEN 'primary' THEN 0 ELSE 1 END,
+                            b.created_at""",
+                (now, primary["license_id"]),
+            ).fetchall()
+        return [
+            {
+                **dict(row),
+                "device_limit": int(primary["devices_per_branch"]),
+                "available_seats": max(
+                    0,
+                    int(primary["devices_per_branch"])
+                    - int(row["active_devices"])
+                    - int(row["pending_requests"]),
+                ),
+            }
+            for row in rows
+        ]
 
     def _verify_primary_approval_pin(
         self,
