@@ -190,12 +190,16 @@ def test_license_details_show_and_copy_license_id_for_existing_licenses(
 
         assert page.detail_labels["license_id"].text() == existing_license_id
         assert not page.details_panel.isHidden()
+        assert page.license_views.currentWidget() is page.details_page
         assert page.copy_license_id_button.isEnabled()
 
         page.copy_license_id_button.click()
 
         assert QApplication.clipboard().text() == existing_license_id
         assert page.feedback_label.text() == "ID de licencia copiado al portapapeles."
+        page.show_license_list()
+        assert page.license_views.currentWidget() is page.license_list_page
+        assert page.license_table.rowCount() == 2
     finally:
         page.close()
 
@@ -240,6 +244,7 @@ def test_existing_license_can_rotate_its_customer_key_in_the_same_screen(
 
         page.show_reissue_key_form()
         assert not page.reissue_panel.isHidden()
+        assert page.license_views.currentWidget() is page.reissue_page
 
         page.reissue_confirm_button.click()
 
@@ -249,6 +254,7 @@ def test_existing_license_can_rotate_its_customer_key_in_the_same_screen(
         )
         assert page.activation_code_input.text() == f"ESHK-{new_key}"
         assert not page.activation_panel.isHidden()
+        assert page.license_views.currentWidget() is page.activation_page
         assert page.reissue_panel.isHidden()
         assert "clave anterior quedó invalidada" in page.feedback_label.text()
     finally:
