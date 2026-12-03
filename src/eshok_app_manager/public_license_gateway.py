@@ -230,7 +230,10 @@ def create_public_license_app(
         payload: EnterprisePendingRequestsRequest,
     ) -> dict[str, object]:
         try:
-            return {"requests": enterprise.list_pending_access_requests(payload.activation_token)}
+            return {
+                "requests": enterprise.list_pending_access_requests(payload.activation_token),
+                "branches": enterprise.list_approvable_branches(payload.activation_token),
+            }
         except LicenseAuthorityError as exc:
             raise raise_authority_error(exc) from exc
 
@@ -241,7 +244,10 @@ def create_public_license_app(
     ) -> dict[str, object]:
         try:
             return enterprise.approve_device_access(
-                payload.activation_token, request_id, payload.approval_pin
+                payload.activation_token,
+                request_id,
+                payload.approval_pin,
+                payload.target_branch_id,
             )
         except LicenseAuthorityError as exc:
             raise raise_authority_error(exc) from exc
@@ -318,17 +324,24 @@ def create_public_license_app(
                 return
 
             pending = enterprise.list_pending_access_requests(activation_token)
-            snapshot = json.dumps(pending, ensure_ascii=False, sort_keys=True)
+            branches = enterprise.list_approvable_branches(activation_token)
+            snapshot = json.dumps(
+                {"requests": pending, "branches": branches},
+                ensure_ascii=False,
+                sort_keys=True,
+            )
             await websocket.send_json({
                 "type": "ready",
                 "requests": pending,
+                "branches": branches,
             })
 
             while True:
                 await asyncio.sleep(2)
                 pending = enterprise.list_pending_access_requests(activation_token)
+                branches = enterprise.list_approvable_branches(activation_token)
                 current_snapshot = json.dumps(
-                    pending,
+                    {"requests": pending, "branches": branches},
                     ensure_ascii=False,
                     sort_keys=True,
                 )
@@ -337,6 +350,7 @@ def create_public_license_app(
                     await websocket.send_json({
                         "type": "access_requests_changed",
                         "requests": pending,
+                        "branches": branches,
                     })
         except WebSocketDisconnect:
             return
