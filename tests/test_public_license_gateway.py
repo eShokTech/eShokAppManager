@@ -11,7 +11,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from fastapi.testclient import TestClient
 
 from eshok_app_manager.config import Settings
-from eshok_app_manager.database import initialize
+from eshok_app_manager.database import database, initialize
 from eshok_app_manager.key_store import Ed25519KeyStore
 from eshok_app_manager.licensing import LicenseAuthority, canonical_document
 from eshok_app_manager.public_license_gateway import (
@@ -225,6 +225,38 @@ def test_public_gateway_exposes_enterprise_client_flow_but_not_admin_controls(tm
         )
         assert verified.status_code == 200, verified.text
         assert _verify_lease(verified.json()["lease"], key_data["public_key"])
+
+        # A fingerprint-bound device must still prove possession of its key.
+        unproven_bound_validation = client.post(
+            "/api/v1/licenses/verify",
+            json={
+                "activation_token": secondary_data["activation_token"],
+                "installation_id": "remote-secondary-001",
+            },
+        )
+        assert unproven_bound_validation.status_code == 422
+        assert unproven_bound_validation.json()["detail"]["code"] == (
+            "DEVICE_PROOF_REQUIRED"
+        )
+
+        # Simulate a pre-identity installation carried forward by the additive migration.
+        with database(settings.database_path) as connection:
+            connection.execute(
+                """UPDATE license_devices
+                   SET device_public_key = NULL, device_fingerprint = NULL,
+                       device_metadata_json = '{}'
+                   WHERE id = ?""",
+                (secondary_lease["payload"]["device_id"],),
+            )
+        legacy_verified = client.post(
+            "/api/v1/licenses/verify",
+            json={
+                "activation_token": secondary_data["activation_token"],
+                "installation_id": "remote-secondary-001",
+            },
+        )
+        assert legacy_verified.status_code == 200, legacy_verified.text
+        assert _verify_lease(legacy_verified.json()["lease"], key_data["public_key"])
 
         legacy_join = client.post(
             "/api/v1/licenses/join",
