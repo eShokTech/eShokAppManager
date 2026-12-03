@@ -1631,8 +1631,9 @@ class EnterpriseLicenseService:
                 devices = connection.execute(
                     """SELECT id, installation_id, device_label, activated_at,
                               last_validated_at, revoked_at, device_fingerprint,
-                              device_metadata_json
-                       FROM license_devices WHERE branch_id = ? ORDER BY activated_at""",
+                              device_metadata_json, is_primary_device
+                       FROM license_devices WHERE branch_id = ?
+                       ORDER BY is_primary_device DESC, activated_at, id""",
                     (branch["id"],),
                 ).fetchall()
                 invitations = connection.execute(
