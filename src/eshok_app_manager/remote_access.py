@@ -256,6 +256,11 @@ def _tailscale_self_dns(executable: Path, *, runner=subprocess.run) -> str | Non
         payload = json.loads(result.stdout)
     except (TypeError, json.JSONDecodeError):
         return None
+    if isinstance(payload, dict) and payload.get("BackendState") not in (None, "Running"):
+        raise RemoteAccessError(
+            "Tailscale está instalado, pero este equipo no aparece conectado. "
+            "Abre Tailscale, inicia sesión y vuelve a comprobar."
+        )
     self_data = payload.get("Self") if isinstance(payload, dict) else None
     if not isinstance(self_data, dict):
         return None
@@ -372,10 +377,11 @@ def configure_tailscale_funnel(
             "Tailscale no pudo confirmar el estado de Funnel."
             + (f" Detalle: {detail}" if detail else "")
         )
-    if str(TAILSCALE_FUNNEL_TARGET_PORT) not in status_text:
+    expected_origin = f"http://127.0.0.1:{TAILSCALE_FUNNEL_TARGET_PORT}"
+    if expected_origin not in status_text:
         raise RemoteAccessError(
-            "Tailscale Funnel no confirma que la ruta pública apunte al gateway "
-            f"local del puerto {TAILSCALE_FUNNEL_TARGET_PORT}."
+            "Tailscale Funnel no confirma que la URL pública apunte exactamente "
+            f"al gateway restringido {expected_origin}."
         )
 
     public_url = _funnel_url_from_output(status_text)
@@ -392,7 +398,16 @@ def tailscale_funnel_status(
     runner=subprocess.run,
 ) -> dict[str, object]:
     """Return a safe status document for the desktop settings page."""
-    saved_url = read_tailscale_funnel_url(data_directory)
+    try:
+        saved_url = read_tailscale_funnel_url(data_directory)
+    except RemoteAccessError as exc:
+        return {
+            "installed": False,
+            "configured": False,
+            "online": False,
+            "public_url": None,
+            "message": str(exc),
+        }
     try:
         executable = resolve_tailscale(tailscale_path)
     except RemoteAccessError as exc:
@@ -419,7 +434,7 @@ def tailscale_funnel_status(
         discovered_url = _funnel_url_from_output(output)
         online = (
             status.returncode == 0
-            and str(TAILSCALE_FUNNEL_TARGET_PORT) in output
+            and f"http://127.0.0.1:{TAILSCALE_FUNNEL_TARGET_PORT}" in output
             and discovered_url is not None
         )
         return {
