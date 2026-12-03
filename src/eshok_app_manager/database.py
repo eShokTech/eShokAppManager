@@ -259,6 +259,7 @@ def initialize(path: Path) -> None:
             "approval_pin_hash": "TEXT",
             "approval_pin_failed_attempts": "INTEGER NOT NULL DEFAULT 0",
             "approval_pin_locked_until": "TEXT",
+            "is_primary_device": "INTEGER NOT NULL DEFAULT 0",
         }
         for column, definition in device_migrations.items():
             if column not in device_columns:
@@ -266,6 +267,26 @@ def initialize(path: Path) -> None:
                     f"ALTER TABLE license_devices ADD COLUMN {column} {definition}"
                 )
         connection.executescript(ENTERPRISE_LICENSE_SCHEMA)
+        # Preserve the single root authorizer for licenses created before the
+        # device-role column existed. Existing secondary devices remain members.
+        connection.execute(
+            """UPDATE license_devices SET is_primary_device = 1
+               WHERE id IN (
+                   SELECT d.id
+                   FROM license_devices d
+                   JOIN license_branches b ON b.id = d.branch_id
+                   WHERE b.role = 'primary' AND d.revoked_at IS NULL
+                     AND NOT EXISTS (
+                         SELECT 1 FROM license_devices earlier
+                         WHERE earlier.branch_id = d.branch_id
+                           AND earlier.revoked_at IS NULL
+                           AND (
+                               earlier.activated_at < d.activated_at
+                               OR (earlier.activated_at = d.activated_at AND earlier.id < d.id)
+                           )
+                     )
+               )"""
+        )
 
         applied_at = datetime.now(UTC).isoformat()
         connection.execute(
