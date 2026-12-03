@@ -24,10 +24,19 @@ def find_cloudflared(data_dir: Path) -> str | None:
     """Find cloudflared independently of the interactive user's PATH."""
     candidates = [
         data_dir / "bin" / "cloudflared.exe",
-        Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "cloudflared" / "cloudflared.exe",
-        Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Cloudflare" / "cloudflared.exe",
-        Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "cloudflared" / "cloudflared.exe",
-        Path(os.environ.get("ProgramData", r"C:\ProgramData")) / "chocolatey" / "bin" / "cloudflared.exe",
+        Path(os.environ.get("ProgramFiles", r"C:\Program Files"))
+        / "cloudflared"
+        / "cloudflared.exe",
+        Path(os.environ.get("ProgramFiles", r"C:\Program Files"))
+        / "Cloudflare"
+        / "cloudflared.exe",
+        Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"))
+        / "cloudflared"
+        / "cloudflared.exe",
+        Path(os.environ.get("ProgramData", r"C:\ProgramData"))
+        / "chocolatey"
+        / "bin"
+        / "cloudflared.exe",
     ]
     for candidate in candidates:
         if candidate.is_file():
