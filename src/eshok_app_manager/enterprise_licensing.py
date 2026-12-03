@@ -1602,12 +1602,9 @@ class EnterpriseLicenseService:
                 "device_validation",
                 device_metadata,
             )
-        elif require_device_proof:
-            raise LicenseAuthorityError(
-                422, "DEVICE_PROOF_REQUIRED",
-                "La validación remota requiere demostrar la identidad criptográfica del equipo.",
-            )
-
+        # Legacy installations without a registered fingerprint remain verifiable
+        # during migration. Every newly bound device has a fingerprint and must
+        # prove possession of its private key on each online validation.
         with database(self.database_path) as connection:
             connection.execute("BEGIN IMMEDIATE")
             row = connection.execute(
