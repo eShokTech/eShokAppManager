@@ -928,6 +928,18 @@ class LicenseManagerPage(QWidget):
             None,
         )
 
+    def show_license_list(self) -> None:
+        """Return to the persistent license list without opening another window."""
+        for panel in (
+            self.issue_panel, self.activation_panel, self.details_panel,
+            self.reissue_panel, self.inline_action_panel, self.renew_panel,
+            self.revoke_panel,
+        ):
+            panel.hide()
+        self.issue_toggle_button.setText("Generar licencia")
+        self.tabs.setCurrentIndex(0)
+        self.license_views.setCurrentWidget(self.license_list_page)
+
     def update_action_state(self) -> None:
         selected = self.selected_license()
         enabled = selected is not None
@@ -947,7 +959,7 @@ class LicenseManagerPage(QWidget):
             self.revoke_panel.hide()
 
     def toggle_issue_form(self) -> None:
-        visible = not self.issue_panel.isVisible()
+        visible = self.license_views.currentWidget() is not self.issue_page
         if visible and not any(
             product.get("status") == "active" for product in self.products
         ):
@@ -957,15 +969,15 @@ class LicenseManagerPage(QWidget):
                 error=True,
             )
             return
-        self.issue_panel.setVisible(visible)
-        if not visible:
+        if visible:
+            self.issue_panel.show()
+            self.license_views.setCurrentWidget(self.issue_page)
+        else:
+            self.show_license_list()
             self.issue_subject_input.clear()
             self.issue_permissions_input.setText("use,updates")
             self.issue_sale_note_input.clear()
             self.issue_payment_confirmed_input.setChecked(False)
-        self.issue_toggle_button.setText(
-            "Ocultar formulario" if visible else "Nueva licencia"
-        )
 
     def create_product(self) -> None:
         code = self.product_code_input.text().strip()
@@ -1083,6 +1095,7 @@ class LicenseManagerPage(QWidget):
             self.activation_code_input.setText(activation_code)
             self.activation_copy_status.clear()
             self.activation_panel.show()
+            self.license_views.setCurrentWidget(self.activation_page)
             self._set_feedback(
                 "Licencia emitida. La clave quedó resguardada cifrada en App Manager. Copia y entrégala al cliente."
             )
@@ -1105,6 +1118,8 @@ class LicenseManagerPage(QWidget):
         self.activation_code_input.clear()
         self.activation_copy_status.clear()
         self.activation_panel.hide()
+        if self.license_views.currentWidget() is self.activation_page:
+            self.license_views.setCurrentWidget(self.license_list_page)
 
     def show_license_details(self) -> None:
         selected = self.selected_license()
@@ -1229,6 +1244,7 @@ class LicenseManagerPage(QWidget):
         self.details_panel.show()
         self.renew_panel.hide()
         self.revoke_panel.hide()
+        self.license_views.setCurrentWidget(self.details_page)
         self._set_feedback("Detalles de licencia cargados.")
 
     def populate_enterprise_devices(self) -> None:
