@@ -304,6 +304,14 @@ class EnterpriseLicenseService:
                 license_expiry = license_expiry.replace(tzinfo=UTC)
             lease_expiry = min(lease_expiry, license_expiry.astimezone(UTC))
         pair = self.authority._key_pair()
+        raw_metadata = device.get("device_metadata_json")
+        if isinstance(raw_metadata, str):
+            try:
+                device_metadata = json.loads(raw_metadata)
+            except json.JSONDecodeError:
+                device_metadata = {}
+        else:
+            device_metadata = raw_metadata if isinstance(raw_metadata, dict) else {}
         payload = {
             "schema_version": 1,
             "document_type": "eshok_enterprise_device_lease",
@@ -317,8 +325,11 @@ class EnterpriseLicenseService:
             "branch_role": branch["role"],
             "device_id": device["id"],
             "device_label": device.get("device_label") or "Dispositivo",
-            "device_fingerprint": device["installation_id"],
+            "device_fingerprint": (
+                device.get("device_fingerprint") or device["installation_id"]
+            ),
             "installation_id": device["installation_id"],
+            "device_metadata": device_metadata,
             "branch_limit": int(license_row["branch_limit"]),
             "devices_per_branch": int(license_row["devices_per_branch"]),
             "license_expires_at": license_row.get("expires_at"),
