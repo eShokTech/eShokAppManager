@@ -4,14 +4,21 @@ import filecmp
 import importlib
 import os
 import shutil
+import subprocess
 import sys
 import sysconfig
+import threading
 import winreg
 from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 
 from .config import Settings
+from .remote_access import (
+    RemoteTunnelConfig,
+    read_remote_tunnel_configuration,
+    read_tailscale_funnel_url,
+)
 
 _DLL_DIRECTORY_HANDLES: list[object] = []
 SERVICE_PARAMETERS_KEY = (
@@ -260,12 +267,101 @@ class EShokAppManagerService(win32serviceutil.ServiceFramework):
         super().__init__(args)
         self.stop_event = win32event.CreateEvent(None, 0, 0, None)
         self.server: uvicorn.Server | None = None
+        self.remote_server: uvicorn.Server | None = None
+        self.remote_thread: threading.Thread | None = None
+        self.tunnel_process: subprocess.Popen | None = None
+        self.tunnel_thread: threading.Thread | None = None
+        self.tunnel_stop = threading.Event()
 
     def SvcStop(self):
         self.ReportServiceStatus(win32service.SERVICE_STOP_PENDING)
-        if self.server:
-            self.server.should_exit = True
+        server = getattr(self, "server", None)
+        if server is not None:
+            server.should_exit = True
+        remote_server = getattr(self, "remote_server", None)
+        if remote_server is not None:
+            remote_server.should_exit = True
+        tunnel_stop = getattr(self, "tunnel_stop", None)
+        if tunnel_stop is not None:
+            tunnel_stop.set()
+        tunnel_process = getattr(self, "tunnel_process", None)
+        if tunnel_process is not None and tunnel_process.poll() is None:
+            try:
+                tunnel_process.terminate()
+            except OSError:
+                pass
         win32event.SetEvent(self.stop_event)
+
+    def _start_tunnel_supervisor(
+        self,
+        remote: RemoteTunnelConfig,
+        data_directory: Path,
+    ) -> None:
+        log_directory = data_directory / "logs"
+        log_directory.mkdir(parents=True, exist_ok=True)
+        log_path = log_directory / "cloudflared.log"
+
+        def supervise() -> None:
+            while not self.tunnel_stop.is_set():
+                process = None
+                try:
+                    with log_path.open("a", encoding="utf-8") as log:
+                        creation_flags = (
+                            getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                            if sys.platform == "win32"
+                            else 0
+                        )
+                        tunnel_environment = os.environ.copy()
+                        tunnel_environment["TUNNEL_TOKEN"] = remote.token
+                        process = subprocess.Popen(
+                            [
+                                str(remote.cloudflared_path),
+                                "tunnel",
+                                "--no-autoupdate",
+                                "run",
+                            ],
+                            stdin=subprocess.DEVNULL,
+                            stdout=log,
+                            stderr=subprocess.STDOUT,
+                            cwd=str(data_directory),
+                            env=tunnel_environment,
+                            creationflags=creation_flags,
+                        )
+                        self.tunnel_process = process
+                        servicemanager.LogInfoMsg(
+                            "eShok App Manager: conector Cloudflare iniciado; "
+                            f"URL={remote.public_url}"
+                        )
+                        while process.poll() is None and not self.tunnel_stop.wait(2):
+                            pass
+                        if self.tunnel_stop.is_set() and process.poll() is None:
+                            process.terminate()
+                            try:
+                                process.wait(timeout=10)
+                            except subprocess.TimeoutExpired:
+                                process.kill()
+                                process.wait(timeout=5)
+                        elif process.returncode not in (None, 0):
+                            servicemanager.LogErrorMsg(
+                                "eShok App Manager: cloudflared terminó con código "
+                                f"{process.returncode}; se reintentará automáticamente."
+                            )
+                except OSError as exc:
+                    servicemanager.LogErrorMsg(
+                        f"eShok App Manager: no se pudo iniciar cloudflared: {exc!r}"
+                    )
+                finally:
+                    if self.tunnel_process is process:
+                        self.tunnel_process = None
+                if not self.tunnel_stop.is_set():
+                    self.tunnel_stop.wait(10)
+
+        self.tunnel_thread = threading.Thread(
+            target=supervise,
+            name="eShok-AppManager-Cloudflare-Tunnel",
+            daemon=True,
+        )
+        self.tunnel_thread.start()
 
     def SvcDoRun(self):
         try:
@@ -310,11 +406,91 @@ class EShokAppManagerService(win32serviceutil.ServiceFramework):
             )
             self.server = ServiceUvicornServer(config)
 
+            remote = read_remote_tunnel_configuration()
+            tailscale_public_url = read_tailscale_funnel_url(settings.data_dir)
+            public_url_file = settings.data_dir / "public_license_gateway_url.txt"
+
+            if tailscale_public_url is not None:
+                # Prefer the new no-domain Tailscale mode if an older Cloudflare
+                # configuration is still present on this PC.
+                public_url = tailscale_public_url
+                public_url_file.parent.mkdir(parents=True, exist_ok=True)
+                public_url_file.write_text(public_url, encoding="utf-8")
+            elif remote is not None:
+                # Keep compatibility with an existing named Cloudflare Tunnel.
+                # Its GitHub token is protected separately with machine DPAPI.
+                settings = replace(settings, github_token=remote.github_token)
+                public_url = remote.public_url
+                public_url_file.parent.mkdir(parents=True, exist_ok=True)
+                public_url_file.write_text(public_url, encoding="utf-8")
+                self._start_tunnel_supervisor(remote, settings.data_dir)
+            else:
+                public_url = None
+                # Do not advertise an expired or disabled URL in invitations.
+                public_url_file.unlink(missing_ok=True)
+
+            # Always keep this deliberately restricted gateway bound to loopback.
+            # It is harmless while no Funnel/Tunnel is configured and means that
+            # enabling remote access from the desktop takes effect immediately,
+            # without restarting the Windows service.
+            from .public_license_gateway import (
+                PUBLIC_GATEWAY_HOST,
+                PUBLIC_GATEWAY_PORT,
+                create_public_license_app,
+            )
+
+            public_config = uvicorn.Config(
+                create_public_license_app(settings),
+                host=PUBLIC_GATEWAY_HOST,
+                port=PUBLIC_GATEWAY_PORT,
+                log_level="warning",
+                log_config=None,
+                access_log=False,
+                loop=(
+                    "asyncio:SelectorEventLoop"
+                    if sys.platform == "win32"
+                    else "auto"
+                ),
+            )
+            self.remote_server = ServiceUvicornServer(public_config)
+            self.remote_thread = threading.Thread(
+                target=self.remote_server.run,
+                name="eShok-AppManager-Public-Gateway",
+                daemon=True,
+            )
+            self.remote_thread.start()
+
+            if public_url is not None:
+                servicemanager.LogInfoMsg(
+                    "eShok App Manager: gateway remoto activo en "
+                    f"{public_url}; sin ADB ni ventana interactiva."
+                )
+            else:
+                servicemanager.LogInfoMsg(
+                    "eShok App Manager: gateway restringido activo solo en loopback; "
+                    "sin URL pública configurada."
+                )
+
             self.ReportServiceStatus(win32service.SERVICE_RUNNING)
             servicemanager.LogInfoMsg(
                 f"eShok App Manager: servicio iniciado; datos={settings.data_dir}"
             )
             self.server.run()
+            tunnel_stop = getattr(self, "tunnel_stop", None)
+            if tunnel_stop is not None:
+                tunnel_stop.set()
+            tunnel_process = getattr(self, "tunnel_process", None)
+            if tunnel_process is not None and tunnel_process.poll() is None:
+                tunnel_process.terminate()
+            remote_server = getattr(self, "remote_server", None)
+            if remote_server is not None:
+                remote_server.should_exit = True
+            remote_thread = getattr(self, "remote_thread", None)
+            if remote_thread is not None and remote_thread.is_alive():
+                remote_thread.join(timeout=10)
+            tunnel_thread = getattr(self, "tunnel_thread", None)
+            if tunnel_thread is not None and tunnel_thread.is_alive():
+                tunnel_thread.join(timeout=10)
             servicemanager.LogInfoMsg("eShok App Manager: servicio detenido")
         except Exception as exc:
             servicemanager.LogErrorMsg(

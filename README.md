@@ -11,7 +11,7 @@ Plataforma central del ecosistema eShok, alojada íntegramente en la PC del admi
 - Fase 4: módulo visual de productos y licencias en la consola de escritorio.
 - Fase 5: SDK Dart independiente para activar y validar licencias.
 - Fase 6: licencias empresariales centralizadas en App Manager, con clave ESHK, sucursales, dispositivos, invitaciones de un solo uso y leases Ed25519 para eShokFix.
-- Fase 7: consola unificada con Resumen, Licencias, Auditoría y Configuración, recuperación cifrada de claves, liberación, bloqueo y eliminación auditada.
+- Fase 7: consola unificada con Resumen, Licencias, Auditoría y Configuración, recuperación cifrada de claves, liberación, bloqueo y eliminación auditada.\n- Fase 8 (base del servidor): Lectura eShok, registro durable de operaciones, sincronización paginada y avisos WebSocket entre dispositivos autorizados.
 
 ## Requisitos
 
@@ -81,43 +81,47 @@ Invoke-RestMethod http://127.0.0.1:8787/healthz
 
 El servicio utiliza la carpeta de datos guardada durante la instalación/actualización. Cerrar la consola gráfica no detiene el servicio Windows.
 
-## Inicio diario con un clic
+## Operación diaria sin ADB
 
-Después de instalar el servicio Windows, el arranque diario se hace desde la carpeta del proyecto:
+El servicio `eShokAppManager` arranca automáticamente con Windows y mantiene el gateway local listo para Tailscale Funnel. Para uso remoto normal no necesitas abrir App Manager Desktop, ejecutar un BAT ni conectar el teléfono: cuando Tailscale Funnel está configurado, el teléfono usa directamente la URL HTTPS pública.
 
-1. Conecta el teléfono Android por USB, desbloquéalo y acepta la autorización de **Depuración USB** si aparece.
-2. Haz doble clic en `INICIAR_ESHOK.bat`, en la raíz del repositorio.
-3. El lanzador comprueba el servicio `eShokAppManager`, lo inicia si está detenido y deja su tipo de inicio en **Automático**. Windows solo solicitará elevación UAC cuando haga falta cambiar o iniciar el servicio.
-4. Comprueba `/healthz` en `127.0.0.1:8787`.
-5. Busca `adb.exe`, detecta los dispositivos Android autorizados y configura `adb reverse tcp:8787 tcp:8787` para cada dispositivo.
-6. Si eShokFix Mobile (`com.eshokfix.mobile`) está instalado, lo abre en cada teléfono autorizado.
-7. Abre `eshok-manager-desktop` si todavía no está abierto.
+Para abrir el panel administrativo de la PC, puedes ejecutar `INICIAR_ESHOK.bat` o `eshok-manager-desktop`. El lanzador verifica el servicio y abre el panel, pero **omite ADB por defecto**. No necesita un teléfono conectado.
 
-El servidor permanece como servicio de Windows aunque cierres la consola. Si el teléfono no estaba conectado o todavía no había autorizado la depuración, conecta/desbloquea el dispositivo y vuelve a hacer doble clic en el lanzador para aplicar el puente USB.
-
-El lanzador no crea otra base, no regenera claves, no modifica el firewall y no expone el servidor a la red. Los mensajes se guardan también en `%LOCALAPPDATA%\eShok\AppManager\launcher.log`.
-
-Para iniciar manualmente solo el puente USB, los comandos equivalentes son:
+ADB queda como herramienta opcional de depuración local. Para habilitar únicamente esa función, ejecuta:
 
 ~~~powershell
-adb devices
-adb reverse tcp:8787 tcp:8787
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\iniciar_eshok.ps1 -EnableAdbBridge
 ~~~
 
-## Prueba de licencias desde redes distintas
+## Acceso remoto permanente sin ADB
 
-El servicio administrativo principal sigue ligado a `127.0.0.1:8787`. Para probar desde un teléfono conectado a otra Wi-Fi o a datos móviles, no cambies el host de escucha ni abras puertos en el router.
+La forma recomendada para pruebas remotas es **Tailscale Funnel**. Da a esta PC una dirección HTTPS estable `*.ts.net`, accesible desde cualquier red. El teléfono no necesita instalar Tailscale y no necesita USB, ADB, `adb reverse`, Quick Tunnel ni abrir puertos en el router.
 
-1. Instala Cloudflare Tunnel en Windows si no está instalado: `winget install --id Cloudflare.cloudflared -e`.
-2. Inicia el servicio y la consola normalmente con `INICIAR_ESHOK.bat`.
-3. Ejecuta `INICIAR_ESHOK_RED_REMOTA.bat`.
-4. El lanzador inicia un gateway secundario en `127.0.0.1:8788` y abre un Quick Tunnel HTTPS temporal.
-5. Copia la URL `https://....trycloudflare.com` que aparece en la consola y guárdala desde eShokFix Mobile > Licenciamiento > Conexión del servidor. La app comprobará un desafío firmado Ed25519 antes de aceptar ese servidor.
-6. Mantén abierta la ventana del túnel mientras pruebas. Cierra con Ctrl+C para apagarlo.
+### Configuración única
 
-**Superficie publicada:** el gateway remoto solo expone salud, clave pública, desafío firmado, activación por clave comercial y validación por token. No publica inicio de sesión administrativo, productos, emisión, renovación, revocación, ni la consola. La API administrativa continúa en el puerto local 8787.
+1. Instala Tailscale en la PC: https://tailscale.com/download/windows
+2. Inicia sesión en Tailscale desde Windows y espera a que este equipo aparezca conectado.
+3. En la consola de administración de Tailscale, habilita MagicDNS, certificados HTTPS y Funnel para esta PC si todavía no están habilitados.
+4. Mantén iniciado el servicio `eShokAppManager` y abre `eshok-manager-desktop`.
+5. Entra a **Configuración → Conexión remota sin ADB → Activar conexión remota**.
+6. App Manager ejecuta `tailscale funnel --bg 8788`, comprueba el estado y guarda la dirección HTTPS pública. La URL queda copiada automáticamente.
+7. En eShokFix Mobile, pega esa URL en **Activación empresarial → Conexión HTTPS de App Manager**, guarda la conexión y ya puedes activar, sincronizar y buscar actualizaciones.
 
-**Solo para desarrollo y pruebas:** Quick Tunnels generan un nombre aleatorio temporal; cualquiera que conozca esa URL puede alcanzar los endpoints públicos de licencias mientras el túnel esté activo. No uses esta modalidad como endpoint comercial permanente ni publiques la URL. El proceso deja de funcionar al cerrar la ventana. No se modifican el firewall, NAT ni el host local del servicio.
+Tailscale mantiene Funnel desde su propio servicio de Windows. Después de la configuración inicial no hay que abrir una consola, ejecutar un BAT ni conectar teléfonos por ADB. El servicio de eShok App Manager inicia el gateway restringido en `127.0.0.1:8788` cada vez que Windows arranca. Funnel solo publica ese gateway, nunca la API administrativa de `127.0.0.1:8787`.
+
+### Qué queda publicado
+
+El gateway público restringido expone únicamente salud, clave pública y desafío Ed25519, activación empresarial, invitaciones, incorporación, validación, Lectura push/pull/WebSocket y manifiesto/descarga del APK firmado. Las sesiones de propietario, panel administrativo, emisión, revocación, auditoría y datos de administración permanecen en loopback.
+
+El teléfono solo guarda la URL HTTPS de App Manager y el token de autorización propio del dispositivo. Nunca recibe el token de Tailscale ni el token de lectura de GitHub. El token fine-grained de GitHub se guarda únicamente en la PC como variable de entorno de máquina `ESHOK_APP_MANAGER_GITHUB_TOKEN`, con permiso **Contents: Read-only** para `eShokTech/eShokFixMobile`; consulta la sección [Actualizaciones privadas de eShokFix Mobile](#actualizaciones-privadas-de-eshokfix-mobile) si falta configurarlo.
+
+La PC debe permanecer encendida y conectada a Internet para que actúe como servidor central. Si Windows se apaga o pierde conexión, el gateway vuelve a estar disponible al restaurarse el servicio y la conexión de Tailscale.
+
+**Licencia Tailscale:** Funnel está disponible técnicamente en los planes de Tailscale, pero el plan Personal gratuito está destinado a uso personal/no comercial. Para operar eShok como servicio comercial, verifica las condiciones del plan Tailscale aplicable antes de producción. El modo no requiere dominio propio ni abrir puertos del router.
+
+### Compatibilidad heredada
+
+Se conserva la integración anterior de Cloudflare Named Tunnel para instalaciones que ya la utilicen. Requiere un hostname/dominio configurado en Cloudflare, `cloudflared.exe` y un token de túnel; ya no es el camino recomendado para configurar una PC nueva. Los Quick Tunnels temporales no se usan como URL permanente.
 
 ## Consola de escritorio
 
@@ -205,7 +209,7 @@ Variables opcionales:
 - ESHOK_APP_MANAGER_PORT: puerto, por defecto 8787.
 - ESHOK_APP_MANAGER_TOKEN_TTL_HOURS: vigencia de sesión, por defecto 12 horas.
 
-**Seguridad:** la consola de esta fase solo acepta HTTP en una dirección loopback (localhost, 127.0.0.1 o ::1). La API rechaza hosts no locales. No cambiar el host a 0.0.0.0 ni abrir firewall para LAN/Internet en esta versión. El acceso remoto se habilitará después de implementar TLS, MFA y endurecimiento de red. Tras cinco intentos de PIN incorrectos para una cuenta, el acceso se bloquea durante 15 minutos.
+**Seguridad:** la consola administrativa y la API de propietario solo aceptan HTTP en loopback (localhost, 127.0.0.1 o ::1). No cambiar el host a 0.0.0.0 ni abrir el firewall. El gateway HTTPS remoto es una app separada y de superficie limitada; nunca monta las rutas administrativas. El token Cloudflare queda cifrado con DPAPI Machine. Tras cinco intentos de PIN incorrectos para una cuenta, el acceso administrativo se bloquea durante 15 minutos.
 
 - POST /api/v1/licensing/challenge: demuestra posesión de la clave privada de firma para verificar la identidad del servidor.
 - POST /api/v1/licenses/activate: activa mediante clave comercial y código de producto, sin UUID en la interfaz.
@@ -237,31 +241,14 @@ python -m ruff check src tests
 
 ## Actualizaciones privadas de eShokFix Mobile
 
-App Manager sirve el manifiesto y el APK firmado desde su API local. El código fuente y las publicaciones de `eShokTech/eShokFixMobile` permanecen privados; el teléfono no recibe ni almacena credenciales de GitHub.
+App Manager sirve el manifiesto y el APK release firmado desde el gateway HTTPS remoto. El teléfono no recibe credenciales de GitHub y no necesita ADB.
 
-Para habilitar la descarga, configura una vez en Windows un token fine-grained de GitHub limitado al repositorio `eShokTech/eShokFixMobile`, con permiso **Contents: Read-only**. No uses un token con permisos de escritura ni un token personal clásico con acceso amplio.
+El asistente \`CONFIGURAR_ESHOK_REMOTO.bat\` solicita una sola vez un token fine-grained de GitHub limitado al repositorio \`eShokTech/eShokFixMobile\`, con permiso **Contents: Read-only**. Ese token se cifra con Windows DPAPI Machine junto al token del túnel; el servicio lo descifra al arrancar. No guardes el token en código, archivos .env, scripts ni en eShokFix Mobile.
 
-En PowerShell como Administrador, guarda el token como variable de entorno de máquina y reinicia el servicio para que lo herede:
+Con el túnel nombrado y el gateway activos, el teléfono consulta estas rutas desde cualquier red:
 
-```powershell
-$secure = Read-Host "GitHub read-only token for eShokFixMobile" -AsSecureString
-$ptr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
-try {
-    $token = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($ptr)
-    [Environment]::SetEnvironmentVariable("ESHOK_APP_MANAGER_GITHUB_TOKEN", $token, "Machine")
-} finally {
-    [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($ptr)
-    Remove-Variable token -ErrorAction SilentlyContinue
-    Remove-Variable secure -ErrorAction SilentlyContinue
-}
-Restart-Service -Name "eShokAppManager"
-```
+- \`GET /api/v1/apps/eshokfix/updates/latest\`
+- \`GET /api/v1/apps/eshokfix/updates/latest/apk\`
 
-El token se mantiene en la PC y solo permite leer contenido/releases de ese repositorio. No lo pegues en eShokFix Mobile, en el código fuente ni en GitHub Actions logs. Para retirarlo, elimina la variable de entorno de máquina y reinicia el servicio.
+El gateway usa el token de solo lectura para consultar la última publicación privada, valida el manifiesto y descarga el APK firmado a la carpeta de datos de App Manager. El teléfono verifica tamaño y formato de APK antes de abrir el instalador de Android. No se publica ningún token en el cliente.
 
-Con el servicio activo y el teléfono conectado mediante el lanzador USB (que aplica `adb reverse tcp:8787 tcp:8787`), eShokFix Mobile consulta:
-
-- `GET /api/v1/apps/eshokfix/updates/latest`
-- `GET /api/v1/apps/eshokfix/updates/latest/apk`
-
-La API local valida la etiqueta de release, el nombre del APK y su tamaño antes de ofrecerlo. El teléfono verifica de nuevo el tamaño y la cabecera ZIP antes de abrir el instalador de Android. La API continúa limitada a loopback; no se abre ningún puerto en el firewall ni se expone el servicio a Internet.

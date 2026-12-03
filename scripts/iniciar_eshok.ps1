@@ -1,6 +1,7 @@
 [CmdletBinding()]
 param(
-    [switch]$EnsureService
+    [switch]$EnsureService,
+    [switch]$EnableAdbBridge
 )
 
 $ErrorActionPreference = "Stop"
@@ -173,88 +174,95 @@ try {
     }
     Write-Status "API local: OK en $ApiBase" Green
 
-    Write-Status "[3/4] Preparando conexion USB con Android..." Yellow
-    $adbCandidates = @()
-    $adbCommand = Get-Command "adb.exe" -ErrorAction SilentlyContinue
-    if ($adbCommand) {
-        $adbCandidates += $adbCommand.Source
-    }
-    if ($env:ANDROID_SDK_ROOT) {
-        $adbCandidates += (Join-Path $env:ANDROID_SDK_ROOT "platform-tools\adb.exe")
-    }
-    if ($env:ANDROID_HOME) {
-        $adbCandidates += (Join-Path $env:ANDROID_HOME "platform-tools\adb.exe")
-    }
-    if ($env:LOCALAPPDATA) {
-        $adbCandidates += (Join-Path $env:LOCALAPPDATA "Android\Sdk\platform-tools\adb.exe")
-    }
-
-    $adbPath = $null
-    foreach ($candidate in ($adbCandidates | Select-Object -Unique)) {
-        if ($candidate -and (Test-Path -LiteralPath $candidate -PathType Leaf)) {
-            $adbPath = $candidate
-            break
+    if ($EnableAdbBridge) {
+        Write-Status "[3/4] Conexion de dispositivos..." Yellow
+        $adbCandidates = @()
+        $adbCommand = Get-Command "adb.exe" -ErrorAction SilentlyContinue
+        if ($adbCommand) {
+            $adbCandidates += $adbCommand.Source
         }
-    }
-
-    if (-not $adbPath) {
-        Write-Status "No encontre adb.exe. El servidor y el panel se iniciaran, pero la conexion USB no se configurara." Yellow
-        Write-Status "Instala Android SDK Platform-Tools o agrega platform-tools al PATH." Yellow
-    } else {
-        $devicesResult = Invoke-Adb -Executable $adbPath -Arguments @("devices")
-        $adbOutput = $devicesResult.Output
-        if ($devicesResult.ExitCode -ne 0) {
-            Write-Status "ADB esta instalado, pero no pudo consultar los dispositivos. Codigo: $($devicesResult.ExitCode)" Yellow
-            foreach ($adbLine in $adbOutput) {
-                Write-Status ([string]$adbLine) DarkGray
+        if ($env:ANDROID_SDK_ROOT) {
+            $adbCandidates += (Join-Path $env:ANDROID_SDK_ROOT "platform-tools\adb.exe")
+        }
+        if ($env:ANDROID_HOME) {
+            $adbCandidates += (Join-Path $env:ANDROID_HOME "platform-tools\adb.exe")
+        }
+        if ($env:LOCALAPPDATA) {
+            $adbCandidates += (Join-Path $env:LOCALAPPDATA "Android\Sdk\platform-tools\adb.exe")
+        }
+    
+        $adbPath = $null
+        foreach ($candidate in ($adbCandidates | Select-Object -Unique)) {
+            if ($candidate -and (Test-Path -LiteralPath $candidate -PathType Leaf)) {
+                $adbPath = $candidate
+                break
             }
+        }
+    
+        if (-not $adbPath) {
+            Write-Status "No encontre adb.exe. El servidor y el panel se iniciaran, pero la conexion USB no se configurara." Yellow
+            Write-Status "Instala Android SDK Platform-Tools o agrega platform-tools al PATH." Yellow
         } else {
-            $onlineSerials = @()
-            $unauthorized = @()
-            foreach ($line in $adbOutput) {
-                $lineText = [string]$line
-                if ($lineText -match '^\s*(\S+)\s+device(?:\s|$)') {
-                    $onlineSerials += $Matches[1]
-                } elseif ($lineText -match '^\s*(\S+)\s+unauthorized(?:\s|$)') {
-                    $unauthorized += $Matches[1]
-                }
-            }
-
-            if ($onlineSerials.Count -eq 0) {
-                if ($unauthorized.Count -gt 0) {
-                    Write-Status "El telefono aparece como no autorizado. Desbloquealo y acepta la huella RSA de depuracion USB." Yellow
-                } else {
-                    Write-Status "No hay telefonos Android autorizados. Conecta el cable, activa Depuracion USB y vuelve a ejecutar este acceso directo." Yellow
+            $devicesResult = Invoke-Adb -Executable $adbPath -Arguments @("devices")
+            $adbOutput = $devicesResult.Output
+            if ($devicesResult.ExitCode -ne 0) {
+                Write-Status "ADB esta instalado, pero no pudo consultar los dispositivos. Codigo: $($devicesResult.ExitCode)" Yellow
+                foreach ($adbLine in $adbOutput) {
+                    Write-Status ([string]$adbLine) DarkGray
                 }
             } else {
-                foreach ($serial in $onlineSerials) {
-                    $reverseResult = Invoke-Adb -Executable $adbPath -Arguments @("-s", $serial, "reverse", "tcp:8787", "tcp:8787")
-                    if ($reverseResult.ExitCode -eq 0) {
-                        Write-Status "Tunel USB listo para $($serial): localhost:8787 -> PC:8787" Green
-
-                        $mobilePackage = "com.eshokfix.mobile"
-                        $packageResult = Invoke-Adb -Executable $adbPath -Arguments @("-s", $serial, "shell", "pm", "path", $mobilePackage)
-                        $packageInfo = $packageResult.Output
-                        $isInstalled = (
-                            $packageResult.ExitCode -eq 0 -and
-                            @($packageInfo | Where-Object { ([string]$_) -match '^package:' }).Count -gt 0
-                        )
-                        if ($isInstalled) {
-                            $launchResult = Invoke-Adb -Executable $adbPath -Arguments @("-s", $serial, "shell", "monkey", "-p", $mobilePackage, "-c", "android.intent.category.LAUNCHER", "1")
-                            if ($launchResult.ExitCode -eq 0) {
-                                Write-Status "eShokFix Mobile abierto en el telefono $($serial)." Green
+                $onlineSerials = @()
+                $unauthorized = @()
+                foreach ($line in $adbOutput) {
+                    $lineText = [string]$line
+                    if ($lineText -match '^\s*(\S+)\s+device(?:\s|$)') {
+                        $onlineSerials += $Matches[1]
+                    } elseif ($lineText -match '^\s*(\S+)\s+unauthorized(?:\s|$)') {
+                        $unauthorized += $Matches[1]
+                    }
+                }
+    
+                if ($onlineSerials.Count -eq 0) {
+                    if ($unauthorized.Count -gt 0) {
+                        Write-Status "El telefono aparece como no autorizado. Desbloquealo y acepta la huella RSA de depuracion USB." Yellow
+                    } else {
+                        Write-Status "No hay telefonos Android autorizados. Conecta el cable, activa Depuracion USB y vuelve a ejecutar este acceso directo." Yellow
+                    }
+                } else {
+                    foreach ($serial in $onlineSerials) {
+                        $reverseResult = Invoke-Adb -Executable $adbPath -Arguments @("-s", $serial, "reverse", "tcp:8787", "tcp:8787")
+                        if ($reverseResult.ExitCode -eq 0) {
+                            Write-Status "Tunel USB listo para $($serial): localhost:8787 -> PC:8787" Green
+    
+                            $mobilePackage = "com.eshokfix.mobile"
+                            $packageResult = Invoke-Adb -Executable $adbPath -Arguments @("-s", $serial, "shell", "pm", "path", $mobilePackage)
+                            $packageInfo = $packageResult.Output
+                            $isInstalled = (
+                                $packageResult.ExitCode -eq 0 -and
+                                @($packageInfo | Where-Object { ([string]$_) -match '^package:' }).Count -gt 0
+                            )
+                            if ($isInstalled) {
+                                $launchResult = Invoke-Adb -Executable $adbPath -Arguments @("-s", $serial, "shell", "monkey", "-p", $mobilePackage, "-c", "android.intent.category.LAUNCHER", "1")
+                                if ($launchResult.ExitCode -eq 0) {
+                                    Write-Status "eShokFix Mobile abierto en el telefono $($serial)." Green
+                                } else {
+                                    Write-Status "El tunel USB esta listo, pero no pude abrir eShokFix Mobile en $($serial)." Yellow
+                                }
                             } else {
-                                Write-Status "El tunel USB esta listo, pero no pude abrir eShokFix Mobile en $($serial)." Yellow
+                                Write-Status "eShokFix Mobile no esta instalado en $($serial); instala el APK y vuelve a iniciar." Yellow
                             }
                         } else {
-                            Write-Status "eShokFix Mobile no esta instalado en $($serial); instala el APK y vuelve a iniciar." Yellow
+                            Write-Status "No se pudo crear el tunel USB para $serial." Yellow
                         }
-                    } else {
-                        Write-Status "No se pudo crear el tunel USB para $serial." Yellow
                     }
                 }
             }
         }
+    
+    
+    } else {
+        Write-Status "ADB omitido. La conexión remota funciona por HTTPS y no requiere USB." Green
+        Write-Status "Para depuración local opcional, ejecuta este lanzador con -EnableAdbBridge." Gray
     }
 
     Write-Status "[4/4] Abriendo la consola de eShok..." Yellow

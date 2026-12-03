@@ -157,3 +157,49 @@ def test_public_gateway_exposes_enterprise_client_flow_but_not_admin_controls(tm
         )
         assert generic_validation.status_code == 409
         assert generic_validation.json()["detail"]["code"] == "ENTERPRISE_VALIDATION_REQUIRED"
+
+
+def test_public_gateway_exposes_signed_mobile_update_routes(tmp_path, monkeypatch):
+    from eshok_app_manager import public_license_gateway
+
+    settings = Settings(data_dir=tmp_path, github_token="read-only-token")
+    key_store = Ed25519KeyStore(tmp_path / "keys", protector=TestProtector())
+    initialize(settings.database_path)
+    expected_metadata = {
+        "version": "0.0.1.013",
+        "version_code": 550,
+        "asset_size": 2048,
+        "download_url": "/api/v1/apps/eshokfix/updates/latest/apk",
+    }
+    monkeypatch.setattr(
+        public_license_gateway,
+        "latest_mobile_release",
+        lambda token: expected_metadata if token == "read-only-token" else {},
+    )
+
+    def fake_download(token, destination):
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(b"PK" + b"x" * 2046)
+        return destination
+
+    monkeypatch.setattr(
+        public_license_gateway,
+        "download_latest_mobile_apk",
+        fake_download,
+    )
+    with TestClient(create_public_license_app(settings, key_store=key_store)) as client:
+        manifest = client.get("/api/v1/apps/eshokfix/updates/latest")
+        assert manifest.status_code == 200
+        assert manifest.json() == expected_metadata
+        apk = client.get("/api/v1/apps/eshokfix/updates/latest/apk")
+        assert apk.status_code == 200
+        assert apk.content == b"PK" + b"x" * 2046
+
+
+def test_public_gateway_requires_github_token_for_mobile_updates(tmp_path):
+    settings = Settings(data_dir=tmp_path)
+    key_store = Ed25519KeyStore(tmp_path / "keys", protector=TestProtector())
+    initialize(settings.database_path)
+    with TestClient(create_public_license_app(settings, key_store=key_store)) as client:
+        assert client.get("/api/v1/apps/eshokfix/updates/latest").status_code == 503
+        assert client.get("/api/v1/apps/eshokfix/updates/latest/apk").status_code == 503

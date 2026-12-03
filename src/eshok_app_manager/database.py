@@ -101,6 +101,27 @@ CREATE INDEX IF NOT EXISTS idx_license_events_license_id
 """
 
 
+LECTURA_SCHEMA = """
+CREATE TABLE IF NOT EXISTS lectura_operations (
+    sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+    license_id TEXT NOT NULL REFERENCES licenses(id) ON DELETE RESTRICT,
+    branch_id TEXT NOT NULL REFERENCES license_branches(id) ON DELETE RESTRICT,
+    device_id TEXT NOT NULL REFERENCES license_devices(id) ON DELETE RESTRICT,
+    operation_id TEXT NOT NULL,
+    entity_type TEXT NOT NULL,
+    entity_id TEXT NOT NULL,
+    action TEXT NOT NULL CHECK (action IN ('upsert', 'delete')),
+    payload_json TEXT NOT NULL,
+    base_sequence INTEGER NOT NULL DEFAULT 0,
+    conflict_with_sequence INTEGER,
+    created_at TEXT NOT NULL,
+    UNIQUE (license_id, operation_id)
+);
+CREATE INDEX IF NOT EXISTS idx_lectura_operations_license_sequence
+    ON lectura_operations(license_id, sequence);
+"""
+
+
 ENTERPRISE_LICENSE_SCHEMA = """
 CREATE TABLE IF NOT EXISTS license_branches (
     id TEXT PRIMARY KEY,
@@ -209,6 +230,8 @@ def initialize(path: Path) -> None:
                 "ALTER TABLE licenses ADD COLUMN payment_confirmed_by TEXT"
             )
         connection.executescript(ENTERPRISE_LICENSE_SCHEMA)
+        # Phase 8: append-only operation log for Lectura eShok.
+        connection.executescript(LECTURA_SCHEMA)
 
         applied_at = datetime.now(UTC).isoformat()
         connection.execute(
@@ -231,7 +254,11 @@ def initialize(path: Path) -> None:
             "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (5, ?)",
             (applied_at,),
         )
-        connection.execute("PRAGMA user_version = 5")
+        connection.execute(
+            "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (6, ?)",
+            (applied_at,),
+        )
+        connection.execute("PRAGMA user_version = 6")
         connection.commit()
     finally:
         connection.close()

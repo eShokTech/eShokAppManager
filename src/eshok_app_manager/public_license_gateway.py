@@ -7,7 +7,8 @@ from dataclasses import replace
 from pathlib import Path
 
 import uvicorn
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse
 
 from .api import (
     EnterpriseInvitationRequest,
@@ -18,10 +19,12 @@ from .api import (
     LicenseKeyActivationRequest,
     LicenseValidationRequest,
 )
+from .app_updates import AppUpdateError, download_latest_mobile_apk, latest_mobile_release
 from .config import Settings
 from .database import initialize
 from .enterprise_licensing import EnterpriseLicenseService
 from .key_store import Ed25519KeyStore
+from .lectura import LecturaService
 from .licensing import LicenseAuthority, LicenseAuthorityError
 
 PUBLIC_GATEWAY_HOST = "127.0.0.1"
@@ -62,6 +65,7 @@ def create_public_license_app(
         key_store or Ed25519KeyStore(config.data_dir / "keys"),
     )
     enterprise = EnterpriseLicenseService(config.database_path, authority)
+    lectura = LecturaService(config.database_path, authority)
 
     app = FastAPI(
         title="eShok Public License Gateway",
@@ -70,6 +74,22 @@ def create_public_license_app(
         redoc_url=None,
         openapi_url=None,
     )
+
+    app.state.lectura_listeners = {}
+
+    async def notify_lectura(license_id: str, sequence: int, origin_device_id: str) -> None:
+        listeners = list(app.state.lectura_listeners.get(license_id, set()))
+        stale = []
+        for listener in listeners:
+            try:
+                await listener.send_json({
+                    "type": "noise", "sequence": sequence,
+                    "origin_device_id": origin_device_id,
+                })
+            except (RuntimeError, OSError, WebSocketDisconnect):
+                stale.append(listener)
+        for listener in stale:
+            app.state.lectura_listeners.get(license_id, set()).discard(listener)
 
     def raise_authority_error(exc: LicenseAuthorityError) -> HTTPException:
         return HTTPException(
@@ -80,6 +100,38 @@ def create_public_license_app(
     @app.get("/healthz")
     def health() -> dict[str, str]:
         return {"status": "ok", "service": "eshok-public-license-gateway"}
+
+
+    @app.get("/api/v1/apps/eshokfix/updates/latest")
+    def latest_eshokfix_update() -> dict[str, object]:
+        if not config.github_token:
+            raise HTTPException(
+                status_code=503,
+                detail="App Manager no tiene configurado el token de lectura de GitHub.",
+            )
+        try:
+            return latest_mobile_release(config.github_token)
+        except AppUpdateError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    @app.get("/api/v1/apps/eshokfix/updates/latest/apk")
+    def download_eshokfix_update() -> FileResponse:
+        if not config.github_token:
+            raise HTTPException(
+                status_code=503,
+                detail="App Manager no tiene configurado el token de lectura de GitHub.",
+            )
+        apk_path = config.data_dir / "updates" / "eShokFix-Mobile-release.apk"
+        try:
+            download_latest_mobile_apk(config.github_token, apk_path)
+        except AppUpdateError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        return FileResponse(
+            apk_path,
+            media_type="application/vnd.android.package-archive",
+            filename="eShokFix-Mobile-release.apk",
+            headers={"Cache-Control": "no-store"},
+        )
 
     @app.get("/api/v1/licensing/public-key")
     def public_key() -> dict[str, str]:
@@ -161,6 +213,82 @@ def create_public_license_app(
             )
         except LicenseAuthorityError as exc:
             raise raise_authority_error(exc) from exc
+
+    @app.post("/api/v1/lectura/operations")
+    async def lectura_push(payload: dict[str, object]) -> dict[str, object]:
+        try:
+            operation = payload.get("operation")
+            result = lectura.push_operation(
+                activation_token=str(payload.get("activation_token", "")),
+                installation_id=str(payload.get("installation_id", "")),
+                operation=operation if isinstance(operation, dict) else {},
+            )
+        except LicenseAuthorityError as exc:
+            raise raise_authority_error(exc) from exc
+        if not result["duplicate"]:
+            await notify_lectura(
+                str(result["license_id"]), int(result["sequence"]),
+                str(result["device_id"]),
+            )
+        return {key: value for key, value in result.items() if key not in {"license_id", "device_id"}}
+
+    @app.post("/api/v1/lectura/changes")
+    def lectura_pull(payload: dict[str, object]) -> dict[str, object]:
+        try:
+            after = int(payload.get("after", 0))
+            limit = int(payload.get("limit", 200))
+            return lectura.pull_changes(
+                str(payload.get("activation_token", "")),
+                str(payload.get("installation_id", "")),
+                after=after,
+                limit=limit,
+            )
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(
+                status_code=422,
+                detail={"code": "INVALID_CURSOR", "message": "El cursor y el límite deben ser enteros."},
+            ) from exc
+        except LicenseAuthorityError as exc:
+            raise raise_authority_error(exc) from exc
+
+    @app.websocket("/api/v1/lectura/listen")
+    async def lectura_listen(websocket: WebSocket) -> None:
+        await websocket.accept()
+        registered_license = None
+        try:
+            credentials = await websocket.receive_json()
+            if not isinstance(credentials, dict):
+                raise LicenseAuthorityError(
+                    401, "INVALID_ACTIVATION", "El primer mensaje debe contener las credenciales."
+                )
+            device = lectura.authorize_device(
+                str(credentials.get("activation_token", "")),
+                str(credentials.get("installation_id", "")),
+            )
+            registered_license = str(device["license_id"])
+            listeners = app.state.lectura_listeners.setdefault(registered_license, set())
+            listeners.add(websocket)
+            await websocket.send_json({"type": "ready", "service": "lectura-eshok"})
+            while True:
+                message = await websocket.receive_text()
+                if message == "ping":
+                    await websocket.send_text("pong")
+        except WebSocketDisconnect:
+            pass
+        except LicenseAuthorityError as exc:
+            await websocket.send_json({
+                "type": "error", "code": exc.code, "message": exc.message,
+            })
+            await websocket.close(code=4401)
+        except (ValueError, TypeError):
+            await websocket.send_json({
+                "type": "error", "code": "INVALID_MESSAGE",
+                "message": "El primer mensaje debe ser JSON con credenciales válidas.",
+            })
+            await websocket.close(code=4400)
+        finally:
+            if registered_license is not None:
+                app.state.lectura_listeners.get(registered_license, set()).discard(websocket)
 
     @app.post("/api/v1/licenses/{license_id}/validate")
     def validate(

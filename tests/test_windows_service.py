@@ -30,8 +30,10 @@ def test_service_reports_running_and_uses_persisted_database(tmp_path):
     lifecycle = Mock()
     report_status = Mock()
     fake_server = Mock()
+    fake_gateway_server = Mock()
     create_app = Mock(return_value=object())
-    config_builder = Mock(return_value=object())
+    create_public_app = Mock(return_value=object())
+    config_builder = Mock(side_effect=[object(), object()])
     lifecycle.attach_mock(report_status, "report_status")
     lifecycle.attach_mock(fake_server.run, "run_server")
     service.ReportServiceStatus = report_status
@@ -44,11 +46,15 @@ def test_service_reports_running_and_uses_persisted_database(tmp_path):
             return_value=settings.data_dir,
         ),
         patch.object(api, "create_app", create_app),
+        patch(
+            "eshok_app_manager.public_license_gateway.create_public_license_app",
+            create_public_app,
+        ),
         patch.object(windows_service.uvicorn, "Config", config_builder),
         patch.object(
             windows_service,
             "ServiceUvicornServer",
-            return_value=fake_server,
+            side_effect=[fake_server, fake_gateway_server],
         ) as server_builder,
         patch.object(windows_service.servicemanager, "LogInfoMsg"),
         patch.object(windows_service.servicemanager, "LogErrorMsg"),
@@ -59,19 +65,27 @@ def test_service_reports_running_and_uses_persisted_database(tmp_path):
         call.report_status(windows_service.win32service.SERVICE_RUNNING),
         call.run_server(),
     ]
-    server_builder.assert_called_once()
-    assert server_builder.call_args.args[0] is config_builder.return_value
+    assert server_builder.call_count == 2
     assert service.server is fake_server
+    assert service.remote_server is fake_gateway_server
     create_app.assert_called_once()
+    create_public_app.assert_called_once()
     assert create_app.call_args.args[0].database_path == settings.database_path
-    config_builder.assert_called_once()
-    assert config_builder.call_args.kwargs["log_config"] is None
-    assert config_builder.call_args.kwargs["access_log"] is False
+    assert create_public_app.call_args.args[0].database_path == settings.database_path
+    assert config_builder.call_count == 2
+    assert all(
+        builder_call.kwargs["log_config"] is None
+        and builder_call.kwargs["access_log"] is False
+        for builder_call in config_builder.call_args_list
+    )
     expected_loop = (
         "asyncio:SelectorEventLoop" if windows_service.sys.platform == "win32" else "auto"
     )
-    assert config_builder.call_args.kwargs["loop"] == expected_loop
-
+    assert all(
+        builder_call.kwargs["loop"] == expected_loop
+        for builder_call in config_builder.call_args_list
+    )
+    fake_gateway_server.run.assert_called_once()
 
 def test_uvicorn_resolves_selector_event_loop_factory():
     config = windows_service.uvicorn.Config(
