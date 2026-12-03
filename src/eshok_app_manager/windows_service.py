@@ -14,7 +14,11 @@ from dataclasses import replace
 from pathlib import Path
 
 from .config import Settings
-from .remote_access import RemoteTunnelConfig, read_remote_tunnel_configuration
+from .remote_access import (
+    RemoteTunnelConfig,
+    read_remote_tunnel_configuration,
+    read_tailscale_funnel_url,
+)
 
 _DLL_DIRECTORY_HANDLES: list[object] = []
 SERVICE_PARAMETERS_KEY = (
@@ -403,54 +407,69 @@ class EShokAppManagerService(win32serviceutil.ServiceFramework):
             self.server = ServiceUvicornServer(config)
 
             remote = read_remote_tunnel_configuration()
-            if remote is not None:
-                # Service processes may inherit a stale environment block.
-                # Use the machine-DPAPI token saved by the remote setup instead.
-                settings = replace(settings, github_token=remote.github_token)
-                from .public_license_gateway import (
-                    PUBLIC_GATEWAY_HOST,
-                    PUBLIC_GATEWAY_PORT,
-                    create_public_license_app,
-                )
+            tailscale_public_url = read_tailscale_funnel_url(settings.data_dir)
+            public_url_file = settings.data_dir / "public_license_gateway_url.txt"
 
-                # The same stable URL is used in one-time branch invitations.
-                public_url_file = settings.data_dir / "public_license_gateway_url.txt"
+            if remote is not None:
+                # Keep compatibility with an existing named Cloudflare Tunnel.
+                # Its GitHub token is protected separately with machine DPAPI.
+                settings = replace(settings, github_token=remote.github_token)
+                public_url = remote.public_url
                 public_url_file.parent.mkdir(parents=True, exist_ok=True)
-                public_url_file.write_text(remote.public_url, encoding="utf-8")
-                public_config = uvicorn.Config(
-                    create_public_license_app(settings),
-                    host=PUBLIC_GATEWAY_HOST,
-                    port=PUBLIC_GATEWAY_PORT,
-                    log_level="warning",
-                    log_config=None,
-                    access_log=False,
-                    loop=(
-                        "asyncio:SelectorEventLoop"
-                        if sys.platform == "win32"
-                        else "auto"
-                    ),
-                )
-                self.remote_server = ServiceUvicornServer(public_config)
-                self.remote_thread = threading.Thread(
-                    target=self.remote_server.run,
-                    name="eShok-AppManager-Public-Gateway",
-                    daemon=True,
-                )
-                self.remote_thread.start()
+                public_url_file.write_text(public_url, encoding="utf-8")
                 self._start_tunnel_supervisor(remote, settings.data_dir)
+            elif tailscale_public_url is not None:
+                # Tailscale Funnel is persisted by the Tailscale Windows service.
+                # Only the stable public URL is needed here; no user token or
+                # interactive connector process is required after setup.
+                public_url = tailscale_public_url
+                public_url_file.parent.mkdir(parents=True, exist_ok=True)
+                public_url_file.write_text(public_url, encoding="utf-8")
+            else:
+                public_url = None
+                # Do not advertise an expired or disabled URL in invitations.
+                public_url_file.unlink(missing_ok=True)
+
+            # Always keep this deliberately restricted gateway bound to loopback.
+            # It is harmless while no Funnel/Tunnel is configured and means that
+            # enabling remote access from the desktop takes effect immediately,
+            # without restarting the Windows service.
+            from .public_license_gateway import (
+                PUBLIC_GATEWAY_HOST,
+                PUBLIC_GATEWAY_PORT,
+                create_public_license_app,
+            )
+
+            public_config = uvicorn.Config(
+                create_public_license_app(settings),
+                host=PUBLIC_GATEWAY_HOST,
+                port=PUBLIC_GATEWAY_PORT,
+                log_level="warning",
+                log_config=None,
+                access_log=False,
+                loop=(
+                    "asyncio:SelectorEventLoop"
+                    if sys.platform == "win32"
+                    else "auto"
+                ),
+            )
+            self.remote_server = ServiceUvicornServer(public_config)
+            self.remote_thread = threading.Thread(
+                target=self.remote_server.run,
+                name="eShok-AppManager-Public-Gateway",
+                daemon=True,
+            )
+            self.remote_thread.start()
+
+            if public_url is not None:
                 servicemanager.LogInfoMsg(
                     "eShok App Manager: gateway remoto activo en "
-                    f"{remote.public_url}; sin ADB ni ventana interactiva."
+                    f"{public_url}; sin ADB ni ventana interactiva."
                 )
             else:
-                # Remove an old Quick Tunnel address rather than putting a
-                # stale URL into invitations after remote access is disabled.
-                (settings.data_dir / "public_license_gateway_url.txt").unlink(
-                    missing_ok=True
-                )
                 servicemanager.LogInfoMsg(
-                    "eShok App Manager: acceso remoto no configurado; "
-                    "API administrativa permanece en loopback."
+                    "eShok App Manager: gateway restringido activo solo en loopback; "
+                    "sin URL pública configurada."
                 )
 
             self.ReportServiceStatus(win32service.SERVICE_RUNNING)
