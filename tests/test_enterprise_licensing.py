@@ -672,7 +672,7 @@ def test_device_identity_primary_and_secondary_approval_flow(tmp_path):
     )
     assert replay.status_code == 200
     reused_challenge = replay.json()
-    reused_signature = secondary_identity["private_key"].sign(
+    reused_signature = secondary_identity.private_key.sign(
         canonical_document(reused_challenge["signing_document"]),
         ec.ECDSA(hashes.SHA256()),
     )
