@@ -358,11 +358,42 @@ class EnterpriseLicenseService:
             "server_validated_at": lease["payload"]["issued_at"],
         }
 
-    def activate_primary(self, product_code: str, license_key: str,
-                         installation_id: str, device_label: str,
-                         branch_name: str, recover_existing: bool = False) -> dict[str, Any]:
+    def activate_primary(
+        self,
+        product_code: str,
+        license_key: str,
+        installation_id: str,
+        device_label: str,
+        branch_name: str,
+        recover_existing: bool = False,
+        device_public_key: str | None = None,
+        device_challenge_id: str | None = None,
+        device_signature: str | None = None,
+        device_metadata: dict[str, Any] | None = None,
+        approval_pin: str | None = None,
+    ) -> dict[str, Any]:
         license_row = self._license_by_key(product_code, license_key)
         installation_id = installation_id.strip()
+        identity = None
+        approval_pin_hash = None
+        if any((device_public_key, device_challenge_id, device_signature)):
+            if not all((device_public_key, device_challenge_id, device_signature)):
+                raise LicenseAuthorityError(
+                    422, "DEVICE_PROOF_REQUIRED", "Faltan datos para verificar la identidad del equipo."
+                )
+            identity = self._consume_device_challenge(
+                device_challenge_id,
+                installation_id,
+                device_public_key,
+                device_signature,
+                "primary_activation",
+                device_metadata,
+            )
+            if approval_pin:
+                try:
+                    approval_pin_hash = hash_pin(approval_pin)
+                except ValueError as exc:
+                    raise LicenseAuthorityError(422, "INVALID_APPROVAL_PIN", str(exc)) from exc
         label = device_label.strip()[:120] or "Dispositivo principal"
         name = branch_name.strip()[:120] or "Sucursal principal"
         if not installation_id or len(installation_id) > 128:
@@ -378,6 +409,11 @@ class EnterpriseLicenseService:
                 (license_row["id"],),
             ).fetchone()
             if branch is None:
+                if identity is not None and approval_pin_hash is None:
+                    raise LicenseAuthorityError(
+                        422, "APPROVAL_PIN_REQUIRED",
+                        "Configura un PIN de seis dígitos para aprobar nuevos dispositivos.",
+                    )
                 branch_id = str(uuid.uuid4())
                 branch_data = {
                     "id": branch_id,
@@ -412,6 +448,20 @@ class EnterpriseLicenseService:
                 )
                 if existing is not None:
                     device_id = existing["id"]
+                    if (
+                        identity is not None
+                        and existing["device_fingerprint"]
+                        and existing["device_fingerprint"] != identity["fingerprint"]
+                    ):
+                        raise LicenseAuthorityError(
+                            409, "DEVICE_IDENTITY_MISMATCH",
+                            "La identidad criptográfica no corresponde al equipo principal registrado.",
+                        )
+                    if identity is not None and not existing["approval_pin_hash"] and approval_pin_hash is None:
+                        raise LicenseAuthorityError(
+                            422, "APPROVAL_PIN_REQUIRED",
+                            "Configura un PIN de seis dígitos para aprobar nuevos dispositivos.",
+                        )
                     connection.execute(
                         """UPDATE license_devices SET token_hash = ?, device_label = ?,
                            last_validated_at = ? WHERE id = ?""",
@@ -431,6 +481,11 @@ class EnterpriseLicenseService:
                         {"branch_id": branch["id"], "device_id": device_id},
                     )
                 elif recover_existing and len(active_devices) == 1:
+                    if identity is not None and approval_pin_hash is None:
+                        raise LicenseAuthorityError(
+                            422, "APPROVAL_PIN_REQUIRED",
+                            "Configura un PIN de seis dígitos para aprobar nuevos dispositivos.",
+                        )
                     # Explicit recovery replaces the one occupied primary seat.
                     # The former installation token stops working; no extra seat is created.
                     previous = dict(active_devices[0])
@@ -474,6 +529,11 @@ class EnterpriseLicenseService:
                         "La licencia ya tiene un dispositivo principal. Usa una invitación para incorporar otro equipo.",
                     )
                 else:
+                    if identity is not None and approval_pin_hash is None:
+                        raise LicenseAuthorityError(
+                            422, "APPROVAL_PIN_REQUIRED",
+                            "Configura un PIN de seis dígitos para aprobar nuevos dispositivos.",
+                        )
                     device_id = str(uuid.uuid4())
                     connection.execute(
                         """INSERT INTO license_devices
@@ -529,6 +589,46 @@ class EnterpriseLicenseService:
                     "enterprise.primary.activated",
                     "mobile",
                     {"branch_id": branch_data["id"], "device_id": device_id},
+                )
+
+            if identity is not None:
+                stored = connection.execute(
+                    "SELECT device_fingerprint FROM license_devices WHERE id = ?",
+                    (device_id,),
+                ).fetchone()
+                if (
+                    stored is not None
+                    and stored["device_fingerprint"]
+                    and stored["device_fingerprint"] != identity["fingerprint"]
+                ):
+                    raise LicenseAuthorityError(
+                        409, "DEVICE_IDENTITY_MISMATCH",
+                        "La licencia principal ya está ligada a otra identidad criptográfica.",
+                    )
+                connection.execute(
+                    """UPDATE license_devices
+                       SET device_public_key = ?, device_fingerprint = ?,
+                           device_metadata_json = ?,
+                           approval_pin_hash = COALESCE(?, approval_pin_hash)
+                       WHERE id = ?""",
+                    (
+                        identity["public_key"],
+                        identity["fingerprint"],
+                        identity["metadata_json"],
+                        approval_pin_hash,
+                        device_id,
+                    ),
+                )
+                device_data = {
+                    **device_data,
+                    "device_public_key": identity["public_key"],
+                    "device_fingerprint": identity["fingerprint"],
+                    "device_metadata_json": identity["metadata_json"],
+                }
+            elif approval_pin_hash is not None:
+                connection.execute(
+                    "UPDATE license_devices SET approval_pin_hash = ? WHERE id = ?",
+                    (approval_pin_hash, device_id),
                 )
 
         return self._response(license_row, branch_data, device_data, token)
