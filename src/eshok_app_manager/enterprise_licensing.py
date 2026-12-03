@@ -401,6 +401,12 @@ class EnterpriseLicenseService:
         device_metadata: dict[str, Any] | None = None,
         approval_pin: str | None = None,
     ) -> dict[str, Any]:
+        if recover_existing:
+            raise LicenseAuthorityError(
+                409,
+                "PRIMARY_DEVICE_RELEASE_REQUIRED",
+                "El dispositivo principal solo puede cambiarse mediante una liberación administrativa con pago confirmado y auditoría.",
+            )
         license_row = self._license_by_key(product_code, license_key)
         installation_id = installation_id.strip()
         if not all((device_public_key, device_challenge_id, device_signature)):
@@ -1766,11 +1772,20 @@ class EnterpriseLicenseService:
         with database(self.database_path) as connection:
             connection.execute("BEGIN IMMEDIATE")
             row = connection.execute(
-                "SELECT id FROM license_devices WHERE id = ? AND license_id = ? AND revoked_at IS NULL",
+                """SELECT d.id, d.is_primary_device, b.role AS branch_role
+                   FROM license_devices d
+                   JOIN license_branches b ON b.id = d.branch_id
+                   WHERE d.id = ? AND d.license_id = ? AND d.revoked_at IS NULL""",
                 (device_id, license_id),
             ).fetchone()
             if row is None:
                 raise LicenseAuthorityError(404, "DEVICE_NOT_FOUND", "No se encontró un dispositivo activo.")
+            if row["is_primary_device"] or row["branch_role"] == "primary":
+                raise LicenseAuthorityError(
+                    409,
+                    "PRIMARY_DEVICE_RELEASE_PAYMENT_REQUIRED",
+                    "El dispositivo principal requiere una liberación administrativa con confirmación de pago y referencia.",
+                )
             connection.execute(
                 "UPDATE license_devices SET revoked_at = ? WHERE id = ?", (now, device_id)
             )
@@ -1784,6 +1799,103 @@ class EnterpriseLicenseService:
                 connection, license_id, "enterprise.device.revoked", actor,
                 {"device_id": device_id, "reason": (reason or "").strip()[:500]},
             )
+
+    def release_primary_device(
+        self,
+        license_id: str,
+        device_id: str,
+        actor: str,
+        reason: str,
+        payment_reference: str,
+    ) -> dict[str, Any]:
+        normalized_reason = reason.strip()[:500]
+        normalized_reference = payment_reference.strip()[:160]
+        if len(normalized_reason) < 5:
+            raise LicenseAuthorityError(
+                422, "PRIMARY_RELEASE_REASON_REQUIRED",
+                "El motivo de liberación debe tener al menos cinco caracteres.",
+            )
+        if len(normalized_reference) < 3:
+            raise LicenseAuthorityError(
+                422, "PRIMARY_RELEASE_PAYMENT_REFERENCE_REQUIRED",
+                "La referencia del pago es obligatoria.",
+            )
+        now = iso(utc_now())
+        release_id = str(uuid.uuid4())
+        with database(self.database_path) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                """SELECT d.id, d.is_primary_device, d.revoked_at,
+                          b.role AS branch_role
+                   FROM license_devices d
+                   JOIN license_branches b ON b.id = d.branch_id
+                   WHERE d.id = ? AND d.license_id = ?""",
+                (device_id, license_id),
+            ).fetchone()
+            if row is None:
+                raise LicenseAuthorityError(
+                    404, "DEVICE_NOT_FOUND", "No se encontró el dispositivo."
+                )
+            if row["revoked_at"] is not None:
+                raise LicenseAuthorityError(
+                    409, "DEVICE_ALREADY_RELEASED", "El dispositivo ya está liberado."
+                )
+            if not row["is_primary_device"] or row["branch_role"] != "primary":
+                raise LicenseAuthorityError(
+                    409, "NOT_PRIMARY_DEVICE",
+                    "Esta operación está reservada al dispositivo principal de la licencia.",
+                )
+            duplicate = connection.execute(
+                "SELECT id FROM enterprise_primary_device_releases WHERE payment_reference = ?",
+                (normalized_reference,),
+            ).fetchone()
+            if duplicate is not None:
+                raise LicenseAuthorityError(
+                    409, "PAYMENT_REFERENCE_ALREADY_USED",
+                    "La referencia de pago ya fue utilizada en otra liberación.",
+                )
+            connection.execute(
+                """INSERT INTO enterprise_primary_device_releases
+                   (id, license_id, device_id, payment_reference, reason, released_by, released_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    release_id, license_id, device_id, normalized_reference,
+                    normalized_reason, actor, now,
+                ),
+            )
+            connection.execute(
+                "UPDATE license_devices SET revoked_at = ? WHERE id = ?",
+                (now, device_id),
+            )
+            # Pending secondary requests must be re-submitted after a new primary binds.
+            connection.execute(
+                """UPDATE license_access_requests
+                   SET status = 'rejected', reviewed_at = ?
+                   WHERE license_id = ? AND status = 'pending'""",
+                (now, license_id),
+            )
+            self.authority._event(
+                connection,
+                license_id,
+                "enterprise.primary_device.released",
+                actor,
+                {
+                    "device_id": device_id,
+                    "release_id": release_id,
+                    "payment_reference": normalized_reference,
+                    "reason": normalized_reason,
+                    "released_at": now,
+                },
+            )
+        return {
+            "release_id": release_id,
+            "license_id": license_id,
+            "device_id": device_id,
+            "payment_reference": normalized_reference,
+            "released_at": now,
+            "released_by": actor,
+            "status": "released",
+        }
 
     def revoke_branch(
         self,
