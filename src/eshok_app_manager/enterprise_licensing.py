@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from cryptography.exceptions import InvalidSignature
+from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
@@ -83,7 +83,7 @@ class EnterpriseLicenseService:
         try:
             encoded = base64.b64decode(device_public_key, validate=True)
             public_key = serialization.load_der_public_key(encoded)
-        except (ValueError, TypeError) as exc:
+        except (ValueError, TypeError, UnsupportedAlgorithm) as exc:
             raise LicenseAuthorityError(
                 422, "INVALID_DEVICE_PUBLIC_KEY", "La clave pública del dispositivo no es válida."
             ) from exc
