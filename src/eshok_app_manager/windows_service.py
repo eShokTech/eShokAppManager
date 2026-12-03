@@ -70,6 +70,8 @@ win32event = importlib.import_module("win32event")
 win32service = importlib.import_module("win32service")
 win32serviceutil = importlib.import_module("win32serviceutil")
 
+RemoteGatewayRuntime = importlib.import_module("eshok_app_manager.remote_gateway").RemoteGatewayRuntime
+
 
 class ServiceUvicornServer(uvicorn.Server):
     """Uvicorn server controlled by the Windows Service Control Manager.
@@ -260,11 +262,16 @@ class EShokAppManagerService(win32serviceutil.ServiceFramework):
         super().__init__(args)
         self.stop_event = win32event.CreateEvent(None, 0, 0, None)
         self.server: uvicorn.Server | None = None
+        self.remote_gateway = None
 
     def SvcStop(self):
         self.ReportServiceStatus(win32service.SERVICE_STOP_PENDING)
         if self.server:
             self.server.should_exit = True
+        # SvcStop can run before startup has attached the gateway runtime.
+        remote_gateway = getattr(self, "remote_gateway", None)
+        if remote_gateway is not None:
+            remote_gateway.stop()
         win32event.SetEvent(self.stop_event)
 
     def SvcDoRun(self):
@@ -310,11 +317,24 @@ class EShokAppManagerService(win32serviceutil.ServiceFramework):
             )
             self.server = ServiceUvicornServer(config)
 
+            # The customer-facing license gateway and HTTPS tunnel are owned by
+            # this same Windows service. No second launcher/service is required.
+            self.remote_gateway = RemoteGatewayRuntime(
+                settings,
+                log=servicemanager.LogInfoMsg,
+            )
+            self.remote_gateway.start()
+
             self.ReportServiceStatus(win32service.SERVICE_RUNNING)
             servicemanager.LogInfoMsg(
                 f"eShok App Manager: servicio iniciado; datos={settings.data_dir}"
             )
-            self.server.run()
+            try:
+                self.server.run()
+            finally:
+                remote_gateway = getattr(self, "remote_gateway", None)
+                if remote_gateway is not None:
+                    remote_gateway.stop()
             servicemanager.LogInfoMsg("eShok App Manager: servicio detenido")
         except Exception as exc:
             servicemanager.LogErrorMsg(

@@ -104,20 +104,17 @@ adb devices
 adb reverse tcp:8787 tcp:8787
 ~~~
 
-## Prueba de licencias desde redes distintas
+## Acceso remoto de licencias desde otras redes
 
-El servicio administrativo principal sigue ligado a `127.0.0.1:8787`. Para probar desde un teléfono conectado a otra Wi-Fi o a datos móviles, no cambies el host de escucha ni abras puertos en el router.
+El servicio de Windows `eShokAppManager` administra automáticamente el gateway de licencias en `127.0.0.1:8788` y, cuando encuentra `cloudflared.exe`, inicia un Quick Tunnel HTTPS en segundo plano. No se ejecuta un segundo BAT, PowerShell ni servicio. El gateway y el túnel se detienen junto con App Manager.
 
-1. Instala Cloudflare Tunnel en Windows si no está instalado: `winget install --id Cloudflare.cloudflared -e`.
-2. Inicia el servicio y la consola normalmente con `INICIAR_ESHOK.bat`.
-3. Ejecuta `INICIAR_ESHOK_RED_REMOTA.bat`.
-4. El lanzador inicia un gateway secundario en `127.0.0.1:8788` y abre un Quick Tunnel HTTPS temporal.
-5. Copia la URL `https://....trycloudflare.com` que aparece en la consola y guárdala desde eShokFix Mobile > Licenciamiento > Conexión del servidor. La app comprobará un desafío firmado Ed25519 antes de aceptar ese servidor.
-6. Mantén abierta la ventana del túnel mientras pruebas. Cierra con Ctrl+C para apagarlo.
+Para habilitar el túnel, instala Cloudflare Tunnel una sola vez en una ubicación disponible para servicios de Windows, por ejemplo `C:\\Program Files\\Cloudflare\\cloudflared.exe`, o coloca el ejecutable en `%ProgramData%\\eShok\\AppManager\\bin\\cloudflared.exe`. Después reinicia el servicio `eShokAppManager`.
 
-**Superficie publicada:** el gateway remoto solo expone salud, clave pública, desafío firmado, activación por clave comercial y validación por token. No publica inicio de sesión administrativo, productos, emisión, renovación, revocación, ni la consola. La API administrativa continúa en el puerto local 8787.
+La URL HTTPS generada se guarda automáticamente en `public_license_gateway_url.txt` dentro de la carpeta de datos del servicio. Las invitaciones empresariales emitidas por App Manager utilizan esa URL. Para configurar manualmente un teléfono que aún no tenga servidor guardado, consulta la URL en el estado de App Manager y regístrala en eShokFix Mobile > Licenciamiento > Conexión del servidor. La URL de Quick Tunnel cambia cuando se reinicia el túnel.
 
-**Solo para desarrollo y pruebas:** Quick Tunnels generan un nombre aleatorio temporal; cualquiera que conozca esa URL puede alcanzar los endpoints públicos de licencias mientras el túnel esté activo. No uses esta modalidad como endpoint comercial permanente ni publiques la URL. El proceso deja de funcionar al cerrar la ventana. No se modifican el firewall, NAT ni el host local del servicio.
+**Superficie publicada:** el túnel solo apunta al gateway restringido de licencias en el puerto 8788. No expone el inicio de sesión administrativo, productos, emisión, renovación, revocación ni la consola local, que permanece en `127.0.0.1:8787`.
+
+**Importante:** Quick Tunnels son direcciones temporales para pruebas y no sustituyen un dominio/túnel nombrado de producción. Cualquier persona que conozca la URL puede alcanzar los endpoints públicos de activación y validación mientras esté activa. No compartas la URL públicamente. Si `cloudflared.exe` no está instalado en una ruta accesible para el servicio, App Manager mantiene la API local activa pero el acceso remoto no estará disponible.
 
 ## Consola de escritorio
 
@@ -205,7 +202,7 @@ Variables opcionales:
 - ESHOK_APP_MANAGER_PORT: puerto, por defecto 8787.
 - ESHOK_APP_MANAGER_TOKEN_TTL_HOURS: vigencia de sesión, por defecto 12 horas.
 
-**Seguridad:** la consola de esta fase solo acepta HTTP en una dirección loopback (localhost, 127.0.0.1 o ::1). La API rechaza hosts no locales. No cambiar el host a 0.0.0.0 ni abrir firewall para LAN/Internet en esta versión. El acceso remoto se habilitará después de implementar TLS, MFA y endurecimiento de red. Tras cinco intentos de PIN incorrectos para una cuenta, el acceso se bloquea durante 15 minutos.
+**Seguridad:** la consola administrativa continúa ligada a loopback (localhost, 127.0.0.1 o ::1). El acceso desde Internet se limita al gateway de licencias HTTPS separado, nunca a la API administrativa. Tras cinco intentos de PIN incorrectos para una cuenta, el acceso se bloquea durante 15 minutos.
 
 - POST /api/v1/licensing/challenge: demuestra posesión de la clave privada de firma para verificar la identidad del servidor.
 - POST /api/v1/licenses/activate: activa mediante clave comercial y código de producto, sin UUID en la interfaz.

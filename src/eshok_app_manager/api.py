@@ -378,6 +378,15 @@ def create_app(
             "database": "connected",
             "accounts": account_count,
             "active_sessions": session_count,
+            "remote_gateway": {
+                "url": public_gateway_url(config.data_dir),
+                "managed_by_service": True,
+                "status": (
+                    "connected"
+                    if public_gateway_url(config.data_dir)
+                    else "starting_or_unavailable"
+                ),
+            },
             "server_time": iso_datetime(utc_now()),
             "authenticated_as": account["username"],
         }
