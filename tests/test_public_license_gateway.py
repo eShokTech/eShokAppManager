@@ -262,3 +262,72 @@ def test_windows_gateway_refuses_missing_service_registry_path(monkeypatch):
         assert "No se utilizará una carpeta de datos alternativa" in str(exc)
     else:
         raise AssertionError("The gateway must fail closed when the service registry path is missing.")
+
+
+def test_public_gateway_notifies_primary_over_websocket_when_access_is_requested(tmp_path):
+    settings = Settings(data_dir=tmp_path)
+    key_store = Ed25519KeyStore(tmp_path / "keys", protector=TestProtector())
+    initialize(settings.database_path)
+    authority = LicenseAuthority(settings.database_path, key_store)
+    authority.create_product("eshokfix", "eShokFix", 7, "owner")
+    issued = authority.issue_license(
+        "eshokfix",
+        "Cliente websocket",
+        1,
+        ["use", "updates"],
+        None,
+        None,
+        "owner",
+        branch_limit=2,
+        devices_per_branch=1,
+    )
+    app = create_public_license_app(settings, key_store=key_store)
+    with TestClient(app) as client:
+        primary_identity = _device_proof(
+            client, "ws-primary", "primary_activation"
+        )
+        primary = client.post(
+            "/api/v1/licenses/activate-primary",
+            json={
+                "product_code": "eshokfix",
+                "license_key": issued["license_key"],
+                "installation_id": "ws-primary",
+                "device_label": "Principal",
+                "branch_name": "Sucursal principal",
+                **primary_identity,
+                "approval_pin": "654321",
+            },
+        )
+        assert primary.status_code == 200, primary.text
+
+        with client.websocket_connect("/api/v1/live/primary") as websocket:
+            websocket.send_json(
+                {"activation_token": primary.json()["activation_token"]}
+            )
+            ready = websocket.receive_json()
+            assert ready["type"] == "ready"
+            assert ready["requests"] == []
+
+            secondary_identity = _device_proof(
+                client, "ws-secondary", "access_request"
+            )
+            request = client.post(
+                "/api/v1/licenses/access-requests",
+                json={
+                    "product_code": "eshokfix",
+                    "license_key": issued["license_key"],
+                    "installation_id": "ws-secondary",
+                    "device_label": "Samsung sucursal",
+                    "branch_name": "Sucursal norte",
+                    **secondary_identity,
+                },
+            )
+            assert request.status_code == 200, request.text
+
+            changed = websocket.receive_json()
+            assert changed["type"] == "access_requests_changed"
+            assert len(changed["requests"]) == 1
+            assert changed["requests"][0]["device_label"] == "Samsung sucursal"
+            assert changed["requests"][0]["device_fingerprint"] == (
+                request.json()["device_fingerprint"]
+            )
