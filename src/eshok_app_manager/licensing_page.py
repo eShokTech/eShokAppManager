@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSpinBox,
+    QStackedWidget,
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
@@ -185,6 +186,35 @@ class LicenseManagerPage(QWidget):
                 color: #8C8298;
                 font-size: 10px;
             }
+            QFrame#metricCard, QFrame#internalPageHeader {
+                background: #FFFFFF;
+                border: 1px solid #E8E2EF;
+                border-radius: 14px;
+            }
+            QLabel#sectionTitle {
+                color: #30253E;
+                font-size: 15px;
+                font-weight: 800;
+            }
+            QPushButton#backButton {
+                background: #F1ECF8;
+                color: #60429E;
+                border: 1px solid #E4DCF0;
+                border-radius: 9px;
+                padding: 9px 13px;
+                font-weight: 750;
+            }
+            QPushButton#backButton:hover { background: #E8E0F3; }
+            QTableWidget {
+                background: #FFFFFF;
+                alternate-background-color: #FAF8FC;
+                border: 1px solid #E8E2EF;
+                border-radius: 10px;
+                gridline-color: #F0ECF4;
+                selection-background-color: #E8E0F3;
+                selection-color: #30253E;
+            }
+            QTableWidget::item { padding: 7px; }
             QTableWidget#licenseTable {
                 background: #FFFFFF;
                 alternate-background-color: #F8F6FB;
@@ -219,9 +249,53 @@ class LicenseManagerPage(QWidget):
         self.overview_metrics["attention"].setText(str(attention))
         self.overview_metrics["products"].setText(str(products))
 
+    def _build_internal_page(self, title: str, panel: QFrame, description: str) -> QWidget:
+        """Wrap a form or detail card in a scrollable in-window screen."""
+        page = QWidget()
+        page_layout = QVBoxLayout(page)
+        page_layout.setContentsMargins(18, 14, 18, 18)
+        page_layout.setSpacing(12)
+        header = QFrame()
+        header.setObjectName("internalPageHeader")
+        header_layout = QHBoxLayout(header)
+        header_layout.setContentsMargins(14, 12, 14, 12)
+        back_button = QPushButton("‹  Volver a licencias")
+        back_button.setObjectName("backButton")
+        back_button.clicked.connect(self.show_previous_license_view)
+        title_column = QVBoxLayout()
+        heading = QLabel(title)
+        heading.setObjectName("sectionTitle")
+        hint = QLabel(description)
+        hint.setObjectName("mutedText")
+        hint.setWordWrap(True)
+        title_column.addWidget(heading)
+        title_column.addWidget(hint)
+        header_layout.addWidget(back_button, 0, Qt.AlignmentFlag.AlignVCenter)
+        header_layout.addSpacing(8)
+        header_layout.addLayout(title_column, 1)
+        page_layout.addWidget(header)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        content = QWidget()
+        content_layout = QVBoxLayout(content)
+        content_layout.setContentsMargins(0, 0, 0, 0)
+        content_layout.setSpacing(12)
+        panel.show()
+        content_layout.addWidget(panel)
+        content_layout.addStretch(1)
+        scroll.setWidget(content)
+        page_layout.addWidget(scroll, 1)
+        return page
+
     def _build_licenses_tab(self) -> QWidget:
         page = QWidget()
-        layout = QVBoxLayout(page)
+        page_layout = QVBoxLayout(page)
+        page_layout.setContentsMargins(0, 0, 0, 0)
+        self.license_views = QStackedWidget()
+        page_layout.addWidget(self.license_views, 1)
+        list_page = QWidget()
+        layout = QVBoxLayout(list_page)
         layout.setContentsMargins(4, 8, 4, 8)
         layout.setSpacing(10)
 
@@ -330,7 +404,6 @@ class LicenseManagerPage(QWidget):
         issue_actions.addWidget(self.issue_button)
         issue_layout.addLayout(issue_actions)
         self.issue_panel.hide()
-        layout.addWidget(self.issue_panel)
 
         self.activation_panel, activation_layout = self._card(
             "Clave de licencia · se muestra una sola vez"
@@ -359,7 +432,6 @@ class LicenseManagerPage(QWidget):
         self.activation_copy_status.setObjectName("mutedText")
         activation_layout.addWidget(self.activation_copy_status)
         self.activation_panel.hide()
-        layout.addWidget(self.activation_panel)
 
         self.license_table = QTableWidget(0, 8)
         self.license_table.setObjectName("licenseTable")
@@ -443,7 +515,7 @@ class LicenseManagerPage(QWidget):
         reissue_actions = QHBoxLayout()
         reissue_actions.addStretch(1)
         reissue_cancel = QPushButton("Cancelar")
-        reissue_cancel.clicked.connect(self.reissue_panel.hide)
+        reissue_cancel.clicked.connect(self.show_license_list)
         self.reissue_confirm_button = QPushButton("Generar nueva clave")
         self.reissue_confirm_button.setObjectName("primaryButton")
         self.reissue_confirm_button.clicked.connect(self.reissue_license_key)
@@ -451,7 +523,6 @@ class LicenseManagerPage(QWidget):
         reissue_actions.addWidget(self.reissue_confirm_button)
         reissue_layout.addLayout(reissue_actions)
         self.reissue_panel.hide()
-        layout.addWidget(self.reissue_panel)
 
         self.details_panel, details_layout = self._card("Detalles de la licencia")
         self.detail_labels: dict[str, QLabel] = {}
@@ -570,7 +641,6 @@ class LicenseManagerPage(QWidget):
             alignment=Qt.AlignmentFlag.AlignRight,
         )
         self.details_panel.hide()
-        layout.addWidget(self.details_panel)
 
         self.pending_inline_action: tuple[str, str, str] | None = None
         self.inline_action_panel, inline_action_layout = self._card("Confirmar acción")
@@ -593,7 +663,6 @@ class LicenseManagerPage(QWidget):
         inline_action_buttons.addWidget(self.inline_action_confirm_button)
         inline_action_layout.addLayout(inline_action_buttons)
         self.inline_action_panel.hide()
-        layout.addWidget(self.inline_action_panel)
 
         self.renew_panel, renew_layout = self._card("Renovar licencia")
         renew_row = QHBoxLayout()
@@ -608,12 +677,11 @@ class LicenseManagerPage(QWidget):
         self.renew_confirm_button.setObjectName("primaryButton")
         self.renew_confirm_button.clicked.connect(self.renew_license)
         renew_cancel = QPushButton("Cancelar")
-        renew_cancel.clicked.connect(self.renew_panel.hide)
+        renew_cancel.clicked.connect(self.show_license_list)
         renew_row.addWidget(renew_cancel)
         renew_row.addWidget(self.renew_confirm_button)
         renew_layout.addLayout(renew_row)
         self.renew_panel.hide()
-        layout.addWidget(self.renew_panel)
 
         self.revoke_panel, revoke_layout = self._card("Bloquear licencia")
         revoke_description = QLabel(
@@ -630,14 +698,33 @@ class LicenseManagerPage(QWidget):
         self.revoke_confirm_button.setObjectName("primaryButton")
         self.revoke_confirm_button.clicked.connect(self.revoke_license)
         revoke_cancel = QPushButton("Cancelar")
-        revoke_cancel.clicked.connect(self.revoke_panel.hide)
+        revoke_cancel.clicked.connect(self.show_license_list)
         revoke_row.addWidget(self.revoke_reason_input, 1)
         revoke_row.addWidget(revoke_cancel)
         revoke_row.addWidget(self.revoke_confirm_button)
         revoke_layout.addLayout(revoke_row)
         self.revoke_panel.hide()
-        layout.addWidget(self.revoke_panel)
-
+        self.license_list_page = list_page
+        self.issue_page = self._build_internal_page("Nueva licencia", self.issue_panel,
+            "Configura el producto, titular, capacidad y vigencia antes de emitir.")
+        self.activation_page = self._build_internal_page("Clave generada", self.activation_panel,
+            "Copia y resguarda la clave. App Manager conserva una copia cifrada.")
+        self.details_page = self._build_internal_page("Detalle de licencia", self.details_panel,
+            "Información, sucursales, dispositivos y actividad de esta licencia.")
+        self.reissue_page = self._build_internal_page("Renovar clave comercial", self.reissue_panel,
+            "La clave anterior dejará de autorizar nuevas activaciones.")
+        self.inline_action_page = self._build_internal_page("Confirmar operación", self.inline_action_panel,
+            "Revisa el alcance de la operación e indica el motivo para continuar.")
+        self.renew_page = self._build_internal_page("Renovar licencia", self.renew_panel,
+            "Define la nueva fecha de vencimiento de esta licencia.")
+        self.revoke_page = self._build_internal_page("Bloquear licencia", self.revoke_panel,
+            "El bloqueo se aplicará en la siguiente validación online del cliente.")
+        for internal_page in (self.license_list_page, self.issue_page, self.activation_page,
+                              self.details_page, self.reissue_page, self.inline_action_page,
+                              self.renew_page, self.revoke_page):
+            self.license_views.addWidget(internal_page)
+        self.license_views.setCurrentWidget(self.license_list_page)
+        self._action_return_page = self.license_list_page
         return page
 
     def _build_products_tab(self) -> QWidget:
@@ -870,6 +957,27 @@ class LicenseManagerPage(QWidget):
             None,
         )
 
+    def show_previous_license_view(self) -> None:
+        """Return to the originating screen when a nested action is cancelled."""
+        if self.license_views.currentWidget() is self.inline_action_page:
+            self.cancel_inline_action()
+        else:
+            self.show_license_list()
+
+    def show_license_list(self) -> None:
+        """Return to the persistent license list without opening another window."""
+        for panel in (
+            self.issue_panel, self.activation_panel, self.details_panel,
+            self.reissue_panel, self.inline_action_panel, self.renew_panel,
+            self.revoke_panel,
+        ):
+            panel.hide()
+        self.issue_toggle_button.setText("Generar licencia")
+        self.activation_code_input.clear()
+        self.activation_copy_status.clear()
+        self.tabs.setCurrentIndex(0)
+        self.license_views.setCurrentWidget(self.license_list_page)
+
     def update_action_state(self) -> None:
         selected = self.selected_license()
         enabled = selected is not None
@@ -889,7 +997,7 @@ class LicenseManagerPage(QWidget):
             self.revoke_panel.hide()
 
     def toggle_issue_form(self) -> None:
-        visible = not self.issue_panel.isVisible()
+        visible = self.license_views.currentWidget() is not self.issue_page
         if visible and not any(
             product.get("status") == "active" for product in self.products
         ):
@@ -899,15 +1007,15 @@ class LicenseManagerPage(QWidget):
                 error=True,
             )
             return
-        self.issue_panel.setVisible(visible)
-        if not visible:
+        if visible:
+            self.issue_panel.show()
+            self.license_views.setCurrentWidget(self.issue_page)
+        else:
+            self.show_license_list()
             self.issue_subject_input.clear()
             self.issue_permissions_input.setText("use,updates")
             self.issue_sale_note_input.clear()
             self.issue_payment_confirmed_input.setChecked(False)
-        self.issue_toggle_button.setText(
-            "Ocultar formulario" if visible else "Nueva licencia"
-        )
 
     def create_product(self) -> None:
         code = self.product_code_input.text().strip()
@@ -1025,6 +1133,7 @@ class LicenseManagerPage(QWidget):
             self.activation_code_input.setText(activation_code)
             self.activation_copy_status.clear()
             self.activation_panel.show()
+            self.license_views.setCurrentWidget(self.activation_page)
             self._set_feedback(
                 "Licencia emitida. La clave quedó resguardada cifrada en App Manager. Copia y entrégala al cliente."
             )
@@ -1047,6 +1156,8 @@ class LicenseManagerPage(QWidget):
         self.activation_code_input.clear()
         self.activation_copy_status.clear()
         self.activation_panel.hide()
+        if self.license_views.currentWidget() is self.activation_page:
+            self.license_views.setCurrentWidget(self.license_list_page)
 
     def show_license_details(self) -> None:
         selected = self.selected_license()
@@ -1171,6 +1282,7 @@ class LicenseManagerPage(QWidget):
         self.details_panel.show()
         self.renew_panel.hide()
         self.revoke_panel.hide()
+        self.license_views.setCurrentWidget(self.details_page)
         self._set_feedback("Detalles de licencia cargados.")
 
     def populate_enterprise_devices(self) -> None:
@@ -1320,6 +1432,7 @@ class LicenseManagerPage(QWidget):
         self.activation_code_input.setText(format_license_key(serial))
         self.activation_copy_status.clear()
         self.activation_panel.show()
+        self.license_views.setCurrentWidget(self.activation_page)
         self._set_feedback("Número de serie consultado. La acción quedó registrada en auditoría.")
 
     def begin_inline_action(
@@ -1337,12 +1450,16 @@ class LicenseManagerPage(QWidget):
             else "Confirmar eliminación"
         )
         self.inline_action_panel.show()
+        self._action_return_page = self.license_views.currentWidget()
+        self.license_views.setCurrentWidget(self.inline_action_page)
         self.inline_action_reason_input.setFocus()
 
     def cancel_inline_action(self) -> None:
         self.pending_inline_action = None
         self.inline_action_reason_input.clear()
         self.inline_action_panel.hide()
+        return_page = self._action_return_page or self.license_list_page
+        self.license_views.setCurrentWidget(return_page)
 
     def release_selected(self) -> None:
         selected = self.selected_license()
@@ -1468,6 +1585,7 @@ class LicenseManagerPage(QWidget):
         self.details_panel.hide()
         self.renew_panel.hide()
         self.revoke_panel.hide()
+        self.license_views.setCurrentWidget(self.reissue_page)
 
     def reissue_license_key(self) -> None:
         selected = self.selected_license()
@@ -1496,6 +1614,7 @@ class LicenseManagerPage(QWidget):
                 self.activation_code_input.setText(key)
                 self.activation_copy_status.clear()
                 self.activation_panel.show()
+                self.license_views.setCurrentWidget(self.activation_page)
                 self._set_feedback(
                     "Nueva clave generada. La clave anterior quedó invalidada; copia y resguarda esta antes de ocultarla."
                 )
@@ -1520,6 +1639,7 @@ class LicenseManagerPage(QWidget):
         self.renew_panel.show()
         self.details_panel.hide()
         self.revoke_panel.hide()
+        self.license_views.setCurrentWidget(self.renew_page)
 
     def renew_license(self) -> None:
         selected = self.selected_license()
@@ -1538,6 +1658,7 @@ class LicenseManagerPage(QWidget):
         else:
             self.renew_panel.hide()
             self.refresh_all(silent=True)
+            self.show_license_list()
             self._set_feedback(
                 "Licencia renovada. El documento quedó firmado nuevamente."
             )
@@ -1552,6 +1673,7 @@ class LicenseManagerPage(QWidget):
         self.revoke_panel.show()
         self.details_panel.hide()
         self.renew_panel.hide()
+        self.license_views.setCurrentWidget(self.revoke_page)
         self.revoke_reason_input.setFocus()
 
     def revoke_license(self) -> None:
@@ -1586,6 +1708,7 @@ class LicenseManagerPage(QWidget):
         else:
             self.revoke_panel.hide()
             self.refresh_all(silent=True)
+            self.show_license_list()
             self._set_feedback("Licencia bloqueada correctamente.")
         finally:
             self.revoke_confirm_button.setEnabled(True)
