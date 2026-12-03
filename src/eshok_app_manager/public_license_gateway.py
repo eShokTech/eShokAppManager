@@ -41,7 +41,7 @@ def _service_data_directory() -> Path | None:
 
     import winreg
 
-    registry_path = r"SYSTEM\\CurrentControlSet\\Services\\eShokAppManager\\Parameters"
+    registry_path = r"SYSTEM\CurrentControlSet\Services\eShokAppManager\Parameters"
     try:
         with winreg.OpenKey(
             winreg.HKEY_LOCAL_MACHINE,
