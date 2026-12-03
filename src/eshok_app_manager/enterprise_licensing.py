@@ -256,7 +256,7 @@ class EnterpriseLicenseService:
                JOIN license_branches b ON b.id = d.branch_id
                JOIN licenses l ON l.id = d.license_id
                JOIN products p ON p.id = l.product_id
-               WHERE d.token_hash = ? AND d.revoked_at IS NULL""",
+               WHERE d.token_hash = ? AND d.revoked_at IS NULL AND d.is_primary_device = 1""",
             (_token_hash(activation_token.strip()),),
         ).fetchone()
         if row is None:
@@ -349,6 +349,7 @@ class EnterpriseLicenseService:
             "branch_name": branch["name"],
             "branch_role": branch["role"],
             "device_id": device["id"],
+            "device_role": "primary" if device.get("is_primary_device") else "member",
             "device_label": device.get("device_label") or "Dispositivo",
             "device_fingerprint": (
                 device.get("device_fingerprint") or device["installation_id"]
@@ -566,8 +567,8 @@ class EnterpriseLicenseService:
                     connection.execute(
                         """INSERT INTO license_devices
                            (id, license_id, branch_id, installation_id, device_label,
-                            token_hash, activated_at, last_validated_at)
-                           VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                            token_hash, activated_at, last_validated_at, is_primary_device)
+                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)""",
                         (device_id, license_row["id"], branch["id"], installation_id,
                          label, token_digest, now, now),
                     )
@@ -595,8 +596,8 @@ class EnterpriseLicenseService:
                 connection.execute(
                     """INSERT INTO license_devices
                        (id, license_id, branch_id, installation_id, device_label,
-                        token_hash, activated_at, last_validated_at)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                        token_hash, activated_at, last_validated_at, is_primary_device)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)""",
                     (device_id, license_row["id"], branch_data["id"], installation_id,
                      label, token_digest, now, now),
                 )
