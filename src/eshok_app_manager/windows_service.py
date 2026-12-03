@@ -268,8 +268,10 @@ class EShokAppManagerService(win32serviceutil.ServiceFramework):
         self.ReportServiceStatus(win32service.SERVICE_STOP_PENDING)
         if self.server:
             self.server.should_exit = True
-        if self.remote_gateway:
-            self.remote_gateway.stop()
+        # SvcStop can run before startup has attached the gateway runtime.
+        remote_gateway = getattr(self, "remote_gateway", None)
+        if remote_gateway is not None:
+            remote_gateway.stop()
         win32event.SetEvent(self.stop_event)
 
     def SvcDoRun(self):
@@ -330,8 +332,9 @@ class EShokAppManagerService(win32serviceutil.ServiceFramework):
             try:
                 self.server.run()
             finally:
-                if self.remote_gateway:
-                    self.remote_gateway.stop()
+                remote_gateway = getattr(self, "remote_gateway", None)
+                if remote_gateway is not None:
+                    remote_gateway.stop()
             servicemanager.LogInfoMsg("eShok App Manager: servicio detenido")
         except Exception as exc:
             servicemanager.LogErrorMsg(
