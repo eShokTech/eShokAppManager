@@ -314,6 +314,16 @@ class EnterpriseLicenseService:
             datetime.fromisoformat(license_row["expires_at"])
             if license_row.get("expires_at") else None
         )
+        raw_permissions = license_row.get("permissions_json")
+        try:
+            permissions = (
+                json.loads(raw_permissions)
+                if isinstance(raw_permissions, str) else []
+            )
+        except json.JSONDecodeError:
+            permissions = []
+        if not isinstance(permissions, list):
+            permissions = []
         if license_expiry is not None:
             if license_expiry.tzinfo is None:
                 license_expiry = license_expiry.replace(tzinfo=UTC)
@@ -347,7 +357,10 @@ class EnterpriseLicenseService:
             "device_metadata": device_metadata,
             "branch_limit": int(license_row["branch_limit"]),
             "devices_per_branch": int(license_row["devices_per_branch"]),
+            "license_not_before": license_row.get("not_before") or iso(instant),
             "license_expires_at": license_row.get("expires_at"),
+            "offline_grace_days": int(license_row.get("offline_grace_days", 0)),
+            "permissions": [value for value in permissions if isinstance(value, str)],
             "issued_at": iso(instant),
             "expires_at": iso(lease_expiry),
             "check_interval_days": CHECK_INTERVAL_DAYS,
@@ -1102,8 +1115,8 @@ class EnterpriseLicenseService:
                           l.subject, l.revoked_at AS license_revoked_at,
                           l.not_before AS license_not_before,
                           l.expires_at AS license_expires_at,
-                          l.branch_limit, l.devices_per_branch,
-                          p.status AS product_status
+                          l.permissions_json, l.branch_limit, l.devices_per_branch,
+                          p.offline_grace_days, p.status AS product_status
                    FROM license_access_requests r
                    JOIN license_branches b ON b.id = r.branch_id
                    JOIN licenses l ON l.id = r.license_id
@@ -1408,7 +1421,8 @@ class EnterpriseLicenseService:
                           l.revoked_at AS license_revoked_at,
                           l.not_before, l.expires_at, l.branch_limit,
                           l.devices_per_branch, l.permissions_json,
-                          p.status AS product_status, p.name AS product_name
+                          p.offline_grace_days, p.status AS product_status,
+                          p.name AS product_name
                    FROM license_devices d
                    JOIN license_branches b ON b.id = d.branch_id
                    JOIN licenses l ON l.id = d.license_id
