@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSpinBox,
     QStackedWidget,
     QTableWidget,
@@ -85,39 +86,38 @@ class LicenseManagerPage(QWidget):
         self.more_licenses_available = False
         self.current_details: dict[str, Any] | None = None
 
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
-        content = QWidget()
-        layout = QVBoxLayout(content)
-        layout.setContentsMargins(20, 16, 20, 16)
-        layout.setSpacing(12)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 14, 18, 14)
+        layout.setSpacing(9)
 
+        heading = QHBoxLayout()
+        title_column = QVBoxLayout()
         title = QLabel("Licencias")
         title.setObjectName("pageTitle")
         description = QLabel(
-            "Consulta, genera, libera, bloquea y administra licencias de todos los productos eShok."
+            "Administra licencias, equipos autorizados y productos eShok."
         )
         description.setObjectName("mutedText")
-        layout.addWidget(title)
-        layout.addWidget(description)
+        title_column.addWidget(title)
+        title_column.addWidget(description)
+        heading.addLayout(title_column, 1)
+        layout.addLayout(heading)
+
         self.overview_metrics = self._build_overview_metrics()
+        layout.addWidget(self.overview_metrics["container"])
 
         self.tabs = QTabWidget()
+        self.tabs.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
+        )
         self.tabs.addTab(self._build_licenses_tab(), "Licencias")
         self.tabs.addTab(self._build_products_tab(), "Productos")
-        layout.addWidget(self.tabs)
+        layout.addWidget(self.tabs, 1)
 
         self.feedback_label = QLabel("")
         self.feedback_label.setObjectName("mutedText")
         self.feedback_label.setWordWrap(True)
         layout.addWidget(self.feedback_label)
-        layout.addStretch(1)
-
-        scroll.setWidget(content)
-        outer.addWidget(scroll)
         self.refresh_all(silent=True)
 
     @staticmethod
@@ -296,8 +296,11 @@ class LicenseManagerPage(QWidget):
         page_layout.addWidget(self.license_views, 1)
         list_page = QWidget()
         layout = QVBoxLayout(list_page)
-        layout.setContentsMargins(4, 8, 4, 8)
-        layout.setSpacing(10)
+        layout.setContentsMargins(4, 8, 4, 4)
+        layout.setSpacing(8)
+        list_page.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
+        )
 
         table_heading = QHBoxLayout()
         section_title = QLabel("Licencias emitidas")
@@ -464,13 +467,15 @@ class LicenseManagerPage(QWidget):
         self.license_table.horizontalHeader().setSectionResizeMode(
             QHeaderView.ResizeMode.Stretch
         )
-        self.license_table.setMinimumHeight(144)
-        self.license_table.setMaximumHeight(410)
+        self.license_table.setMinimumHeight(260)
+        self.license_table.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
+        )
         self.license_table.itemSelectionChanged.connect(self.update_action_state)
         self.license_table.cellDoubleClicked.connect(
             lambda _row, _column: self.show_license_details()
         )
-        layout.addWidget(self.license_table)
+        layout.addWidget(self.license_table, 1)
 
         actions = QHBoxLayout()
         self.details_button = QPushButton("Ver detalle")
@@ -780,9 +785,11 @@ class LicenseManagerPage(QWidget):
         self.product_table.horizontalHeader().setSectionResizeMode(
             QHeaderView.ResizeMode.Stretch
         )
-        self.product_table.setMinimumHeight(220)
-        layout.addWidget(self.product_table)
-        layout.addStretch(1)
+        self.product_table.setMinimumHeight(260)
+        self.product_table.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
+        )
+        layout.addWidget(self.product_table, 1)
         return page
 
     def update_license_mode(self, _index: int = 0) -> None:
@@ -914,8 +921,6 @@ class LicenseManagerPage(QWidget):
             if license_data.get("id") == selected_id:
                 self.license_table.selectRow(row)
         self.license_table.blockSignals(False)
-        visible_rows = min(len(self.licenses), 8)
-        self.license_table.setFixedHeight(max(120, min(410, 42 + visible_rows * 40)))
         self.filter_licenses(self.license_search.text())
         self.license_count_label.setText(
             f"{len(self.licenses)} cargadas"
