@@ -451,6 +451,7 @@ def test_device_identity_primary_and_secondary_approval_flow(tmp_path):
     primary_data = primary.json()
     primary_branch_id = primary_data["lease"]["payload"]["branch_id"]
     assert primary_data["lease"]["payload"]["device_role"] == "primary"
+    assert primary_data["lease"]["payload"]["device_role"] == "primary"
     assert primary_data["lease"]["payload"]["device_fingerprint"] == (
         primary_identity["device_fingerprint"]
     )
@@ -463,6 +464,7 @@ def test_device_identity_primary_and_secondary_approval_flow(tmp_path):
     assert details.status_code == 200
     primary_branch = details.json()["enterprise_branches"][0]
     registered_primary = primary_branch["devices"][0]
+    assert registered_primary["is_primary_device"] == 1
     assert registered_primary["device_fingerprint"] == primary_identity["device_fingerprint"]
     assert registered_primary["device_metadata"]["manufacturer"] == "Google"
     assert registered_primary["device_metadata"]["model"] == "Pixel Test"
@@ -541,6 +543,7 @@ def test_device_identity_primary_and_secondary_approval_flow(tmp_path):
     assert status_data["lease"]["payload"]["branch_role"] == "primary"
     assert status_data["lease"]["payload"]["device_role"] == "member"
     assert status_data["lease"]["payload"]["branch_id"] == primary_branch_id
+    assert status_data["lease"]["payload"]["branch_name"] == "Sucursal principal"
     assert status_data["lease"]["payload"]["device_fingerprint"] == (
         secondary_identity["device_fingerprint"]
     )
