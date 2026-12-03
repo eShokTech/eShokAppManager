@@ -3,7 +3,7 @@ from __future__ import annotations
 from unittest.mock import Mock
 
 import pytest
-from PySide6.QtWidgets import QApplication, QSizePolicy
+from PySide6.QtWidgets import QApplication, QLineEdit, QSizePolicy
 
 from eshok_app_manager.client import APIError, AuthSession
 from eshok_app_manager.config import Settings
@@ -181,6 +181,13 @@ def test_license_details_show_and_copy_license_id_for_existing_licenses(
                 "devices": [{
                     "id": "device-primary", "device_label": "POCO F6",
                     "installation_id": "install-fingerprint-001",
+                    "device_fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "is_primary_device": True,
+                    "device_metadata": {
+                        "manufacturer": "Xiaomi",
+                        "model": "POCO F6",
+                        "os_version": "Android 16",
+                    },
                     "activated_at": "2026-12-02T20:07:00+00:00",
                     "last_validated_at": "2026-12-03T14:20:00+00:00",
                     "revoked_at": None,
@@ -204,11 +211,23 @@ def test_license_details_show_and_copy_license_id_for_existing_licenses(
 
         assert page.detail_labels["license_id"].text() == existing_license_id
         assert page.detail_labels["device"].text() == "POCO F6"
-        assert page.detail_labels["fingerprint"].text() == "install-fingerprint-001"
+        assert page.detail_labels["fingerprint"].text() == "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        assert page.detail_labels["device_info"].text() == "Xiaomi · POCO F6 · Android 16"
+        assert page.device_table.columnCount() == 5
+        assert page.device_table.item(0, 2).text() == "aaaaaaaaaaaaaaaa…"
         assert page.detail_labels["last_validated"].text() == "03/12/2026 14:20"
         assert not page.details_panel.isHidden()
         assert page.license_views.currentWidget() is page.details_page
         assert page.copy_license_id_button.isEnabled()
+        page.branch_table.selectRow(0)
+        page.device_table.selectRow(0)
+        assert page.release_primary_device_button.isEnabled()
+        assert not page.revoke_device_button.isEnabled()
+        page.release_selected_primary_device()
+        assert page.pending_inline_action[0] == "primary_device_release"
+        assert not page.primary_release_controls.isHidden()
+        assert page.primary_release_pin_input.echoMode() == QLineEdit.EchoMode.Password
+        page.cancel_inline_action()
 
         page.copy_license_id_button.click()
 

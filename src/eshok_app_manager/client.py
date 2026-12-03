@@ -389,3 +389,29 @@ class AppManagerClient:
             payload={"reason": reason} if reason else {},
             token=token,
         )
+
+
+    def release_primary_device(
+        self,
+        token: str,
+        license_id: str,
+        device_id: str,
+        reason: str,
+        payment_reference: str,
+        pin: str,
+    ) -> dict[str, Any]:
+        result = self._request(
+            "POST",
+            (
+                f"/api/v1/licenses/{quote(license_id, safe='')}"
+                f"/devices/{quote(device_id, safe='')}/release-primary"
+            ),
+            payload={
+                "payment_confirmed": True,
+                "payment_reference": payment_reference,
+                "reason": reason,
+                "pin": pin,
+            },
+            token=token,
+        )
+        return self._expect_object(result, "liberación del dispositivo principal")
