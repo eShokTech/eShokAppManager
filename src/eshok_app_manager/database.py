@@ -152,7 +152,7 @@ CREATE TABLE IF NOT EXISTS license_device_challenges (
     installation_id TEXT NOT NULL,
     device_public_key TEXT NOT NULL,
     device_fingerprint TEXT NOT NULL,
-    purpose TEXT NOT NULL CHECK (purpose IN ('primary_activation', 'access_request')),
+    purpose TEXT NOT NULL CHECK (purpose IN ('primary_activation', 'access_request', 'device_validation')),
     nonce TEXT NOT NULL,
     created_at TEXT NOT NULL,
     expires_at TEXT NOT NULL,
