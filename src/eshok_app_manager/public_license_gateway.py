@@ -274,10 +274,27 @@ def create_public_license_app(
     def verify_enterprise_device(
         payload: EnterpriseVerifyRequest,
     ) -> dict[str, object]:
+        if not all((
+            payload.device_public_key,
+            payload.device_challenge_id,
+            payload.device_signature,
+        )):
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "code": "DEVICE_PROOF_REQUIRED",
+                    "message": "La validación remota requiere demostrar la identidad del equipo.",
+                },
+            )
         try:
             return enterprise.verify(
                 payload.activation_token,
                 payload.installation_id,
+                payload.device_public_key,
+                payload.device_challenge_id,
+                payload.device_signature,
+                payload.device_metadata,
+                require_device_proof=True,
             )
         except LicenseAuthorityError as exc:
             raise raise_authority_error(exc) from exc
