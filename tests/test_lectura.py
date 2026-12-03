@@ -5,7 +5,6 @@ import uuid
 
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
-
 from fastapi.testclient import TestClient
 
 from eshok_app_manager.config import Settings
