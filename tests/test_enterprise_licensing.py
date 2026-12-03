@@ -583,11 +583,16 @@ def test_device_identity_primary_and_secondary_approval_flow(tmp_path):
     assert status_data["lease"]["payload"]["license_expires_at"] is None
     assert status_data["lease"]["payload"]["expires_at"] != pending["expires_at"]
 
+    validation_identity = _device_proof(
+        client, "installation-secondary", "device_validation",
+        secondary_identity["private_key"],
+    )
     verified = client.post(
         "/api/v1/licenses/verify",
         json={
             "activation_token": pending["request_secret"],
             "installation_id": "installation-secondary",
+            **validation_identity,
         },
     )
     assert verified.status_code == 200, verified.text
