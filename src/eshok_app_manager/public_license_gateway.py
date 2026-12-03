@@ -56,6 +56,15 @@ def create_public_license_app(
     if service_data_dir is not None:
         config = replace(config, data_dir=service_data_dir)
 
+    # This gateway is a secondary public surface over the already-running
+    # local authority. It must never bootstrap a new SQLite database when the
+    # configured path is wrong or unavailable.
+    if not config.database_path.is_file():
+        raise FileNotFoundError(
+            "No existe la base de datos de la autoridad local: "
+            f"{config.database_path}. El gateway remoto no creará una base alternativa."
+        )
+
     initialize(config.database_path)
     authority = LicenseAuthority(
         config.database_path,
