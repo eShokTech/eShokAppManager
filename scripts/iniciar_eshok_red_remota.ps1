@@ -69,28 +69,24 @@ try {
     # into a terminating error while hiding the useful Python traceback.
     $DataDirectory = $null
     $ServiceParametersKey = "HKLM:\SYSTEM\CurrentControlSet\Services\eShokAppManager\Parameters"
-    $ServiceConfiguration = Get-ItemProperty -LiteralPath $ServiceParametersKey -Name "DataDirectory" -ErrorAction SilentlyContinue
-    if ($ServiceConfiguration -and -not [string]::IsNullOrWhiteSpace([string]$ServiceConfiguration.DataDirectory)) {
+    try {
+        $ServiceConfiguration = Get-ItemProperty -LiteralPath $ServiceParametersKey -Name "DataDirectory" -ErrorAction Stop
         $DataDirectory = ([string]$ServiceConfiguration.DataDirectory).Trim()
+    } catch {
+        throw "El servicio eShokAppManager no tiene DataDirectory registrado. Actualiza/reinstala el servicio desde la misma carpeta de datos antes de abrir la prueba remota. No usaré el perfil del usuario como respaldo."
     }
 
-    if (-not $DataDirectory) {
-        $DataDirectory = [Environment]::GetEnvironmentVariable("ESHOK_APP_MANAGER_DATA", "Machine")
+    if ([string]::IsNullOrWhiteSpace([string]$DataDirectory) -or -not [System.IO.Path]::IsPathRooted($DataDirectory)) {
+        throw "DataDirectory del servicio está vacío o no es una ruta absoluta. No continuaré con una autoridad alternativa."
     }
-    if (-not $DataDirectory) {
-        $DataDirectory = $env:ESHOK_APP_MANAGER_DATA
+    if (-not (Test-Path -LiteralPath $DataDirectory -PathType Container)) {
+        throw "No existe la carpeta DataDirectory registrada por el servicio: $DataDirectory"
     }
-    if (-not $DataDirectory -and $env:LOCALAPPDATA) {
-        $DataDirectory = Join-Path $env:LOCALAPPDATA "eShok\AppManager"
-    }
-
-    if ([string]::IsNullOrWhiteSpace([string]$DataDirectory) -or -not (Test-Path -LiteralPath $DataDirectory -PathType Container)) {
-        throw "No pude identificar una carpeta de datos existente de App Manager. Revisa DataDirectory del servicio o ESHOK_APP_MANAGER_DATA."
-    }
+    $DataDirectory = (Resolve-Path -LiteralPath $DataDirectory).ProviderPath
 
     $DatabasePath = Join-Path (Join-Path $DataDirectory "data") "app-manager.sqlite3"
     if (-not (Test-Path -LiteralPath $DatabasePath -PathType Leaf)) {
-        throw "La carpeta configurada no contiene la base de datos esperada ($DatabasePath). No crearé otra base ni cambiaré la autoridad local."
+        throw "La carpeta del servicio no contiene la base de datos esperada ($DatabasePath). No crearé otra base ni cambiaré la autoridad local."
     }
 
     # Pass the exact same database location to the gateway process. This also
