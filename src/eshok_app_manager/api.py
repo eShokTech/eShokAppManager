@@ -153,6 +153,13 @@ class EnterpriseRevokeRequest(BaseModel):
     reason: str = Field(default="", max_length=500)
 
 
+class EnterprisePrimaryDeviceReleaseRequest(BaseModel):
+    payment_confirmed: bool
+    payment_reference: str = Field(min_length=3, max_length=160)
+    reason: str = Field(min_length=5, max_length=500)
+    pin: str = Field(min_length=6, max_length=6, pattern=r"^[0-9]{6}$")
+
+
 class LicenseRenewRequest(BaseModel):
     expires_at: datetime
 
@@ -819,6 +826,55 @@ def create_app(
             app.state.enterprise_licenses.revoke_device(
                 license_id, device_id, account["username"],
                 payload.reason if payload else None,
+            )
+        except LicenseAuthorityError as exc:
+            raise authority_error(exc) from exc
+
+    @app.post(
+        "/api/v1/licenses/{license_id}/devices/{device_id}/release-primary"
+    )
+    def release_enterprise_primary_device(
+        license_id: str,
+        device_id: str,
+        payload: EnterprisePrimaryDeviceReleaseRequest,
+        account: dict[str, Any] = Depends(administrator),  # noqa: B008
+    ) -> dict[str, Any]:
+        if not payload.payment_confirmed:
+            raise HTTPException(
+                status_code=422,
+                detail="Debes confirmar que el pago de liberación fue recibido.",
+            )
+        pin_valid = False
+        with database(config.database_path) as connection:
+            row = connection.execute(
+                "SELECT pin_hash FROM accounts WHERE id = ?",
+                (account["id"],),
+            ).fetchone()
+            pin_valid = row is not None and verify_pin(row["pin_hash"], payload.pin)
+            if not pin_valid:
+                app.state.license_authority._event(
+                    connection,
+                    license_id,
+                    "enterprise.primary_device.release_denied",
+                    account["username"],
+                    {
+                        "device_id": device_id,
+                        "reason": "incorrect_admin_pin",
+                        "payment_reference": payload.payment_reference,
+                    },
+                )
+        if not pin_valid:
+            raise HTTPException(
+                status_code=401,
+                detail="El PIN de administrador es incorrecto.",
+            )
+        try:
+            return app.state.enterprise_licenses.release_primary_device(
+                license_id,
+                device_id,
+                account["username"],
+                payload.reason,
+                payload.payment_reference,
             )
         except LicenseAuthorityError as exc:
             raise authority_error(exc) from exc
