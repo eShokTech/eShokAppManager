@@ -1394,6 +1394,7 @@ class LicenseManagerPage(QWidget):
         self.activation_code_input.setText(format_license_key(serial))
         self.activation_copy_status.clear()
         self.activation_panel.show()
+        self.license_views.setCurrentWidget(self.activation_page)
         self._set_feedback("Número de serie consultado. La acción quedó registrada en auditoría.")
 
     def begin_inline_action(
@@ -1411,12 +1412,16 @@ class LicenseManagerPage(QWidget):
             else "Confirmar eliminación"
         )
         self.inline_action_panel.show()
+        self._action_return_page = self.license_views.currentWidget()
+        self.license_views.setCurrentWidget(self.inline_action_page)
         self.inline_action_reason_input.setFocus()
 
     def cancel_inline_action(self) -> None:
         self.pending_inline_action = None
         self.inline_action_reason_input.clear()
         self.inline_action_panel.hide()
+        return_page = self._action_return_page or self.license_list_page
+        self.license_views.setCurrentWidget(return_page)
 
     def release_selected(self) -> None:
         selected = self.selected_license()
@@ -1542,6 +1547,7 @@ class LicenseManagerPage(QWidget):
         self.details_panel.hide()
         self.renew_panel.hide()
         self.revoke_panel.hide()
+        self.license_views.setCurrentWidget(self.reissue_page)
 
     def reissue_license_key(self) -> None:
         selected = self.selected_license()
@@ -1594,6 +1600,7 @@ class LicenseManagerPage(QWidget):
         self.renew_panel.show()
         self.details_panel.hide()
         self.revoke_panel.hide()
+        self.license_views.setCurrentWidget(self.renew_page)
 
     def renew_license(self) -> None:
         selected = self.selected_license()
@@ -1626,6 +1633,7 @@ class LicenseManagerPage(QWidget):
         self.revoke_panel.show()
         self.details_panel.hide()
         self.renew_panel.hide()
+        self.license_views.setCurrentWidget(self.revoke_page)
         self.revoke_reason_input.setFocus()
 
     def revoke_license(self) -> None:
