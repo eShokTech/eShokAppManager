@@ -684,6 +684,20 @@ class EnterpriseLicenseService:
             "primary_activation",
             device_metadata,
         )
+        try:
+            license_document = json.loads(license_row.get("document_json") or "{}")
+        except (TypeError, json.JSONDecodeError):
+            license_document = {}
+        bound_device_code = str(license_document.get("device_code") or "").strip().upper()
+        if bound_device_code:
+            actual_device_code = self._device_registration_code(identity["fingerprint"])
+            if actual_device_code != bound_device_code:
+                raise LicenseAuthorityError(
+                    409,
+                    "LICENSE_DEVICE_MISMATCH",
+                    "Esta licencia fue emitida para otro ID de eShokFix. "
+                    "Verifica que estés usando el teléfono indicado al generar la licencia.",
+                )
         approval_pin_hash = None
         if approval_pin:
             try:
