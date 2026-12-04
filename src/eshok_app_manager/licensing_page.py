@@ -9,9 +9,9 @@ from PySide6.QtCore import QDate, Qt
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
-    QDialog,
     QComboBox,
     QDateEdit,
+    QDialog,
     QFrame,
     QGridLayout,
     QHBoxLayout,
@@ -1823,126 +1823,6 @@ class LicenseManagerPage(QWidget):
             str(selected.get("subject") or "Sin etiqueta"),
             "Esta licencia bloqueada se eliminará permanentemente. El evento de auditoría conservará su referencia y el motivo.",
         )
-
-    def confirm_inline_action(self) -> None:
-        pending = self.pending_inline_action
-        if pending is None:
-            return
-        action, target_id, target_label = pending
-        reason = self.inline_action_reason_input.text().strip()
-        if len(reason) < 5:
-            self._set_feedback("El motivo debe tener al menos cinco caracteres.", error=True)
-            self.inline_action_reason_input.setFocus()
-            return
-
-        confirmations = {
-            "release": (
-                "Confirmar liberación",
-                f"Se liberarán las activaciones de {target_label}. ¿Continuar?",
-            ),
-            "branch": (
-                "Confirmar liberación de sucursal",
-                f"Se deshabilitará {target_label} y se revocarán sus dispositivos e invitaciones. ¿Continuar?",
-            ),
-            "device": (
-                "Confirmar liberación de dispositivo",
-                f"Se revocará la autorización secundaria de {target_label}. ¿Continuar?",
-            ),
-            "primary_device_release": (
-                "Confirmar liberación del principal",
-                f"Se liberará la plaza principal de {target_label} para que otra instalación pueda vincularse. Solo continuar si el pago está recibido. ¿Continuar?",
-            ),
-            "delete": (
-                "Eliminar licencia bloqueada",
-                f"Se eliminará permanentemente la licencia de {target_label}. La auditoría conservará el registro. ¿Continuar?",
-            ),
-        }
-        title, message = confirmations[action]
-        answer = QMessageBox.question(
-            self,
-            title,
-            message,
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
-        )
-        if answer != QMessageBox.StandardButton.Yes:
-            return
-
-        self.inline_action_confirm_button.setEnabled(False)
-        try:
-            if action == "release":
-                result = self.client.release_license(self.token, target_id, reason)
-                feedback = (
-                    f"Licencia liberada. Se liberaron "
-                    f"{result.get('released_activations', 0)} activaciones."
-                )
-            elif action == "branch":
-                if not self.current_license_id:
-                    raise APIError("No hay una licencia seleccionada.")
-                self.client.revoke_enterprise_branch(
-                    self.token, self.current_license_id, target_id, reason
-                )
-                feedback = "Sucursal liberada; sus equipos e invitaciones quedaron revocados."
-            elif action == "device":
-                if not self.current_license_id:
-                    raise APIError("No hay una licencia seleccionada.")
-                self.client.revoke_enterprise_device(
-                    self.token, self.current_license_id, target_id, reason
-                )
-                feedback = "Dispositivo secundario liberado correctamente."
-            elif action == "primary_device_release":
-                if not self.current_license_id:
-                    raise APIError("No hay una licencia seleccionada.")
-                pin = self.primary_release_pin_input.text().strip()
-                payment_reference = self.primary_release_payment_reference_input.text().strip()
-                if len(pin) != 6 or not pin.isdigit():
-                    self._set_feedback(
-                        "Introduce el PIN administrativo de seis dígitos.",
-                        error=True,
-                    )
-                    self.primary_release_pin_input.setFocus()
-                    return
-                if len(payment_reference) < 3:
-                    self._set_feedback(
-                        "Introduce la referencia del pago recibido.",
-                        error=True,
-                    )
-                    self.primary_release_payment_reference_input.setFocus()
-                    return
-                if not self.primary_release_payment_confirmed.isChecked():
-                    self._set_feedback(
-                        "Confirma que el pago de liberación fue recibido.",
-                        error=True,
-                    )
-                    return
-                result = self.client.release_primary_device(
-                    self.token,
-                    self.current_license_id,
-                    target_id,
-                    reason,
-                    payment_reference,
-                    pin,
-                )
-                feedback = (
-                    "Plaza principal liberada y registrada en auditoría. "
-                    f"Referencia: {result.get('payment_reference', payment_reference)}."
-                )
-            else:
-                self.client.delete_license(self.token, target_id, reason)
-                feedback = "Licencia bloqueada eliminada. El evento permanece en auditoría."
-        except APIError as exc:
-            self._set_feedback(str(exc), error=True)
-            return
-        finally:
-            self.inline_action_confirm_button.setEnabled(True)
-
-        self.cancel_inline_action()
-        self.refresh_all(silent=True)
-        if action in {"branch", "device", "primary_device_release"}:
-            self.show_license_details()
-        else:
-            self.details_panel.hide()
-        self._set_feedback(feedback)
 
     def copy_license_id(self) -> None:
         license_id = self.detail_labels["license_id"].text().strip()
