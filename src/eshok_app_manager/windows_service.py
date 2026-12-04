@@ -13,13 +13,6 @@ from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 
-from .config import Settings
-from .remote_access import (
-    RemoteTunnelConfig,
-    read_remote_tunnel_configuration,
-    read_tailscale_funnel_url,
-)
-
 _DLL_DIRECTORY_HANDLES: list[object] = []
 SERVICE_PARAMETERS_KEY = (
     r"SYSTEM\CurrentControlSet\Services\eShokAppManager\Parameters"
@@ -52,6 +45,8 @@ def configure_service_dll_search_path() -> None:
         platlib,
         purelib / "pywin32_system32",
         platlib / "pywin32_system32",
+        purelib / "cryptography" / "hazmat" / "bindings",
+        platlib / "cryptography" / "hazmat" / "bindings",
         purelib / "_argon2_cffi_bindings",
         platlib / "_argon2_cffi_bindings",
     )
@@ -69,6 +64,17 @@ def configure_service_dll_search_path() -> None:
 # Must run before importing pywin32 modules or application modules that load
 # native extensions (argon2-cffi / cffi).
 configure_service_dll_search_path()
+
+# Load application modules only after registering native DLL directories.
+# remote_access imports key_store, which loads cryptography's Rust extension.
+# The embedded pythonservice.exe host does not inherit the same DLL search
+# behavior as an interactive python.exe process.
+_config_module = importlib.import_module(".config", __package__)
+_remote_access_module = importlib.import_module(".remote_access", __package__)
+Settings = _config_module.Settings
+RemoteTunnelConfig = _remote_access_module.RemoteTunnelConfig
+read_remote_tunnel_configuration = _remote_access_module.read_remote_tunnel_configuration
+read_tailscale_funnel_url = _remote_access_module.read_tailscale_funnel_url
 
 # Import PyWin32 dynamically only after the DLL search directories are active.
 servicemanager = importlib.import_module("servicemanager")
