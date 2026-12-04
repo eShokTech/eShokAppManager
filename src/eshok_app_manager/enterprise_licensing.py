@@ -246,6 +246,255 @@ class EnterpriseLicenseService:
                 )
         return identity
 
+    @staticmethod
+    def _device_registration_code(fingerprint: str) -> str:
+        # Stable, human-readable ID derived from the public-key hash.
+        value = fingerprint[:16].upper()
+        return f"EQ-{value[:8]}-{value[8:16]}"
+
+    @staticmethod
+    def _device_registration_view(row) -> dict[str, Any]:
+        try:
+            metadata = json.loads(row["device_metadata_json"] or "{}")
+        except (TypeError, json.JSONDecodeError):
+            metadata = {}
+        if not isinstance(metadata, dict):
+            metadata = {}
+        return {
+            "registration_id": row["id"],
+            "device_code": row["device_code"],
+            "installation_id": row["installation_id"],
+            "device_label": row["device_label"],
+            "device_fingerprint": row["device_fingerprint"],
+            "device_metadata": metadata,
+            "status": row["status"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+            "last_seen_at": row["last_seen_at"],
+            "expires_at": row["expires_at"],
+            "reviewed_at": row["reviewed_at"],
+            "reviewed_by": row["reviewed_by"],
+            "review_reason": row["review_reason"],
+        }
+
+    def register_pending_device(
+        self,
+        installation_id: str,
+        device_label: str,
+        device_public_key: str,
+        device_challenge_id: str,
+        device_signature: str,
+        device_metadata: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        installation_id = installation_id.strip()
+        label = device_label.strip()
+        if not installation_id or len(installation_id) > 128:
+            raise LicenseAuthorityError(
+                422, "INVALID_INSTALLATION", "El identificador de instalación no es válido."
+            )
+        if not label:
+            raise LicenseAuthorityError(
+                422, "DEVICE_LABEL_REQUIRED", "Indica un nombre para reconocer el dispositivo."
+            )
+        label = label[:120]
+
+        identity = self._consume_device_challenge(
+            device_challenge_id,
+            installation_id,
+            device_public_key,
+            device_signature,
+            "device_pre_registration",
+            device_metadata,
+        )
+        now_dt = utc_now()
+        now = iso(now_dt)
+        expires_at = iso(now_dt + timedelta(days=30))
+        registration_id = str(uuid.uuid4())
+        device_code = self._device_registration_code(identity["fingerprint"])
+
+        with database(self.database_path) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            active_device = connection.execute(
+                """SELECT d.id
+                   FROM license_devices d
+                   WHERE d.revoked_at IS NULL
+                     AND (d.installation_id = ? OR d.device_fingerprint = ?)
+                   LIMIT 1""",
+                (installation_id, identity["fingerprint"]),
+            ).fetchone()
+            if active_device is not None:
+                raise LicenseAuthorityError(
+                    409,
+                    "DEVICE_ALREADY_LICENSED",
+                    "Este dispositivo ya está vinculado a una licencia activa.",
+                )
+
+            existing = connection.execute(
+                "SELECT * FROM device_registrations WHERE device_fingerprint = ?",
+                (identity["fingerprint"],),
+            ).fetchone()
+            if existing is not None:
+                if existing["status"] == "linked":
+                    raise LicenseAuthorityError(
+                        409,
+                        "DEVICE_ALREADY_LINKED",
+                        "Este dispositivo ya fue vinculado a una licencia.",
+                    )
+                if existing["installation_id"] != installation_id:
+                    raise LicenseAuthorityError(
+                        409,
+                        "DEVICE_IDENTITY_CONFLICT",
+                        "La identidad criptográfica ya está registrada con otra instalación.",
+                    )
+                connection.execute(
+                    """UPDATE device_registrations
+                       SET device_label = ?, device_metadata_json = ?,
+                           status = 'pending', updated_at = ?, last_seen_at = ?,
+                           expires_at = ?, reviewed_at = NULL, reviewed_by = NULL,
+                           review_reason = NULL
+                       WHERE id = ?""",
+                    (
+                        label,
+                        identity["metadata_json"],
+                        now,
+                        now,
+                        expires_at,
+                        existing["id"],
+                    ),
+                )
+                row = connection.execute(
+                    "SELECT * FROM device_registrations WHERE id = ?",
+                    (existing["id"],),
+                ).fetchone()
+                event_type = "device.registration.refreshed"
+            else:
+                connection.execute(
+                    """INSERT INTO device_registrations
+                       (id, device_code, installation_id, device_label,
+                        device_public_key, device_fingerprint, device_metadata_json,
+                        status, created_at, updated_at, last_seen_at, expires_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)""",
+                    (
+                        registration_id,
+                        device_code,
+                        installation_id,
+                        label,
+                        identity["public_key"],
+                        identity["fingerprint"],
+                        identity["metadata_json"],
+                        now,
+                        now,
+                        now,
+                        expires_at,
+                    ),
+                )
+                row = connection.execute(
+                    "SELECT * FROM device_registrations WHERE id = ?",
+                    (registration_id,),
+                ).fetchone()
+                event_type = "device.registration.created"
+
+            self.authority._event(
+                connection,
+                None,
+                event_type,
+                "public_gateway",
+                {
+                    "registration_id": row["id"],
+                    "device_code": row["device_code"],
+                    "installation_id": installation_id,
+                    "device_fingerprint": identity["fingerprint"],
+                    "device_label": label,
+                    "status": "pending",
+                },
+            )
+
+        return self._device_registration_view(row)
+
+    def list_device_registrations(
+        self,
+        status_filter: str = "pending",
+        limit: int = 200,
+    ) -> list[dict[str, Any]]:
+        if status_filter not in {"pending", "rejected", "expired", "all"}:
+            raise LicenseAuthorityError(
+                422, "INVALID_REGISTRATION_FILTER", "El filtro de registro no es válido."
+            )
+        bounded_limit = max(1, min(int(limit), 500))
+        now = iso(utc_now())
+        with database(self.database_path) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            connection.execute(
+                """UPDATE device_registrations
+                   SET status = 'expired', updated_at = ?
+                   WHERE status = 'pending' AND expires_at <= ?""",
+                (now, now),
+            )
+            if status_filter == "all":
+                rows = connection.execute(
+                    """SELECT * FROM device_registrations
+                       ORDER BY CASE status WHEN 'pending' THEN 0 ELSE 1 END,
+                                created_at DESC
+                       LIMIT ?""",
+                    (bounded_limit,),
+                ).fetchall()
+            else:
+                rows = connection.execute(
+                    """SELECT * FROM device_registrations
+                       WHERE status = ?
+                       ORDER BY created_at DESC LIMIT ?""",
+                    (status_filter, bounded_limit),
+                ).fetchall()
+            return [self._device_registration_view(row) for row in rows]
+
+    def reject_device_registration(
+        self,
+        registration_id: str,
+        reason: str,
+        actor: str,
+    ) -> None:
+        normalized_reason = reason.strip()
+        if len(normalized_reason) < 5:
+            raise LicenseAuthorityError(
+                422, "REGISTRATION_REASON_REQUIRED",
+                "El motivo debe contener al menos cinco caracteres.",
+            )
+        now = iso(utc_now())
+        with database(self.database_path) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT * FROM device_registrations WHERE id = ?",
+                (registration_id,),
+            ).fetchone()
+            if row is None:
+                raise LicenseAuthorityError(
+                    404, "REGISTRATION_NOT_FOUND", "No se encontró el registro del dispositivo."
+                )
+            if row["status"] != "pending":
+                raise LicenseAuthorityError(
+                    409, "REGISTRATION_NOT_PENDING",
+                    "Solo se pueden rechazar registros que estén pendientes.",
+                )
+            connection.execute(
+                """UPDATE device_registrations
+                   SET status = 'rejected', updated_at = ?, reviewed_at = ?,
+                       reviewed_by = ?, review_reason = ?
+                   WHERE id = ? AND status = 'pending'""",
+                (now, now, actor, normalized_reason[:500], registration_id),
+            )
+            self.authority._event(
+                connection,
+                None,
+                "device.registration.rejected",
+                actor,
+                {
+                    "registration_id": registration_id,
+                    "device_code": row["device_code"],
+                    "device_fingerprint": row["device_fingerprint"],
+                    "reason": normalized_reason[:500],
+                },
+            )
+
     def _primary_device_for_token(self, connection, activation_token: str):
         row = connection.execute(
             """SELECT d.*, b.role AS branch_role, b.status AS branch_status,
