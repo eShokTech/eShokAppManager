@@ -688,7 +688,10 @@ class EnterpriseLicenseService:
             license_document = json.loads(license_row.get("document_json") or "{}")
         except (TypeError, json.JSONDecodeError):
             license_document = {}
-        bound_device_code = str(license_document.get("device_code") or "").strip().upper()
+        bound_device_code = (
+            str(license_document.get("device_code") or "").strip().upper()
+            if isinstance(license_document, dict) else ""
+        )
         if bound_device_code:
             actual_device_code = self._device_registration_code(identity["fingerprint"])
             if actual_device_code != bound_device_code:
