@@ -383,8 +383,8 @@ def initialize(path: Path) -> None:
             "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (8, ?)",
             (applied_at,),
         )
-        # Phase 10: pre-license device registration for first-run mobile installs.
-        connection.executescript(DEVICE_REGISTRATION_SCHEMA)
+        # Phase 10: pre-license device registration is created by
+        # ENTERPRISE_LICENSE_SCHEMA above; record the schema milestone here.
         connection.execute(
             "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (9, ?)",
             (applied_at,),
