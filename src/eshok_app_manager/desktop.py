@@ -98,6 +98,10 @@ class DesktopWindow(QMainWindow):
             background: #FFFFFF;
             border: 1px solid #E8E2F0;
         }
+        QFrame#remoteStatusBar {
+            background: #FBFAFD;
+            border-bottom: 1px solid #E8E2F0;
+        }
         QPushButton {
             border: 1px solid #DDD6E8;
             border-radius: 8px;
@@ -327,6 +331,29 @@ class DesktopWindow(QMainWindow):
         header_layout.addWidget(self.logout_button)
         outer.addWidget(header)
 
+        # Keep the public mobile gateway address visible across every section.
+        # The admin API remains local; only this restricted HTTPS origin is shown.
+        remote_bar = QFrame()
+        remote_bar.setObjectName("remoteStatusBar")
+        remote_layout = QHBoxLayout(remote_bar)
+        remote_layout.setContentsMargins(22, 7, 20, 7)
+        remote_layout.setSpacing(10)
+        remote_caption = QLabel("GATEWAY HTTPS")
+        remote_caption.setObjectName("mutedText")
+        remote_caption.setStyleSheet("font-size: 8pt; font-weight: 750; letter-spacing: 0.5px;")
+        self.remote_url_label = QLabel("Consultando dirección pública…")
+        self.remote_url_label.setObjectName("mutedText")
+        self.remote_url_label.setMinimumWidth(0)
+        self.remote_url_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.remote_url_label.setToolTip("Dirección HTTPS del gateway restringido para eShokFix Mobile")
+        self.remote_copy_button = QPushButton("Copiar URL")
+        self.remote_copy_button.setEnabled(False)
+        self.remote_copy_button.clicked.connect(self.copy_remote_gateway_url)
+        remote_layout.addWidget(remote_caption)
+        remote_layout.addWidget(self.remote_url_label, 1)
+        remote_layout.addWidget(self.remote_copy_button)
+        outer.addWidget(remote_bar)
+
         body = QHBoxLayout()
         body.setContentsMargins(0, 0, 0, 0)
         body.setSpacing(0)
@@ -537,6 +564,8 @@ class DesktopWindow(QMainWindow):
         try:
             status = self.client.server_status(self.session.access_token)
         except APIError as exc:
+            self.remote_url_label.setText("No se pudo consultar la URL HTTPS del gateway.")
+            self.remote_copy_button.setEnabled(False)
             if exc.status_code == 401:
                 self._return_to_login("La sesión venció. Inicia sesión nuevamente.")
             else:
@@ -556,9 +585,27 @@ class DesktopWindow(QMainWindow):
         )
         self.status_pill.style().unpolish(self.status_pill)
         self.status_pill.style().polish(self.status_pill)
+        remote_gateway = status.get("remote_gateway")
+        remote_url = (
+            str(remote_gateway.get("url") or "").strip()
+            if isinstance(remote_gateway, dict)
+            else ""
+        )
+        self.remote_url_label.setText(
+            remote_url or "Sin URL HTTPS configurada. Activa la conexión remota en Configuración."
+        )
+        self.remote_url_label.setToolTip(remote_url or "Gateway remoto no configurado")
+        self.remote_copy_button.setEnabled(bool(remote_url))
         if self.dashboard_view is not None:
             self.dashboard_view.refresh()
         self.refresh_button.setEnabled(True)
+
+    def copy_remote_gateway_url(self) -> None:
+        value = self.remote_url_label.text().strip()
+        if value.startswith("https://"):
+            QApplication.clipboard().setText(value)
+            self.remote_copy_button.setText("Copiada")
+            QTimer.singleShot(1800, lambda: self.remote_copy_button.setText("Copiar URL"))
 
     def _pin_changed(self) -> None:
         self._return_to_login("PIN actualizado. Inicia sesión nuevamente.")
