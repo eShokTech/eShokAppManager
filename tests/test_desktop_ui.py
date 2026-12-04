@@ -225,9 +225,12 @@ def test_license_details_show_and_copy_license_id_for_existing_licenses(
         assert not page.revoke_device_button.isEnabled()
         page.release_selected_primary_device()
         assert page.pending_inline_action[0] == "primary_device_release"
+        assert page._active_action_dialog is not None
+        assert page._active_action_dialog.isModal()
         assert not page.primary_release_controls.isHidden()
         assert page.primary_release_pin_input.echoMode() == QLineEdit.EchoMode.Password
         page.cancel_inline_action()
+        assert page._active_action_dialog is None
 
         page.copy_license_id_button.click()
 
@@ -237,8 +240,11 @@ def test_license_details_show_and_copy_license_id_for_existing_licenses(
             "device", "device-001", "Teléfono de prueba",
             "Indica el motivo para liberar este dispositivo.",
         )
-        assert page.license_views.currentWidget() is page.inline_action_page
+        assert page._active_action_dialog is not None
+        assert page._active_action_dialog.isModal()
+        assert page.license_views.currentWidget() is page.details_page
         page.show_previous_license_view()
+        assert page._active_action_dialog is None
         assert page.license_views.currentWidget() is page.details_page
         page.show_license_list()
         assert page.license_views.currentWidget() is page.license_list_page

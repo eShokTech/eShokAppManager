@@ -1005,3 +1005,147 @@ def test_primary_device_requires_paid_admin_release_before_rebinding(tmp_path):
     assert release_rows[0]["payment_reference"] == "RECIBO-001"
     assert release_rows[0]["released_by"] == "owner"
     client.close()
+
+
+def test_delete_revoked_enterprise_license_removes_all_fk_children_and_keeps_audit(tmp_path):
+    client, settings = _setup(tmp_path)
+    headers, issued = _issue(client, branch_limit=2, devices_per_branch=2)
+
+    identity = _device_proof(
+        client, "delete-enterprise-primary", "primary_activation"
+    )
+    activated = client.post(
+        "/api/v1/licenses/activate-primary",
+        json={
+            "product_code": "eshokfix",
+            "license_key": issued["license_key"],
+            "installation_id": "delete-enterprise-primary",
+            "device_label": "Principal de prueba",
+            "branch_name": "Sucursal principal",
+            "device_public_key": identity["device_public_key"],
+            "device_challenge_id": identity["device_challenge_id"],
+            "device_signature": identity["device_signature"],
+            "device_metadata": identity["device_metadata"],
+            "approval_pin": "482951",
+        },
+    )
+    assert activated.status_code == 200, activated.text
+    payload = activated.json()["lease"]["payload"]
+    license_id = issued["id"]
+    branch_id = payload["branch_id"]
+    device_id = payload["device_id"]
+
+    # Seed every enterprise FK dependent that the previous delete path missed.
+    with database(settings.database_path) as connection:
+        connection.execute(
+            """INSERT INTO license_access_requests
+               (id, license_id, branch_id, installation_id, device_label,
+                device_public_key, device_fingerprint, device_metadata_json,
+                request_token_hash, status, created_at, expires_at, reviewed_at,
+                reviewed_by_device_id, device_id)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'rejected', ?, ?, ?, ?, ?)""",
+            (
+                "delete-access-request",
+                license_id,
+                branch_id,
+                "delete-secondary-install",
+                "Equipo secundario de prueba",
+                identity["device_public_key"],
+                identity["device_fingerprint"],
+                "{}",
+                "delete-request-token-hash",
+                "2026-12-04T12:00:00+00:00",
+                "2026-12-05T12:00:00+00:00",
+                "2026-12-04T12:01:00+00:00",
+                device_id,
+                device_id,
+            ),
+        )
+        connection.execute(
+            """INSERT INTO license_invitations
+               (id, license_id, branch_id, token_hash, created_by_device_id,
+                expires_at, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            (
+                "delete-invitation",
+                license_id,
+                branch_id,
+                "delete-invitation-token-hash",
+                device_id,
+                "2026-12-05T12:00:00+00:00",
+                "2026-12-04T12:00:00+00:00",
+            ),
+        )
+        connection.execute(
+            """INSERT INTO enterprise_primary_device_releases
+               (id, license_id, device_id, payment_reference, reason,
+                released_by, released_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            (
+                "delete-primary-release",
+                license_id,
+                device_id,
+                "DELETE-TEST-PAYMENT-001",
+                "Registro de liberación de prueba",
+                "owner",
+                "2026-12-04T12:02:00+00:00",
+            ),
+        )
+        connection.execute(
+            """INSERT INTO lectura_operations
+               (license_id, branch_id, device_id, operation_id, entity_type,
+                entity_id, action, payload_json, base_sequence, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, 'upsert', '{}', 0, ?)""",
+            (
+                license_id,
+                branch_id,
+                device_id,
+                "delete-lectura-operation",
+                "product",
+                "delete-test-product",
+                "2026-12-04T12:03:00+00:00",
+            ),
+        )
+
+    revoked = client.post(
+        f"/api/v1/licenses/{license_id}/revoke",
+        headers=headers,
+        json={"reason": "Prueba de eliminación empresarial"},
+    )
+    assert revoked.status_code == 200, revoked.text
+
+    deleted = client.request(
+        "DELETE",
+        f"/api/v1/licenses/{license_id}",
+        headers=headers,
+        json={"confirm": True, "reason": "Eliminar prueba empresarial"},
+    )
+    assert deleted.status_code == 204, deleted.text
+
+    with database(settings.database_path) as connection:
+        assert connection.execute(
+            "SELECT COUNT(*) FROM licenses WHERE id = ?", (license_id,)
+        ).fetchone()[0] == 0
+        for table in (
+            "license_access_requests",
+            "license_invitations",
+            "enterprise_primary_device_releases",
+            "lectura_operations",
+            "license_devices",
+            "license_branches",
+            "license_activations",
+        ):
+            assert connection.execute(
+                f"SELECT COUNT(*) FROM {table} WHERE license_id = ?",
+                (license_id,),
+            ).fetchone()[0] == 0
+
+    events = client.get("/api/v1/admin/events?limit=50", headers=headers)
+    assert events.status_code == 200, events.text
+    assert any(
+        item["event_type"] == "license.deleted"
+        and item["details"].get("deleted_license_id") == license_id
+        and item["details"].get("audit_history_preserved") is True
+        for item in events.json()
+    )
+    client.close()

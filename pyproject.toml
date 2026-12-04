@@ -8,7 +8,9 @@ version = "0.1.0"
 description = "PC-hosted central service and desktop console for the eShok ecosystem"
 requires-python = ">=3.11"
 dependencies = [
-  "fastapi>=0.115,<1",
+  "fastapi>=0.142.3,<1",
+  # FastAPI 0.165.x still calls the pre-1.46 OpenTelemetry logger API.
+  "opentelemetry-api>=1.44,<1.46",
   "uvicorn[standard]>=0.30,<1",
   "argon2-cffi>=23.1,<26",
   "cryptography>=42,<46",
