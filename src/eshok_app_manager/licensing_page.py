@@ -9,6 +9,7 @@ from PySide6.QtCore import QDate, Qt
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
+    QDialog,
     QComboBox,
     QDateEdit,
     QFrame,
@@ -1592,33 +1593,202 @@ class LicenseManagerPage(QWidget):
         target_label: str,
         description: str,
     ) -> None:
+        """Open a compact modal for destructive or access-changing actions."""
+        self.cancel_inline_action()
         self.pending_inline_action = (action, target_id, target_label)
-        self.inline_action_description.setText(description)
-        self.inline_action_reason_input.clear()
-        self.primary_release_pin_input.clear()
-        self.primary_release_payment_reference_input.clear()
-        self.primary_release_payment_confirmed.setChecked(False)
-        self.primary_release_controls.setVisible(action == "primary_device_release")
-        self.inline_action_confirm_button.setText(
-            "Confirmar liberación principal" if action == "primary_device_release"
-            else "Confirmar liberación" if action in {"release", "branch", "device"}
-            else "Confirmar eliminación"
-        )
-        self.inline_action_panel.show()
         self._action_return_page = self.license_views.currentWidget()
-        self.license_views.setCurrentWidget(self.inline_action_page)
+
+        titles = {
+            "release": "Liberar licencia",
+            "revoke": "Bloquear licencia",
+            "branch": "Liberar sucursal secundaria",
+            "device": "Liberar dispositivo secundario",
+            "primary_device_release": "Liberar dispositivo principal",
+            "delete": "Eliminar licencia bloqueada",
+        }
+        confirm_labels = {
+            "release": "Confirmar liberación",
+            "revoke": "Confirmar bloqueo",
+            "branch": "Confirmar liberación",
+            "device": "Confirmar liberación",
+            "primary_device_release": "Confirmar liberación principal",
+            "delete": "Confirmar eliminación",
+        }
+
+        dialog = QDialog(self)
+        dialog.setWindowTitle(titles.get(action, "Confirmar operación"))
+        dialog.setModal(True)
+        dialog.setMinimumWidth(460)
+        dialog.setMaximumWidth(560)
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+        root = QVBoxLayout(dialog)
+        root.setContentsMargins(22, 20, 22, 18)
+        root.setSpacing(12)
+
+        description_label = QLabel(description)
+        description_label.setWordWrap(True)
+        description_label.setObjectName("mutedText")
+        root.addWidget(description_label)
+
+        self.inline_action_reason_input = QLineEdit(dialog)
+        self.inline_action_reason_input.setMaxLength(500)
+        self.inline_action_reason_input.setPlaceholderText(
+            "Motivo (mínimo cinco caracteres)"
+        )
+        root.addWidget(QLabel("Motivo de la operación"))
+        root.addWidget(self.inline_action_reason_input)
+
+        self.primary_release_controls = QWidget(dialog)
+        primary_layout = QVBoxLayout(self.primary_release_controls)
+        primary_layout.setContentsMargins(0, 0, 0, 0)
+        primary_layout.setSpacing(8)
+        self.primary_release_pin_input = QLineEdit(self.primary_release_controls)
+        self.primary_release_pin_input.setMaxLength(6)
+        self.primary_release_pin_input.setEchoMode(QLineEdit.EchoMode.Password)
+        self.primary_release_pin_input.setInputMethodHints(
+            Qt.InputMethodHint.ImhDigitsOnly
+        )
+        self.primary_release_pin_input.setPlaceholderText("PIN de administrador (6 dígitos)")
+        self.primary_release_payment_reference_input = QLineEdit(
+            self.primary_release_controls
+        )
+        self.primary_release_payment_reference_input.setMaxLength(160)
+        self.primary_release_payment_reference_input.setPlaceholderText(
+            "Referencia de pago / recibo"
+        )
+        self.primary_release_payment_confirmed = QCheckBox(
+            "Confirmo que el pago de liberación fue recibido",
+            self.primary_release_controls,
+        )
+        primary_layout.addWidget(self.primary_release_pin_input)
+        primary_layout.addWidget(self.primary_release_payment_reference_input)
+        primary_layout.addWidget(self.primary_release_payment_confirmed)
+        self.primary_release_controls.setVisible(action == "primary_device_release")
+        root.addWidget(self.primary_release_controls)
+
+        self._action_error_label = QLabel("", dialog)
+        self._action_error_label.setWordWrap(True)
+        self._action_error_label.setStyleSheet("color: #A22B37;")
+        self._action_error_label.hide()
+        root.addWidget(self._action_error_label)
+
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        cancel_button = QPushButton("Cancelar", dialog)
+        self.inline_action_confirm_button = QPushButton(
+            confirm_labels.get(action, "Confirmar"), dialog
+        )
+        self.inline_action_confirm_button.setObjectName("primaryButton")
+        cancel_button.clicked.connect(self.cancel_inline_action)
+        self.inline_action_confirm_button.clicked.connect(self.confirm_inline_action)
+        buttons.addWidget(cancel_button)
+        buttons.addWidget(self.inline_action_confirm_button)
+        root.addLayout(buttons)
+
+        self._active_action_dialog = dialog
+        dialog.finished.connect(self._on_action_dialog_finished)
+        dialog.open()
         self.inline_action_reason_input.setFocus()
 
-    def cancel_inline_action(self) -> None:
+    def _on_action_dialog_finished(self, _result: int) -> None:
         self.pending_inline_action = None
-        self.inline_action_reason_input.clear()
-        self.primary_release_pin_input.clear()
-        self.primary_release_payment_reference_input.clear()
-        self.primary_release_payment_confirmed.setChecked(False)
-        self.primary_release_controls.hide()
-        self.inline_action_panel.hide()
-        return_page = self._action_return_page or self.license_list_page
-        self.license_views.setCurrentWidget(return_page)
+        self._active_action_dialog = None
+
+    def cancel_inline_action(self) -> None:
+        dialog = getattr(self, "_active_action_dialog", None)
+        self.pending_inline_action = None
+        self._active_action_dialog = None
+        if dialog is not None:
+            dialog.close()
+
+    def confirm_inline_action(self) -> None:
+        pending = self.pending_inline_action
+        dialog = getattr(self, "_active_action_dialog", None)
+        if pending is None or dialog is None:
+            return
+        action, target_id, _target_label = pending
+        reason = self.inline_action_reason_input.text().strip()
+        if len(reason) < 5:
+            self._action_error_label.setText(
+                "El motivo debe tener al menos cinco caracteres."
+            )
+            self._action_error_label.show()
+            self.inline_action_reason_input.setFocus()
+            return
+
+        self.inline_action_confirm_button.setEnabled(False)
+        try:
+            if action == "release":
+                result = self.client.release_license(self.token, target_id, reason)
+                feedback = (
+                    f"Licencia liberada. Se liberaron "
+                    f"{result.get('released_activations', 0)} activaciones."
+                )
+            elif action == "revoke":
+                self.client.revoke_license(self.token, target_id, reason)
+                feedback = "Licencia bloqueada correctamente."
+            elif action == "branch":
+                if not self.current_license_id:
+                    raise APIError("No hay una licencia seleccionada.")
+                self.client.revoke_enterprise_branch(
+                    self.token, self.current_license_id, target_id, reason
+                )
+                feedback = (
+                    "Sucursal liberada; sus equipos e invitaciones quedaron revocados."
+                )
+            elif action == "device":
+                if not self.current_license_id:
+                    raise APIError("No hay una licencia seleccionada.")
+                self.client.revoke_enterprise_device(
+                    self.token, self.current_license_id, target_id, reason
+                )
+                feedback = "Dispositivo secundario liberado correctamente."
+            elif action == "primary_device_release":
+                if not self.current_license_id:
+                    raise APIError("No hay una licencia seleccionada.")
+                pin = self.primary_release_pin_input.text().strip()
+                payment_reference = (
+                    self.primary_release_payment_reference_input.text().strip()
+                )
+                if len(pin) != 6 or not pin.isdigit():
+                    raise APIError("Introduce el PIN administrativo de seis dígitos.")
+                if len(payment_reference) < 3:
+                    raise APIError("Introduce la referencia del pago recibido.")
+                if not self.primary_release_payment_confirmed.isChecked():
+                    raise APIError("Confirma que el pago de liberación fue recibido.")
+                result = self.client.release_primary_device(
+                    self.token,
+                    self.current_license_id,
+                    target_id,
+                    reason,
+                    payment_reference,
+                    pin,
+                )
+                feedback = (
+                    "Plaza principal liberada y registrada en auditoría. "
+                    f"Referencia: {result.get('payment_reference', payment_reference)}."
+                )
+            elif action == "delete":
+                self.client.delete_license(self.token, target_id, reason)
+                feedback = (
+                    "Licencia bloqueada eliminada. El evento permanece en auditoría."
+                )
+            else:
+                raise APIError("La operación solicitada no es válida.")
+        except APIError as exc:
+            self._action_error_label.setText(str(exc))
+            self._action_error_label.show()
+            return
+        finally:
+            self.inline_action_confirm_button.setEnabled(True)
+
+        dialog.accept()
+        self.refresh_all(silent=True)
+        if action in {"branch", "device", "primary_device_release"}:
+            self.show_license_details()
+        else:
+            self.show_license_list()
+        self._set_feedback(feedback)
 
     def release_selected(self) -> None:
         selected = self.selected_license()
@@ -1869,12 +2039,12 @@ class LicenseManagerPage(QWidget):
         selected = self.selected_license()
         if selected is None or selected.get("status") == "revoked":
             return
-        self.revoke_reason_input.clear()
-        self.revoke_panel.show()
-        self.details_panel.hide()
-        self.renew_panel.hide()
-        self.license_views.setCurrentWidget(self.revoke_page)
-        self.revoke_reason_input.setFocus()
+        self.begin_inline_action(
+            "revoke",
+            str(selected["id"]),
+            str(selected.get("subject") or "Sin etiqueta"),
+            "La licencia quedará revocada. Los dispositivos perderán autorización en su siguiente validación online. Esta acción impide nuevas activaciones.",
+        )
 
     def revoke_license(self) -> None:
         selected = self.selected_license()
