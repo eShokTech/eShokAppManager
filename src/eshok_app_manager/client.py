@@ -321,6 +321,7 @@ class AppManagerClient:
         devices_per_branch: int = 1,
         sale_note: str = "",
         payment_confirmed: bool = False,
+        device_code: str | None = None,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "product_code": product_code,
@@ -334,6 +335,8 @@ class AppManagerClient:
         if product_code.strip().lower() == "eshokfix":
             payload["branch_limit"] = branch_limit
             payload["devices_per_branch"] = devices_per_branch
+            if device_code is not None:
+                payload["device_code"] = device_code.strip().upper()
         if not_before is not None:
             payload["not_before"] = not_before
         if expires_at is not None:
