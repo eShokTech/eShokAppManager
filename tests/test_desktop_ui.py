@@ -348,10 +348,9 @@ def test_license_overview_uses_compact_table_and_live_summary_metrics(
         page.close()
 
 
-def test_pending_device_registration_tab_shows_identity_and_copy_actions(
+def test_enterprise_license_form_requires_the_phone_device_id(
     qapp: QApplication,
 ) -> None:
-    fingerprint = "a" * 64
     client = Mock()
     client.list_products.return_value = [
         {
@@ -362,44 +361,22 @@ def test_pending_device_registration_tab_shows_identity_and_copy_actions(
         }
     ]
     client.list_licenses.return_value = []
-    client.list_device_registrations.return_value = [
-        {
-            "registration_id": "registration-001",
-            "device_code": "EQ-AAAAAAAAAA-AAAAAAAAAA",
-            "installation_id": "install-001",
-            "device_label": "POCO F6 Computech",
-            "device_fingerprint": fingerprint,
-            "device_metadata": {
-                "manufacturer": "Xiaomi",
-                "model": "POCO F6",
-                "os_version": "Android 16",
-                "sdk_int": "36",
-                "app_version": "0.0.1.017",
-            },
-            "status": "pending",
-            "created_at": "2026-12-04T12:00:00+00:00",
-            "expires_at": "2027-01-03T12:00:00+00:00",
-        }
-    ]
 
     page = LicenseManagerPage(client, "session-token", lambda: None)
     try:
-        assert page.tabs.count() == 3
-        assert page.tabs.tabText(1) == "Dispositivos pendientes"
-        assert page.pending_device_table.rowCount() == 1
-        assert page.pending_device_table.item(0, 0).text() == "EQ-AAAAAAAAAA-AAAAAAAAAA"
-        assert page.pending_device_table.item(0, 2).text() == "Xiaomi · POCO F6"
-        assert page.pending_device_table.item(0, 3).text() == "Android 16"
+        assert page.tabs.count() == 2
+        assert [page.tabs.tabText(i) for i in range(page.tabs.count())] == [
+            "Licencias",
+            "Productos",
+        ]
+        page.toggle_issue_form()
+        page.issue_payment_confirmed_input.setChecked(True)
+        page.issue_subject_input.setText("Cliente de prueba")
+        page.issue_device_code_input.clear()
 
-        page.pending_device_table.selectRow(0)
-        assert page.copy_pending_device_code_button.isEnabled()
-        assert page.copy_pending_installation_button.isEnabled()
-        assert page.reject_pending_device_button.isEnabled()
+        page.issue_license()
 
-        page.copy_pending_device_code_button.click()
-        assert QApplication.clipboard().text() == "EQ-AAAAAAAAAA-AAAAAAAAAA"
-
-        page.copy_pending_installation_button.click()
-        assert QApplication.clipboard().text() == "install-001"
+        client.create_license.assert_not_called()
+        assert "ID EQ" in page.feedback_label.text()
     finally:
         page.close()

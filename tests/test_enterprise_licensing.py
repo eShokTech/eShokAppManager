@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import json
 
 import pytest
 from cryptography.hazmat.primitives import hashes, serialization
@@ -35,7 +36,12 @@ def _setup(tmp_path):
     return TestClient(app), settings
 
 
-def _issue(client: TestClient, branch_limit: int = 2, devices_per_branch: int = 2):
+def _issue(
+    client: TestClient,
+    branch_limit: int = 2,
+    devices_per_branch: int = 2,
+    device_code: str | None = None,
+):
     login = client.post(
         "/api/v1/auth/session",
         json={"username": "owner", "pin": "123456"},
@@ -58,6 +64,7 @@ def _issue(client: TestClient, branch_limit: int = 2, devices_per_branch: int = 
             "branch_limit": branch_limit,
             "devices_per_branch": devices_per_branch,
             "payment_confirmed": True,
+            **({"device_code": device_code} if device_code else {}),
         },
     )
     assert issued.status_code == 201, issued.text
@@ -1148,6 +1155,69 @@ def test_delete_revoked_enterprise_license_removes_all_fk_children_and_keeps_aud
         and item["details"].get("audit_history_preserved") is True
         for item in events.json()
     )
+    client.close()
+
+
+def test_enterprise_license_rejects_a_different_phone_id(tmp_path):
+    client, settings = _setup(tmp_path)
+    installation_id = "phone-that-owns-license"
+    intended_device = _device_proof(
+        client, installation_id, "primary_activation"
+    )
+    fingerprint = intended_device["device_fingerprint"]
+    prefix = fingerprint[:20].upper()
+    device_code = f"EQ-{prefix[:10]}-{prefix[10:20]}"
+
+    _headers, issued = _issue(client, device_code=device_code)
+
+    # A different cryptographic identity cannot activate the issued key,
+    # even when it claims the same installation ID.
+    other_device = _device_proof(
+        client, installation_id, "primary_activation"
+    )
+    rejected = client.post(
+        "/api/v1/licenses/activate-primary",
+        json={
+            "product_code": "eshokfix",
+            "license_key": issued["license_key"],
+            "installation_id": installation_id,
+            "device_label": "Otro teléfono",
+            "branch_name": "Sucursal principal",
+            "approval_pin": "482951",
+            **other_device,
+        },
+    )
+    assert rejected.status_code == 409, rejected.text
+    assert "LICENSE_DEVICE_MISMATCH" in rejected.text
+
+    # The identity whose fingerprint generated the EQ code can activate it.
+    matching_device = _device_proof(
+        client,
+        installation_id,
+        "primary_activation",
+        private_key=intended_device.private_key,
+    )
+    accepted = client.post(
+        "/api/v1/licenses/activate-primary",
+        json={
+            "product_code": "eshokfix",
+            "license_key": issued["license_key"],
+            "installation_id": installation_id,
+            "device_label": "Teléfono autorizado",
+            "branch_name": "Sucursal principal",
+            "approval_pin": "482951",
+            **matching_device,
+        },
+    )
+    assert accepted.status_code == 200, accepted.text
+    assert accepted.json()["lease"]["payload"]["device_code"] == device_code
+
+    with database(settings.database_path) as connection:
+        stored = connection.execute(
+            "SELECT document_json FROM licenses WHERE id = ?",
+            (issued["id"],),
+        ).fetchone()
+    assert json.loads(stored["document_json"])["device_code"] == device_code
     client.close()
 
 

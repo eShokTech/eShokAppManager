@@ -599,6 +599,14 @@ class EnterpriseLicenseService:
                 device_metadata = {}
         else:
             device_metadata = raw_metadata if isinstance(raw_metadata, dict) else {}
+        try:
+            license_document = json.loads(license_row.get("document_json") or "{}")
+        except (TypeError, json.JSONDecodeError):
+            license_document = {}
+        bound_device_code = (
+            str(license_document.get("device_code") or "").strip().upper()
+            if isinstance(license_document, dict) else ""
+        )
         payload = {
             "schema_version": 1,
             "document_type": "eshok_enterprise_device_lease",
@@ -617,6 +625,7 @@ class EnterpriseLicenseService:
                 device.get("device_fingerprint") or device["installation_id"]
             ),
             "installation_id": device["installation_id"],
+            **({"device_code": bound_device_code} if bound_device_code else {}),
             "device_metadata": device_metadata,
             "branch_limit": int(license_row["branch_limit"]),
             "devices_per_branch": int(license_row["devices_per_branch"]),
@@ -684,6 +693,23 @@ class EnterpriseLicenseService:
             "primary_activation",
             device_metadata,
         )
+        try:
+            license_document = json.loads(license_row.get("document_json") or "{}")
+        except (TypeError, json.JSONDecodeError):
+            license_document = {}
+        bound_device_code = (
+            str(license_document.get("device_code") or "").strip().upper()
+            if isinstance(license_document, dict) else ""
+        )
+        if bound_device_code:
+            actual_device_code = self._device_registration_code(identity["fingerprint"])
+            if actual_device_code != bound_device_code:
+                raise LicenseAuthorityError(
+                    409,
+                    "LICENSE_DEVICE_MISMATCH",
+                    "Esta licencia fue emitida para otro ID de eShokFix. "
+                    "Verifica que estés usando el teléfono indicado al generar la licencia.",
+                )
         approval_pin_hash = None
         if approval_pin:
             try:

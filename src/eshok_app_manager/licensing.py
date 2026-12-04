@@ -349,6 +349,7 @@ class LicenseAuthority:
         devices_per_branch: int = 1,
         sale_note: str = "",
         payment_confirmed: bool = True,
+        device_code: str | None = None,
     ) -> dict[str, Any]:
         pair = self._key_pair()
         now = utc_now()
@@ -360,6 +361,12 @@ class LicenseAuthority:
 
         normalized_subject = subject.strip()
         normalized_sale_note = sale_note.strip()[:2000]
+        normalized_device_code = (device_code or "").strip().upper() or None
+        if product_code.strip().lower() == "eshokfix" and normalized_device_code:
+            if not re.fullmatch(r"EQ-[A-F0-9]{10}-[A-F0-9]{10}", normalized_device_code):
+                raise ValueError("El ID del dispositivo debe tener el formato EQ-XXXXXXXXXX-XXXXXXXXXX.")
+        elif product_code.strip().lower() != "eshokfix":
+            normalized_device_code = None
         if not payment_confirmed:
             raise ValueError("Debes confirmar que recibiste el pago antes de emitir la licencia.")
         if not normalized_subject:
@@ -419,6 +426,7 @@ class LicenseAuthority:
                 "not_before": start_iso,
                 "expires_at": expires_iso,
                 "offline_grace_days": product["offline_grace_days"],
+                **({"device_code": normalized_device_code} if normalized_device_code else {}),
                 "key_id": pair.key_id,
             }
             signature = base64.b64encode(
@@ -466,6 +474,7 @@ class LicenseAuthority:
                     "devices_per_branch": devices_per_branch,
                     "payment_confirmed": True,
                     "payment_confirmed_by": actor,
+                    **({"device_code": normalized_device_code} if normalized_device_code else {}),
                     "license_key_format": "ESHK-XXXX-XXXX-XXXX-XXXX",
                 },
             )
