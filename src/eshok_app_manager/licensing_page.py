@@ -1010,7 +1010,10 @@ class LicenseManagerPage(QWidget):
         )
 
     def show_previous_license_view(self) -> None:
-        """Return to the originating screen when a nested action is cancelled."""
+        """Close an open action dialog without changing the current license view."""
+        if getattr(self, "_active_action_dialog", None) is not None:
+            self.cancel_inline_action()
+            return
         if self.license_views.currentWidget() is self.inline_action_page:
             self.cancel_inline_action()
         else:
@@ -1018,6 +1021,8 @@ class LicenseManagerPage(QWidget):
 
     def show_license_list(self) -> None:
         """Return to the persistent license list without opening another window."""
+        if getattr(self, "_active_action_dialog", None) is not None:
+            self.cancel_inline_action()
         for panel in (
             self.issue_panel, self.activation_panel, self.details_panel,
             self.reissue_panel, self.inline_action_panel, self.renew_panel,
