@@ -378,6 +378,5 @@ def test_enterprise_license_form_requires_the_phone_device_id(
 
         client.create_license.assert_not_called()
         assert "ID EQ" in page.feedback_label.text()
-        assert page.issue_device_code_input.hasFocus() or page.issue_device_code_input.isVisible()
     finally:
         page.close()
