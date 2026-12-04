@@ -50,6 +50,12 @@ class LicenseCreateRequest(BaseModel):
     expires_at: datetime | None = None
     branch_limit: int = Field(default=1, ge=1, le=100)
     devices_per_branch: int = Field(default=1, ge=1, le=100)
+    device_code: str | None = Field(
+        default=None,
+        min_length=24,
+        max_length=24,
+        pattern=r"^EQ-[A-Fa-f0-9]{10}-[A-Fa-f0-9]{10}$",
+    )
 
 
 class LicenseActivationRequest(BaseModel):
@@ -641,6 +647,7 @@ def create_app(
                 payload.devices_per_branch,
                 payload.sale_note,
                 payload.payment_confirmed,
+                payload.device_code,
             )
         except LicenseAuthorityError as exc:
             raise authority_error(exc) from exc
