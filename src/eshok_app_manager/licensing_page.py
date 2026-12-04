@@ -432,6 +432,10 @@ class LicenseManagerPage(QWidget):
         activation_description.setObjectName("mutedText")
         activation_description.setWordWrap(True)
         activation_layout.addWidget(activation_description)
+        self.activation_device_code_label = QLabel("")
+        self.activation_device_code_label.setObjectName("mutedText")
+        self.activation_device_code_label.setWordWrap(True)
+        activation_layout.addWidget(self.activation_device_code_label)
         activation_row = QHBoxLayout()
         self.activation_code_input = QLineEdit()
         self.activation_code_input.setReadOnly(True)
@@ -1495,6 +1499,9 @@ class LicenseManagerPage(QWidget):
         self.issue_payment_confirmed_input.setChecked(False)
         if isinstance(activation_code, str) and activation_code:
             self.activation_code_input.setText(activation_code)
+            self.activation_device_code_label.setText(
+                f"Equipo vinculado: {device_code}" if device_code else ""
+            )
             self.activation_copy_status.clear()
             self.activation_panel.show()
             self.license_views.setCurrentWidget(self.activation_page)
