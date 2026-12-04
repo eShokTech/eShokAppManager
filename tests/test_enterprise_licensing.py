@@ -1290,3 +1290,46 @@ def test_legacy_device_challenge_table_migrates_without_losing_rows(tmp_path):
         assert connection.execute(
             "SELECT COUNT(*) FROM device_registrations"
         ).fetchone()[0] == 0
+
+
+def test_active_enterprise_device_cannot_register_as_unlicensed(tmp_path):
+    client, _settings = _setup(tmp_path)
+    _headers, issued = _issue(client)
+    installation_id = "already-licensed-installation"
+    primary_proof = _device_proof(
+        client,
+        installation_id,
+        "primary_activation",
+    )
+    activation = client.post(
+        "/api/v1/licenses/activate-primary",
+        json={
+            "product_code": "eshokfix",
+            "license_key": issued["license_key"],
+            "installation_id": installation_id,
+            "device_label": "Equipo ya licenciado",
+            "branch_name": "Sucursal principal",
+            "approval_pin": "482951",
+            **primary_proof,
+        },
+    )
+    assert activation.status_code == 200, activation.text
+
+    registration_proof = _device_proof(
+        client,
+        installation_id,
+        "device_pre_registration",
+        private_key=primary_proof.private_key,
+    )
+    with pytest.raises(LicenseAuthorityError) as error:
+        client.app.state.enterprise_licenses.register_pending_device(
+            installation_id,
+            "Equipo ya licenciado",
+            registration_proof["device_public_key"],
+            registration_proof["device_challenge_id"],
+            registration_proof["device_signature"],
+            registration_proof["device_metadata"],
+        )
+    assert error.value.status_code == 409
+    assert error.value.code == "DEVICE_ALREADY_LICENSED"
+    client.close()
