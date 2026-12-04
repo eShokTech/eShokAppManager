@@ -13,12 +13,12 @@ from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 
 from .api import (
+    DeviceRegistrationCreateRequest,
     EnterpriseAccessApprovalDocumentRequest,
     EnterpriseAccessDecisionRequest,
     EnterpriseAccessStatusRequest,
     EnterpriseDeviceAccessRequest,
     EnterpriseDeviceChallengeRequest,
-    DeviceRegistrationCreateRequest,
     EnterprisePendingRequestsRequest,
     EnterprisePrimaryActivationRequest,
     EnterpriseVerifyRequest,
