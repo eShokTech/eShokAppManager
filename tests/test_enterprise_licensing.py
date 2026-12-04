@@ -1210,6 +1210,7 @@ def test_enterprise_license_rejects_a_different_phone_id(tmp_path):
         },
     )
     assert accepted.status_code == 200, accepted.text
+    assert accepted.json()["lease"]["payload"]["device_code"] == device_code
 
     with database(settings.database_path) as connection:
         stored = connection.execute(
