@@ -1149,3 +1149,187 @@ def test_delete_revoked_enterprise_license_removes_all_fk_children_and_keeps_aud
         for item in events.json()
     )
     client.close()
+
+
+def test_pre_registration_creates_pending_device_and_admin_can_review_it(tmp_path):
+    client, _settings = _setup(tmp_path)
+    installation_id = "pre-register-installation-001"
+    proof = _device_proof(client, installation_id, "device_pre_registration")
+    service = client.app.state.enterprise_licenses
+
+    registration = service.register_pending_device(
+        installation_id,
+        "Samsung de prueba",
+        proof["device_public_key"],
+        proof["device_challenge_id"],
+        proof["device_signature"],
+        proof["device_metadata"],
+    )
+
+    fingerprint = proof["device_fingerprint"]
+    code_prefix = fingerprint[:20].upper()
+    expected_code = f"EQ-{code_prefix[:10]}-{code_prefix[10:20]}"
+    assert registration["device_code"] == expected_code
+    assert registration["device_fingerprint"] == fingerprint
+    assert registration["status"] == "pending"
+    assert registration["device_metadata"]["model"] == "Pixel Test"
+    assert registration["expires_at"]
+
+    # Repeated registration from the same Keystore identity is idempotent.
+    refreshed_proof = _device_proof(
+        client,
+        installation_id,
+        "device_pre_registration",
+        private_key=proof.private_key,
+    )
+    refreshed = service.register_pending_device(
+        installation_id,
+        "Samsung de prueba",
+        refreshed_proof["device_public_key"],
+        refreshed_proof["device_challenge_id"],
+        refreshed_proof["device_signature"],
+        refreshed_proof["device_metadata"],
+    )
+    assert refreshed["registration_id"] == registration["registration_id"]
+    assert refreshed["device_code"] == registration["device_code"]
+
+    with pytest.raises(LicenseAuthorityError) as replay:
+        service.register_pending_device(
+            installation_id,
+            "Samsung de prueba",
+            refreshed_proof["device_public_key"],
+            refreshed_proof["device_challenge_id"],
+            refreshed_proof["device_signature"],
+            refreshed_proof["device_metadata"],
+        )
+    assert replay.value.code in {"DEVICE_CHALLENGE_INVALID", "DEVICE_CHALLENGE_REPLAYED"}
+
+    login = client.post(
+        "/api/v1/auth/session",
+        json={"username": "owner", "pin": "123456"},
+    )
+    assert login.status_code == 200
+    headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+
+    pending = client.get("/api/v1/device-registrations", headers=headers)
+    assert pending.status_code == 200, pending.text
+    assert len(pending.json()) == 1
+    assert pending.json()[0]["device_code"] == expected_code
+
+    rejected = client.post(
+        f"/api/v1/device-registrations/{registration['registration_id']}/reject",
+        headers=headers,
+        json={"reason": "Equipo de prueba no autorizado"},
+    )
+    assert rejected.status_code == 204, rejected.text
+
+    pending_after = client.get("/api/v1/device-registrations", headers=headers)
+    assert pending_after.status_code == 200
+    assert pending_after.json() == []
+
+    rejected_rows = client.get(
+        "/api/v1/device-registrations?status_filter=rejected",
+        headers=headers,
+    )
+    assert rejected_rows.status_code == 200
+    assert len(rejected_rows.json()) == 1
+    assert rejected_rows.json()[0]["status"] == "rejected"
+    assert rejected_rows.json()[0]["review_reason"] == "Equipo de prueba no autorizado"
+
+    client.close()
+
+
+def test_legacy_device_challenge_table_migrates_without_losing_rows(tmp_path):
+    import sqlite3
+
+    database_path = tmp_path / "legacy-device-challenges.sqlite3"
+    with sqlite3.connect(database_path) as connection:
+        connection.execute(
+            """CREATE TABLE license_device_challenges (
+                id TEXT PRIMARY KEY,
+                installation_id TEXT NOT NULL,
+                device_public_key TEXT NOT NULL,
+                device_fingerprint TEXT NOT NULL,
+                purpose TEXT NOT NULL CHECK (purpose IN (
+                    'primary_activation', 'access_request', 'device_validation'
+                )),
+                nonce TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL,
+                used_at TEXT
+            )"""
+        )
+        connection.execute(
+            """CREATE INDEX idx_device_challenges_expiry
+               ON license_device_challenges(expires_at)"""
+        )
+        connection.execute(
+            """INSERT INTO license_device_challenges
+               (id, installation_id, device_public_key, device_fingerprint,
+                purpose, nonce, created_at, expires_at, used_at)
+               VALUES ('legacy-challenge', 'legacy-install', 'public-key',
+                       'legacy-fingerprint', 'primary_activation', 'nonce',
+                       '2026-12-04T12:00:00+00:00',
+                       '2026-12-04T12:02:00+00:00', NULL)"""
+        )
+
+    from eshok_app_manager.database import initialize
+
+    initialize(database_path)
+    with database(database_path) as connection:
+        row = connection.execute(
+            "SELECT * FROM license_device_challenges WHERE id = 'legacy-challenge'"
+        ).fetchone()
+        assert row is not None
+        assert row["purpose"] == "primary_activation"
+        schema = connection.execute(
+            """SELECT sql FROM sqlite_master
+               WHERE type = 'table' AND name = 'license_device_challenges'"""
+        ).fetchone()["sql"]
+        assert "device_pre_registration" in schema
+        assert connection.execute(
+            "SELECT COUNT(*) FROM device_registrations"
+        ).fetchone()[0] == 0
+
+
+def test_active_enterprise_device_cannot_register_as_unlicensed(tmp_path):
+    client, _settings = _setup(tmp_path)
+    _headers, issued = _issue(client)
+    installation_id = "already-licensed-installation"
+    primary_proof = _device_proof(
+        client,
+        installation_id,
+        "primary_activation",
+    )
+    activation = client.post(
+        "/api/v1/licenses/activate-primary",
+        json={
+            "product_code": "eshokfix",
+            "license_key": issued["license_key"],
+            "installation_id": installation_id,
+            "device_label": "Equipo ya licenciado",
+            "branch_name": "Sucursal principal",
+            "approval_pin": "482951",
+            **primary_proof,
+        },
+    )
+    assert activation.status_code == 200, activation.text
+
+    registration_proof = _device_proof(
+        client,
+        installation_id,
+        "device_pre_registration",
+        private_key=primary_proof.private_key,
+    )
+    with pytest.raises(LicenseAuthorityError) as error:
+        client.app.state.enterprise_licenses.register_pending_device(
+            installation_id,
+            "Equipo ya licenciado",
+            registration_proof["device_public_key"],
+            registration_proof["device_challenge_id"],
+            registration_proof["device_signature"],
+            registration_proof["device_metadata"],
+        )
+    assert error.value.status_code == 409
+    assert error.value.code == "DEVICE_ALREADY_LICENSED"
+    client.close()

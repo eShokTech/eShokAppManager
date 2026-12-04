@@ -13,6 +13,7 @@ from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 
 from .api import (
+    DeviceRegistrationCreateRequest,
     EnterpriseAccessApprovalDocumentRequest,
     EnterpriseAccessDecisionRequest,
     EnterpriseAccessStatusRequest,
@@ -200,6 +201,25 @@ def create_public_license_app(
                 payload.installation_id,
                 payload.device_public_key,
                 payload.purpose,
+            )
+        except LicenseAuthorityError as exc:
+            raise raise_authority_error(exc) from exc
+
+    @app.post(
+        "/api/v1/device-registrations",
+        status_code=201,
+    )
+    def register_pending_device(
+        payload: DeviceRegistrationCreateRequest,
+    ) -> dict[str, object]:
+        try:
+            return enterprise.register_pending_device(
+                payload.installation_id,
+                payload.device_label,
+                payload.device_public_key,
+                payload.device_challenge_id,
+                payload.device_signature,
+                payload.device_metadata,
             )
         except LicenseAuthorityError as exc:
             raise raise_authority_error(exc) from exc

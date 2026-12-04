@@ -423,3 +423,55 @@ def test_public_gateway_requires_github_token_for_mobile_updates(tmp_path):
     with TestClient(create_public_license_app(settings, key_store=key_store)) as client:
         assert client.get("/api/v1/apps/eshokfix/updates/latest").status_code == 503
         assert client.get("/api/v1/apps/eshokfix/updates/latest/apk").status_code == 503
+
+
+def test_public_gateway_registers_unlicensed_device_without_exposing_admin_queue(tmp_path):
+    settings = Settings(data_dir=tmp_path)
+    key_store = Ed25519KeyStore(tmp_path / "keys", protector=TestProtector())
+    initialize(settings.database_path)
+
+    with TestClient(create_public_license_app(settings, key_store=key_store)) as client:
+        installation_id = "fresh-install-no-license"
+        proof = _device_proof(
+            client,
+            installation_id,
+            "device_pre_registration",
+        )
+        response = client.post(
+            "/api/v1/device-registrations",
+            json={
+                "installation_id": installation_id,
+                "device_label": "POCO F6 de prueba",
+                **proof,
+                "device_metadata": {
+                    "manufacturer": "Xiaomi",
+                    "model": "POCO F6",
+                    "os_version": "Android 16",
+                    "sdk_int": 36,
+                    "app_version": "0.0.1.017",
+                    "unexpected_secret": "must-not-be-stored",
+                },
+            },
+        )
+        assert response.status_code == 201, response.text
+        registration = response.json()
+        assert registration["status"] == "pending"
+        assert registration["device_code"].startswith("EQ-")
+        assert registration["device_fingerprint"]
+        assert registration["installation_id"] == installation_id
+        assert registration["device_metadata"] == {
+            "manufacturer": "Xiaomi",
+            "model": "POCO F6",
+            "os_version": "Android 16",
+            "sdk_int": "36",
+            "app_version": "0.0.1.017",
+        }
+        assert registration["expires_at"]
+
+        # The public gateway may accept a registration, but it must never
+        # expose the authenticated App Manager review queue.
+        assert client.get("/api/v1/device-registrations").status_code == 405
+        assert client.post(
+            f"/api/v1/device-registrations/{registration['registration_id']}/reject",
+            json={"reason": "not allowed"},
+        ).status_code == 404

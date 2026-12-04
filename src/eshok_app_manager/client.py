@@ -217,6 +217,35 @@ class AppManagerClient:
         result = self._request("GET", path, token=token)
         return self._expect_list(result, "licencias")
 
+    def list_device_registrations(
+        self,
+        token: str,
+        status_filter: str = "pending",
+        limit: int = 200,
+    ) -> list[dict[str, Any]]:
+        from urllib.parse import urlencode
+
+        query = urlencode({"status_filter": status_filter, "limit": limit})
+        result = self._request(
+            "GET",
+            f"/api/v1/device-registrations?{query}",
+            token=token,
+        )
+        return self._expect_list(result, "registros de dispositivos")
+
+    def reject_device_registration(
+        self,
+        token: str,
+        registration_id: str,
+        reason: str,
+    ) -> None:
+        self._request(
+            "POST",
+            f"/api/v1/device-registrations/{quote(registration_id, safe='')}/reject",
+            payload={"reason": reason},
+            token=token,
+        )
+
     def admin_dashboard(self, token: str) -> dict[str, Any]:
         result = self._request("GET", "/api/v1/admin/dashboard", token=token)
         return self._expect_object(result, "resumen administrativo")
