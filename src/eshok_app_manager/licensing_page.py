@@ -87,6 +87,7 @@ class LicenseManagerPage(QWidget):
         self.license_offset = 0
         self.more_licenses_available = False
         self.current_details: dict[str, Any] | None = None
+        self.pending_device_registrations: list[dict[str, Any]] = []
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(18, 14, 18, 14)
@@ -113,6 +114,7 @@ class LicenseManagerPage(QWidget):
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
         )
         self.tabs.addTab(self._build_licenses_tab(), "Licencias")
+        self.tabs.addTab(self._build_pending_device_tab(), "Dispositivos pendientes")
         self.tabs.addTab(self._build_products_tab(), "Productos")
         layout.addWidget(self.tabs, 1)
 
@@ -839,6 +841,289 @@ class LicenseManagerPage(QWidget):
         layout.addWidget(self.product_table, 1)
         return page
 
+    def _build_pending_device_tab(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(8, 14, 8, 8)
+        layout.setSpacing(10)
+
+        heading = QHBoxLayout()
+        title_column = QVBoxLayout()
+        title = QLabel("Dispositivos pendientes de registro")
+        title.setObjectName("sectionTitle")
+        description = QLabel(
+            "Equipos eShokFix que ya demostraron su identidad criptográfica, "
+            "pero todavía no tienen una licencia vinculada."
+        )
+        description.setObjectName("mutedText")
+        description.setWordWrap(True)
+        title_column.addWidget(title)
+        title_column.addWidget(description)
+        heading.addLayout(title_column, 1)
+        self.refresh_pending_devices_button = QPushButton("Actualizar")
+        self.refresh_pending_devices_button.clicked.connect(
+            self.load_device_registrations
+        )
+        heading.addWidget(self.refresh_pending_devices_button)
+        layout.addLayout(heading)
+
+        self.pending_device_table = QTableWidget(0, 7)
+        self.pending_device_table.setHorizontalHeaderLabels(
+            [
+                "ID del equipo",
+                "Nombre",
+                "Fabricante / modelo",
+                "Android",
+                "Huella SHA-256",
+                "Registrado",
+                "Estado",
+            ]
+        )
+        self.pending_device_table.setSelectionBehavior(
+            QTableWidget.SelectionBehavior.SelectRows
+        )
+        self.pending_device_table.setSelectionMode(
+            QTableWidget.SelectionMode.SingleSelection
+        )
+        self.pending_device_table.setEditTriggers(
+            QTableWidget.EditTrigger.NoEditTriggers
+        )
+        self.pending_device_table.verticalHeader().setVisible(False)
+        self.pending_device_table.horizontalHeader().setSectionResizeMode(
+            QHeaderView.ResizeMode.Stretch
+        )
+        self.pending_device_table.setMinimumHeight(280)
+        self.pending_device_table.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
+        )
+        self.pending_device_table.itemSelectionChanged.connect(
+            self._update_pending_device_selection
+        )
+        self.pending_device_table.itemDoubleClicked.connect(
+            lambda _item: self.show_pending_device_details()
+        )
+        layout.addWidget(self.pending_device_table, 1)
+
+        self.pending_device_details = QLabel(
+            "Selecciona un equipo para consultar su ID completo y metadatos."
+        )
+        self.pending_device_details.setObjectName("mutedText")
+        self.pending_device_details.setWordWrap(True)
+        self.pending_device_details.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+        )
+        layout.addWidget(self.pending_device_details)
+
+        actions = QHBoxLayout()
+        self.copy_pending_device_code_button = QPushButton("Copiar ID")
+        self.copy_pending_device_code_button.setEnabled(False)
+        self.copy_pending_device_code_button.clicked.connect(
+            self.copy_pending_device_code
+        )
+        self.copy_pending_installation_button = QPushButton(
+            "Copiar ID de instalación"
+        )
+        self.copy_pending_installation_button.setEnabled(False)
+        self.copy_pending_installation_button.clicked.connect(
+            self.copy_pending_installation_id
+        )
+        actions.addWidget(self.copy_pending_device_code_button)
+        actions.addWidget(self.copy_pending_installation_button)
+        actions.addStretch(1)
+        self.reject_pending_device_button = QPushButton("Rechazar registro")
+        self.reject_pending_device_button.setEnabled(False)
+        self.reject_pending_device_button.clicked.connect(
+            self.reject_selected_device_registration
+        )
+        actions.addWidget(self.reject_pending_device_button)
+        layout.addLayout(actions)
+        return page
+
+    def _selected_pending_device(self) -> dict[str, Any] | None:
+        selected = self.pending_device_table.selectionModel().selectedRows()
+        if not selected:
+            return None
+        row = selected[0].row()
+        if row < 0 or row >= len(self.pending_device_registrations):
+            return None
+        return self.pending_device_registrations[row]
+
+    def _update_pending_device_selection(self) -> None:
+        registration = self._selected_pending_device()
+        enabled = registration is not None
+        self.copy_pending_device_code_button.setEnabled(enabled)
+        self.copy_pending_installation_button.setEnabled(enabled)
+        self.reject_pending_device_button.setEnabled(
+            enabled and registration.get("status") == "pending"
+        )
+        if registration is None:
+            self.pending_device_details.setText(
+                "Selecciona un equipo para consultar su ID completo y metadatos."
+            )
+            return
+        metadata = registration.get("device_metadata")
+        if not isinstance(metadata, dict):
+            metadata = {}
+        self.pending_device_details.setText(
+            f"ID: {registration.get('device_code', '—')}  ·  "
+            f"Instalación: {registration.get('installation_id', '—')}  ·  "
+            f"Huella: {registration.get('device_fingerprint', '—')}  ·  "
+            f"Expira: {_format_datetime(registration.get('expires_at'))}"
+        )
+
+    def load_device_registrations(self, *_args, silent: bool = False) -> None:
+        try:
+            result = self.client.list_device_registrations(
+                self.token,
+                status_filter="pending",
+                limit=200,
+            )
+        except APIError as exc:
+            if not silent:
+                self._set_feedback(str(exc), error=True)
+            return
+        if not isinstance(result, list):
+            result = []
+        self.pending_device_registrations = result
+        self.pending_device_table.setRowCount(len(result))
+        for row_index, registration in enumerate(result):
+            metadata = registration.get("device_metadata")
+            if not isinstance(metadata, dict):
+                metadata = {}
+            model = " · ".join(
+                str(metadata.get(key, "")).strip()
+                for key in ("manufacturer", "model")
+                if str(metadata.get(key, "")).strip()
+            ) or "Sin datos"
+            android = str(metadata.get("os_version") or "—")
+            fingerprint = str(registration.get("device_fingerprint") or "")
+            values = (
+                str(registration.get("device_code") or "—"),
+                str(registration.get("device_label") or "—"),
+                model,
+                android,
+                f"{fingerprint[:16]}…" if fingerprint else "—",
+                _format_datetime(registration.get("created_at")),
+                "Pendiente",
+            )
+            for column, value in enumerate(values):
+                item = QTableWidgetItem(value)
+                item.setToolTip(
+                    fingerprint if column == 4 else str(registration.get("installation_id", ""))
+                )
+                self.pending_device_table.setItem(row_index, column, item)
+        self._update_pending_device_selection()
+        if not silent:
+            self._set_feedback(
+                f"{len(result)} dispositivos pendientes de registro."
+            )
+
+    def show_pending_device_details(self) -> None:
+        registration = self._selected_pending_device()
+        if registration is None:
+            return
+        metadata = registration.get("device_metadata")
+        if not isinstance(metadata, dict):
+            metadata = {}
+        details = [
+            f"ID del dispositivo: {registration.get('device_code', '—')}",
+            f"Nombre: {registration.get('device_label', '—')}",
+            f"ID de instalación: {registration.get('installation_id', '—')}",
+            f"Huella SHA-256: {registration.get('device_fingerprint', '—')}",
+            f"Fabricante: {metadata.get('manufacturer', '—')}",
+            f"Modelo: {metadata.get('model', '—')}",
+            f"Dispositivo Android: {metadata.get('device', '—')}",
+            f"Versión Android: {metadata.get('os_version', '—')}",
+            f"SDK: {metadata.get('sdk_int', '—')}",
+            f"Versión eShokFix: {metadata.get('app_version', '—')}",
+            f"Fecha de registro: {_format_datetime(registration.get('created_at'))}",
+        ]
+        QMessageBox.information(
+            self,
+            "Identidad del dispositivo",
+            "\\n".join(details),
+        )
+
+    def copy_pending_device_code(self) -> None:
+        registration = self._selected_pending_device()
+        if registration is None:
+            return
+        QApplication.clipboard().setText(str(registration.get("device_code", "")))
+        self._set_feedback("ID del dispositivo copiado al portapapeles.")
+
+    def copy_pending_installation_id(self) -> None:
+        registration = self._selected_pending_device()
+        if registration is None:
+            return
+        QApplication.clipboard().setText(
+            str(registration.get("installation_id", ""))
+        )
+        self._set_feedback("ID de instalación copiado al portapapeles.")
+
+    def reject_selected_device_registration(self) -> None:
+        registration = self._selected_pending_device()
+        if registration is None or registration.get("status") != "pending":
+            return
+
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Rechazar registro de dispositivo")
+        dialog.setModal(True)
+        dialog.setMinimumWidth(430)
+        dialog.setMaximumWidth(520)
+        root = QVBoxLayout(dialog)
+        root.setContentsMargins(20, 18, 20, 16)
+        root.setSpacing(10)
+        code_label = QLabel(
+            f"Se rechazará {registration.get('device_code', 'este dispositivo')}. "
+            "No se emitirá ninguna licencia ni se concederá acceso."
+        )
+        code_label.setWordWrap(True)
+        root.addWidget(code_label)
+        reason_input = QLineEdit(dialog)
+        reason_input.setMaxLength(500)
+        reason_input.setPlaceholderText("Motivo (mínimo cinco caracteres)")
+        root.addWidget(reason_input)
+        error_label = QLabel("")
+        error_label.setStyleSheet("color: #A22B37;")
+        error_label.setWordWrap(True)
+        error_label.hide()
+        root.addWidget(error_label)
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        cancel = QPushButton("Cancelar")
+        confirm = QPushButton("Rechazar dispositivo")
+        confirm.setObjectName("primaryButton")
+        buttons.addWidget(cancel)
+        buttons.addWidget(confirm)
+        root.addLayout(buttons)
+        cancel.clicked.connect(dialog.reject)
+
+        def confirm_rejection() -> None:
+            reason = reason_input.text().strip()
+            if len(reason) < 5:
+                error_label.setText("El motivo debe tener al menos cinco caracteres.")
+                error_label.show()
+                reason_input.setFocus()
+                return
+            confirm.setEnabled(False)
+            try:
+                self.client.reject_device_registration(
+                    self.token,
+                    str(registration["registration_id"]),
+                    reason,
+                )
+            except APIError as exc:
+                confirm.setEnabled(True)
+                error_label.setText(str(exc))
+                error_label.show()
+                return
+            dialog.accept()
+            self.load_device_registrations(silent=True)
+            self._set_feedback("Registro de dispositivo rechazado.")
+
+        confirm.clicked.connect(confirm_rejection)
+        dialog.exec()
+
     def update_license_mode(self, _index: int = 0) -> None:
         product_code = str(self.issue_product_input.currentData() or "").strip().lower()
         enterprise_mode = product_code == "eshokfix"
@@ -865,6 +1150,7 @@ class LicenseManagerPage(QWidget):
         self.populate_products()
         self.populate_issue_products()
         self.load_licenses(reset=True, silent=True)
+        self.load_device_registrations(silent=True)
         self._update_overview_metrics()
         if not silent:
             self._set_feedback("Información actualizada.")
