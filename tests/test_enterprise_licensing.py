@@ -1152,7 +1152,7 @@ def test_delete_revoked_enterprise_license_removes_all_fk_children_and_keeps_aud
 
 
 def test_pre_registration_creates_pending_device_and_admin_can_review_it(tmp_path):
-    client, settings = _setup(tmp_path)
+    client, _settings = _setup(tmp_path)
     installation_id = "pre-register-installation-001"
     proof = _device_proof(client, installation_id, "device_pre_registration")
     service = client.app.state.enterprise_licenses
