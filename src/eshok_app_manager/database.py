@@ -305,6 +305,54 @@ def initialize(path: Path) -> None:
                 "ALTER TABLE licenses ADD COLUMN payment_confirmed_by TEXT"
             )
         connection.executescript(ENTERPRISE_LICENSE_SCHEMA)
+
+        # Expand the existing challenge-purpose CHECK without discarding
+        # pending or historical challenges from earlier App Manager builds.
+        challenge_schema = connection.execute(
+            """SELECT sql FROM sqlite_master
+               WHERE type = 'table' AND name = 'license_device_challenges'"""
+        ).fetchone()
+        if (
+            challenge_schema is not None
+            and "device_pre_registration" not in str(challenge_schema["sql"])
+        ):
+            connection.execute("BEGIN IMMEDIATE")
+            connection.execute("DROP INDEX IF EXISTS idx_device_challenges_expiry")
+            connection.execute(
+                "ALTER TABLE license_device_challenges "
+                "RENAME TO license_device_challenges_legacy"
+            )
+            connection.execute(
+                """CREATE TABLE license_device_challenges (
+                    id TEXT PRIMARY KEY,
+                    installation_id TEXT NOT NULL,
+                    device_public_key TEXT NOT NULL,
+                    device_fingerprint TEXT NOT NULL,
+                    purpose TEXT NOT NULL CHECK (purpose IN (
+                        'primary_activation', 'access_request',
+                        'device_validation', 'device_pre_registration'
+                    )),
+                    nonce TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    expires_at TEXT NOT NULL,
+                    used_at TEXT
+                )"""
+            )
+            connection.execute(
+                """INSERT INTO license_device_challenges
+                   (id, installation_id, device_public_key, device_fingerprint,
+                    purpose, nonce, created_at, expires_at, used_at)
+                   SELECT id, installation_id, device_public_key, device_fingerprint,
+                          purpose, nonce, created_at, expires_at, used_at
+                   FROM license_device_challenges_legacy"""
+            )
+            connection.execute("DROP TABLE license_device_challenges_legacy")
+            connection.execute(
+                "CREATE INDEX idx_device_challenges_expiry "
+                "ON license_device_challenges(expires_at)"
+            )
+            connection.commit()
+
         # Phase 8: append-only operation log for Lectura eShok.
         connection.executescript(LECTURA_SCHEMA)
 
