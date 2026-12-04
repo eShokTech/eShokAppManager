@@ -127,6 +127,7 @@ class EnterpriseLicenseService:
             "primary_activation",
             "access_request",
             "device_validation",
+            "device_pre_registration",
         }:
             raise LicenseAuthorityError(422, "INVALID_DEVICE_CHALLENGE", "El propósito del desafío no es válido.")
         installation_id = installation_id.strip()
