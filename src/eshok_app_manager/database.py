@@ -174,7 +174,10 @@ CREATE TABLE IF NOT EXISTS license_device_challenges (
     installation_id TEXT NOT NULL,
     device_public_key TEXT NOT NULL,
     device_fingerprint TEXT NOT NULL,
-    purpose TEXT NOT NULL CHECK (purpose IN ('primary_activation', 'access_request', 'device_validation')),
+    purpose TEXT NOT NULL CHECK (purpose IN (
+        'primary_activation', 'access_request', 'device_validation',
+        'device_pre_registration'
+    )),
     nonce TEXT NOT NULL,
     created_at TEXT NOT NULL,
     expires_at TEXT NOT NULL,
@@ -217,6 +220,29 @@ CREATE TABLE IF NOT EXISTS enterprise_primary_device_releases (
 );
 CREATE INDEX IF NOT EXISTS idx_primary_device_releases_license
     ON enterprise_primary_device_releases(license_id, released_at);
+
+CREATE TABLE IF NOT EXISTS device_registrations (
+    id TEXT PRIMARY KEY,
+    device_code TEXT NOT NULL UNIQUE,
+    installation_id TEXT NOT NULL,
+    device_label TEXT NOT NULL,
+    device_public_key TEXT NOT NULL,
+    device_fingerprint TEXT NOT NULL UNIQUE,
+    device_metadata_json TEXT NOT NULL DEFAULT '{}',
+    status TEXT NOT NULL DEFAULT 'pending'
+        CHECK (status IN ('pending', 'rejected', 'linked', 'expired')),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    last_seen_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    reviewed_at TEXT,
+    reviewed_by TEXT,
+    review_reason TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_device_registrations_status_created
+    ON device_registrations(status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_device_registrations_installation
+    ON device_registrations(installation_id);
 """
 
 
@@ -357,7 +383,13 @@ def initialize(path: Path) -> None:
             "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (8, ?)",
             (applied_at,),
         )
-        connection.execute("PRAGMA user_version = 8")
+        # Phase 10: pre-license device registration for first-run mobile installs.
+        connection.executescript(DEVICE_REGISTRATION_SCHEMA)
+        connection.execute(
+            "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (9, ?)",
+            (applied_at,),
+        )
+        connection.execute("PRAGMA user_version = 9")
         connection.commit()
     finally:
         connection.close()
