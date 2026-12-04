@@ -423,7 +423,7 @@ def tailscale_funnel_status(
         }
 
     try:
-        dns_name = _tailscale_self_dns(executable, runner=runner)
+        _tailscale_self_dns(executable, runner=runner)
         status = _run_tailscale(
             executable,
             ["funnel", "status"],
