@@ -114,7 +114,6 @@ class LicenseManagerPage(QWidget):
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
         )
         self.tabs.addTab(self._build_licenses_tab(), "Licencias")
-        self.tabs.addTab(self._build_pending_device_tab(), "Dispositivos pendientes")
         self.tabs.addTab(self._build_products_tab(), "Productos")
         layout.addWidget(self.tabs, 1)
 
@@ -351,6 +350,11 @@ class LicenseManagerPage(QWidget):
         self.issue_subject_input = QLineEdit()
         self.issue_subject_input.setMaxLength(160)
         self.issue_subject_input.setPlaceholderText("Nombre del cliente o empresa")
+        self.issue_device_code_label = QLabel("ID del teléfono eShokFix")
+        self.issue_device_code_input = QLineEdit()
+        self.issue_device_code_input.setMaxLength(24)
+        self.issue_device_code_input.setPlaceholderText("EQ-XXXXXXXXXX-XXXXXXXXXX")
+        self.issue_device_code_input.setClearButtonEnabled(True)
         self.issue_activations_input = QSpinBox()
         self.issue_activations_input.setRange(1, 100)
         self.issue_activations_input.setValue(1)
@@ -390,10 +394,12 @@ class LicenseManagerPage(QWidget):
         self.issue_devices_per_branch_input = QSpinBox()
         self.issue_devices_per_branch_input.setRange(1, 100)
         self.issue_devices_per_branch_input.setValue(1)
-        issue_grid.addWidget(self.issue_branch_limit_label, 2, 0)
-        issue_grid.addWidget(self.issue_branch_limit_input, 3, 0)
-        issue_grid.addWidget(self.issue_devices_per_branch_label, 2, 1)
-        issue_grid.addWidget(self.issue_devices_per_branch_input, 3, 1)
+        issue_grid.addWidget(self.issue_device_code_label, 2, 0)
+        issue_grid.addWidget(self.issue_device_code_input, 3, 0)
+        issue_grid.addWidget(self.issue_branch_limit_label, 2, 1)
+        issue_grid.addWidget(self.issue_branch_limit_input, 3, 1)
+        issue_grid.addWidget(self.issue_devices_per_branch_label, 2, 2)
+        issue_grid.addWidget(self.issue_devices_per_branch_input, 3, 2)
         issue_grid.addWidget(QLabel("Permisos"), 4, 0)
         issue_grid.addWidget(self.issue_permissions_input, 5, 0, 1, 2)
         issue_grid.addWidget(self.issue_no_expiry_input, 4, 2)
@@ -1129,6 +1135,8 @@ class LicenseManagerPage(QWidget):
         enterprise_mode = product_code == "eshokfix"
         self.issue_activations_label.setVisible(not enterprise_mode)
         self.issue_activations_input.setVisible(not enterprise_mode)
+        self.issue_device_code_label.setVisible(enterprise_mode)
+        self.issue_device_code_input.setVisible(enterprise_mode)
         self.issue_branch_limit_label.setVisible(enterprise_mode)
         self.issue_branch_limit_input.setVisible(enterprise_mode)
         self.issue_devices_per_branch_label.setVisible(enterprise_mode)
@@ -1150,7 +1158,6 @@ class LicenseManagerPage(QWidget):
         self.populate_products()
         self.populate_issue_products()
         self.load_licenses(reset=True, silent=True)
-        self.load_device_registrations(silent=True)
         self._update_overview_metrics()
         if not silent:
             self._set_feedback("Información actualizada.")
@@ -1356,6 +1363,7 @@ class LicenseManagerPage(QWidget):
         else:
             self.show_license_list()
             self.issue_subject_input.clear()
+            self.issue_device_code_input.clear()
             self.issue_permissions_input.setText("use,updates")
             self.issue_sale_note_input.clear()
             self.issue_payment_confirmed_input.setChecked(False)
@@ -1405,6 +1413,17 @@ class LicenseManagerPage(QWidget):
         if not product_code:
             self._set_feedback("Selecciona un producto activo.", error=True)
             return
+        device_code = self.issue_device_code_input.text().strip().upper()
+        if str(product_code).strip().lower() == "eshokfix":
+            if not re.fullmatch(r"EQ-[A-F0-9]{10}-[A-F0-9]{10}", device_code):
+                self._set_feedback(
+                    "Introduce el ID EQ que muestra eShokFix en el teléfono antes de generar la licencia.",
+                    error=True,
+                )
+                self.issue_device_code_input.setFocus()
+                return
+        else:
+            device_code = ""
         if not permissions:
             self._set_feedback(
                 "Indica al menos un permiso, por ejemplo: use.",
@@ -1456,6 +1475,7 @@ class LicenseManagerPage(QWidget):
                 ),
                 sale_note=self.issue_sale_note_input.toPlainText().strip(),
                 payment_confirmed=True,
+                device_code=device_code or None,
             )
         except APIError as exc:
             self._set_feedback(str(exc), error=True)
@@ -1470,6 +1490,7 @@ class LicenseManagerPage(QWidget):
         self.issue_panel.hide()
         self.issue_toggle_button.setText("Generar licencia")
         self.issue_subject_input.clear()
+        self.issue_device_code_input.clear()
         self.issue_sale_note_input.clear()
         self.issue_payment_confirmed_input.setChecked(False)
         if isinstance(activation_code, str) and activation_code:
