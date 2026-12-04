@@ -470,7 +470,7 @@ def test_public_gateway_registers_unlicensed_device_without_exposing_admin_queue
 
         # The public gateway may accept a registration, but it must never
         # expose the authenticated App Manager review queue.
-        assert client.get("/api/v1/device-registrations").status_code == 404
+        assert client.get("/api/v1/device-registrations").status_code == 405
         assert client.post(
             f"/api/v1/device-registrations/{registration['registration_id']}/reject",
             json={"reason": "not allowed"},
