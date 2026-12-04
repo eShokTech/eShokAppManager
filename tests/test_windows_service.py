@@ -225,6 +225,7 @@ def test_configure_service_dll_search_path_adds_existing_native_directories(
         base / "DLLs",
         purelib,
         purelib / "pywin32_system32",
+        purelib / "cryptography" / "hazmat" / "bindings",
         purelib / "_argon2_cffi_bindings",
     ]
     for path in candidates:
@@ -261,9 +262,17 @@ def test_service_module_loads_argon2_without_user_path_on_windows():
     code = """
 from eshok_app_manager import windows_service
 from argon2 import PasswordHasher
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
 hasher = PasswordHasher(time_cost=1, memory_cost=1024, parallelism=1)
 encoded = hasher.hash("service-dll-smoke-test")
 assert hasher.verify(encoded, "service-dll-smoke-test")
+
+private_key = Ed25519PrivateKey.generate()
+message = b"service-dll-smoke-test"
+signature = private_key.sign(message)
+private_key.public_key().verify(signature, message)
+
 assert windows_service._DLL_DIRECTORY_HANDLES
 """
     environment = os.environ.copy()
