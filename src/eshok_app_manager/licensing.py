@@ -597,8 +597,9 @@ class LicenseAuthority:
 
     def delete_revoked_license(self, license_id: str, reason: str, actor: str) -> None:
         normalized_reason = reason.strip()
-        if not normalized_reason:
-            raise ValueError("Debes indicar el motivo de eliminación.")
+        if len(normalized_reason) < 5:
+            raise ValueError("El motivo de eliminación debe tener al menos cinco caracteres.")
+
         with database(self.database_path) as connection:
             connection.execute("BEGIN IMMEDIATE")
             row = connection.execute(
@@ -616,8 +617,40 @@ class LicenseAuthority:
                     "Solo se pueden eliminar licencias previamente revocadas.",
                 )
 
+            # Keep the append-only license_events history. Remove operational
+            # children in FK order so enterprise and Lectura records cannot
+            # leave dangling references or turn a valid delete into HTTP 500.
+            dependent_tables = (
+                "license_access_requests",
+                "license_invitations",
+                "enterprise_primary_device_releases",
+                "lectura_operations",
+                "license_devices",
+                "license_branches",
+                "license_activations",
+            )
+            deleted_counts: dict[str, int] = {}
+            for table in dependent_tables:
+                count = connection.execute(
+                    f"SELECT COUNT(*) FROM {table} WHERE license_id = ?",
+                    (license_id,),
+                ).fetchone()[0]
+                deleted_counts[table] = int(count)
+
+            connection.execute(
+                "DELETE FROM license_access_requests WHERE license_id = ?",
+                (license_id,),
+            )
             connection.execute(
                 "DELETE FROM license_invitations WHERE license_id = ?",
+                (license_id,),
+            )
+            connection.execute(
+                "DELETE FROM enterprise_primary_device_releases WHERE license_id = ?",
+                (license_id,),
+            )
+            connection.execute(
+                "DELETE FROM lectura_operations WHERE license_id = ?",
                 (license_id,),
             )
             connection.execute(
@@ -641,6 +674,8 @@ class LicenseAuthority:
                 {
                     "deleted_license_id": license_id,
                     "reason": normalized_reason[:500],
+                    "deleted_dependents": deleted_counts,
+                    "audit_history_preserved": True,
                 },
             )
 
