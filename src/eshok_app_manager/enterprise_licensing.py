@@ -249,8 +249,8 @@ class EnterpriseLicenseService:
     @staticmethod
     def _device_registration_code(fingerprint: str) -> str:
         # Stable, human-readable ID derived from the public-key hash.
-        value = fingerprint[:16].upper()
-        return f"EQ-{value[:8]}-{value[8:16]}"
+        value = fingerprint[:20].upper()
+        return f"EQ-{value[:10]}-{value[10:20]}"
 
     @staticmethod
     def _device_registration_view(row) -> dict[str, Any]:
