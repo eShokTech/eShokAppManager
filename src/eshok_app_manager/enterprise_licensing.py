@@ -322,7 +322,19 @@ class EnterpriseLicenseService:
                    LIMIT 1""",
                 (installation_id, identity["fingerprint"]),
             ).fetchone()
-            if active_device is not None:
+            legacy_activation = connection.execute(
+                """SELECT a.id
+                   FROM license_activations a
+                   JOIN licenses l ON l.id = a.license_id
+                   JOIN products p ON p.id = l.product_id
+                   WHERE p.code = 'eshokfix' COLLATE NOCASE
+                     AND a.installation_id = ?
+                     AND a.deactivated_at IS NULL
+                     AND l.revoked_at IS NULL
+                   LIMIT 1""",
+                (installation_id,),
+            ).fetchone()
+            if active_device is not None or legacy_activation is not None:
                 raise LicenseAuthorityError(
                     409,
                     "DEVICE_ALREADY_LICENSED",
