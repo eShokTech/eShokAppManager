@@ -77,8 +77,21 @@ class EnterpriseDeviceChallengeRequest(BaseModel):
     installation_id: str = Field(min_length=1, max_length=128)
     device_public_key: str = Field(min_length=80, max_length=4096)
     purpose: str = Field(
-        pattern=r"^(primary_activation|access_request|device_validation)$"
+        pattern=r"^(primary_activation|access_request|device_validation|device_pre_registration)$"
     )
+
+
+class DeviceRegistrationCreateRequest(BaseModel):
+    installation_id: str = Field(min_length=1, max_length=128)
+    device_label: str = Field(min_length=1, max_length=120)
+    device_public_key: str = Field(min_length=80, max_length=4096)
+    device_challenge_id: str = Field(min_length=1, max_length=64)
+    device_signature: str = Field(min_length=80, max_length=256)
+    device_metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class DeviceRegistrationRejectRequest(BaseModel):
+    reason: str = Field(min_length=5, max_length=500)
 
 
 class EnterprisePrimaryActivationRequest(BaseModel):
@@ -458,6 +471,38 @@ def create_app(
     def licensing_challenge(payload: LicenseChallengeRequest) -> dict[str, Any]:
         try:
             return app.state.license_authority.sign_server_challenge(payload.nonce)
+        except LicenseAuthorityError as exc:
+            raise authority_error(exc) from exc
+
+    @app.get("/api/v1/device-registrations")
+    def list_device_registrations(
+        status_filter: str = "pending",
+        limit: int = 200,
+        account: dict[str, Any] = Depends(administrator),  # noqa: B008
+    ) -> list[dict[str, Any]]:
+        try:
+            return app.state.enterprise_licenses.list_device_registrations(
+                status_filter=status_filter,
+                limit=limit,
+            )
+        except LicenseAuthorityError as exc:
+            raise authority_error(exc) from exc
+
+    @app.post(
+        "/api/v1/device-registrations/{registration_id}/reject",
+        status_code=status.HTTP_204_NO_CONTENT,
+    )
+    def reject_device_registration(
+        registration_id: str,
+        payload: DeviceRegistrationRejectRequest,
+        account: dict[str, Any] = Depends(administrator),  # noqa: B008
+    ) -> None:
+        try:
+            app.state.enterprise_licenses.reject_device_registration(
+                registration_id,
+                payload.reason,
+                account["username"],
+            )
         except LicenseAuthorityError as exc:
             raise authority_error(exc) from exc
 
