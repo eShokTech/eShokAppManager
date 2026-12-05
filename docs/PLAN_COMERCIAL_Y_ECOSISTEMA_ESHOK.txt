@@ -1,0 +1,386 @@
+ESHOK APP MANAGER
+DOCUMENTO DE DEFINICIONES COMERCIALES Y ROADMAP DEL ECOSISTEMA
+Fecha: 2026-12-05
+Estado: Acuerdos de producto y lineamientos para implementación futura
+
+======================================================================
+1. OBJETIVO Y ALCANCE
+======================================================================
+
+Este documento centraliza las decisiones acordadas sobre el modelo comercial
+de eShokFix, la distribución configurable de módulos desde App Manager, los
+beneficios de cada licencia y los proyectos relacionados del ecosistema eShok.
+
+App Manager será el punto central de administración de licencias, permisos,
+módulos, promociones y actualizaciones de los productos que correspondan.
+
+IMPORTANTE:
+- Las reglas comerciales deben ser configurables desde App Manager.
+- No codificar permisos de módulos de forma rígida según el nombre de una
+  licencia.
+- eShok Parts Network queda apartado como proyecto estratégico futuro. No
+  forma parte del desarrollo inmediato.
+- eShok Extractor es un producto Windows independiente y no pertenece a
+  eShokFix ni a sus módulos.
+
+======================================================================
+2. LICENCIAS ESHOKFIX
+======================================================================
+
+Se establecen tres tipos comerciales:
+
+A) ESHOKFIX CLÁSICA
+- Licencia base para técnicos independientes y talleres.
+- Incluye las funciones principales de eShokFix.
+- Puede operar con más de una sucursal, pero con capacidades y límites
+  deliberadamente inferiores a Empresarial.
+- La cantidad permitida de sucursales y las limitaciones concretas deberán
+  ser configurables/definidas antes de implementarse. No fijar un límite
+  definitivo sin decisión comercial.
+- Puede incluir funciones básicas de inventario, ventas, reparaciones,
+  garantías, reportes y administración.
+- Duraciones permitidas: 1 mes, 3 meses, 6 meses o 1 año.
+
+B) ESHOKFIX EMPRESARIAL
+- Incluye las capacidades de Clásica.
+- Habilita la operación multisucursal avanzada.
+- Contempla administración centralizada, configuración por sucursal,
+  permisos más granulares, reportes consolidados, gestión avanzada de
+  inventario y transferencias entre sucursales, según el alcance final.
+- Duraciones permitidas: 1 mes, 3 meses, 6 meses o 1 año.
+
+C) ESHOKFIX EXPERIENCE
+- Es la edición premium que incluye todas las capacidades de Clásica y
+  Empresarial.
+- Incluye los módulos que estén designados como incluidos para Experience.
+- Permite acceder al catálogo de módulos y descargarlos según las reglas
+  comerciales configuradas para cada módulo.
+- No significa que todos los módulos futuros deban ser gratuitos: cada
+  módulo futuro podrá configurarse como incluido en Experience o como
+  complemento de pago adicional.
+- Duraciones permitidas exclusivamente: 6 meses, 1 año o permanente.
+- No ofrecer Experience de 1 mes ni de 3 meses.
+
+======================================================================
+3. DIFERENCIACIÓN CLÁSICA VS EMPRESARIAL
+======================================================================
+
+Clásica NO debe ser una versión artificialmente mutilada. Puede admitir
+multisucursal para negocios pequeños, pero con límites funcionales.
+
+Diferencias previstas:
+
+CLÁSICA:
+- Multisucursal básico y limitado.
+- Operación e inventario principalmente por sucursal.
+- Reportes principalmente individuales.
+- Roles y permisos predefinidos o básicos.
+- Transferencias y administración entre sucursales limitadas.
+- Configuración general más sencilla.
+
+EMPRESARIAL:
+- Multisucursal avanzado.
+- Administración centralizada.
+- Configuración específica por sucursal.
+- Roles y permisos granulares.
+- Reportes consolidados y comparativos.
+- Transferencias avanzadas entre sucursales.
+- Control empresarial de inventarios y empleados.
+
+La cantidad exacta de sucursales, límites y capacidades deben quedar
+configurables o pendientes de definición comercial. No asumir un número fijo
+sin autorización.
+
+EXPERIENCE:
+- Hereda todas las capacidades de Clásica y Empresarial.
+
+======================================================================
+4. DURACIÓN Y VIGENCIA DE LICENCIAS
+======================================================================
+
+Duraciones permitidas:
+
+- Clásica: 1, 3, 6 o 12 meses.
+- Empresarial: 1, 3, 6 o 12 meses.
+- Experience: 6 o 12 meses, o permanente.
+
+App Manager debe permitir seleccionar la duración al generar/configurar una
+licencia y calcular su vigencia de acuerdo con esa selección.
+
+La licencia permanente Experience no debe convertirse en una suscripción
+recurrente encubierta. Debe conservar el acceso permanente a las capacidades
+y beneficios incluidos en la compra, conforme a las condiciones comerciales
+definidas para esa edición.
+
+======================================================================
+5. SOPORTE TÉCNICO
+======================================================================
+
+- Todas las licencias reciben soporte común/estándar.
+- Experience incluye soporte prioritario durante los primeros 12 meses.
+- Al terminar esos primeros 12 meses, el soporte de Experience pasa al nivel
+  común, aunque la licencia Experience siga vigente o sea permanente.
+- El cliente puede contratar una extensión de soporte prioritario mediante
+  un pago anual.
+- La extensión prioritaria se renueva anualmente y es independiente de la
+  duración de la licencia.
+- El soporte prioritario significa atención preferente y seguimiento con
+  mayor prioridad; no incluye desarrollos personalizados ilimitados ni
+  garantiza tiempos de resolución no publicados.
+- La política debe quedar visible y clara para evitar confundir licencia
+  permanente con soporte prioritario permanente.
+
+======================================================================
+6. CATÁLOGO Y DISTRIBUCIÓN CONFIGURABLE DE MÓDULOS
+======================================================================
+
+El catálogo de módulos debe administrarse desde App Manager mediante un
+Module Manager.
+
+REGLA FUNDAMENTAL:
+La elegibilidad para descargar un módulo NO debe quedar codificada de forma
+rígida por tipo de licencia. El administrador debe poder elegir qué licencias,
+usuarios, grupos o campañas tienen permiso para descargar cada módulo.
+
+Por cada módulo se deberá poder configurar, como mínimo:
+- Identificador y nombre.
+- Descripción, icono/imagen y versión.
+- Estado publicado, oculto, pausado o retirado.
+- Precio normal y modalidad comercial.
+- Licencias elegibles: Clásica, Empresarial, Experience o combinaciones.
+- Acceso individual concedido a usuarios/licencias cuando proceda.
+- Si está incluido en una licencia o requiere compra adicional.
+- Disponibilidad y reglas de descarga.
+- Actualizaciones independientes.
+- Requisitos y compatibilidad.
+
+Los módulos pueden ser:
+1. Incluidos para uno o varios tipos de licencia.
+2. Complementos de pago, incluso para Experience.
+3. Habilitados mediante promociones temporales.
+4. Habilitados de manera individual por una concesión administrativa.
+
+Los cambios de elegibilidad comercial no deben borrar automáticamente los
+derechos que un usuario ya adquirió legítimamente.
+
+======================================================================
+7. PROMOCIONES Y OFERTAS TEMPORALES DE MÓDULOS
+======================================================================
+
+App Manager debe incorporar un Promotion Manager para crear y administrar
+promociones por módulo.
+
+Configuraciones previstas:
+- Fecha y hora de inicio y finalización.
+- Licencias, usuarios o grupos elegibles.
+- Módulo participante.
+- Precio normal, precio promocional o gratuidad.
+- Cupo máximo opcional.
+- Texto, título e imagen de la promoción.
+- Notificación dentro de eShokFix.
+- Reglas de reclamación, descarga y conservación del derecho.
+- Historial de campañas y resultados.
+
+Ejemplos de mensajes:
+- "Este módulo está en promoción".
+- "Gratis por tiempo limitado".
+- "Oferta especial disponible para tu licencia".
+
+REGLA DE PROMOCIÓN GRATUITA CON DERECHO CONSERVADO:
+- Si el usuario reclama/descarga correctamente un módulo durante una
+  promoción gratuita, obtiene un derecho promocional asociado a su licencia
+  o cuenta.
+- Al finalizar la promoción, los usuarios que ya reclamaron correctamente el
+  módulo conservan ese derecho mientras mantengan la instalación.
+- Si el usuario desinstala voluntariamente el módulo obtenido bajo esta
+  condición promocional, pierde ese derecho promocional y no puede volver a
+  descargarlo gratuitamente, salvo que vuelva a recibir acceso o lo compre.
+- Una descarga interrumpida, fallida o incompleta NO cuenta como una
+  desinstalación y NO debe hacer perder el derecho.
+- La concesión y el estado del derecho deben registrarse en el servidor,
+  no depender únicamente de datos locales del dispositivo.
+- Debe distinguirse entre derecho incluido por licencia, derecho comprado,
+  derecho promocional reclamado y acceso temporal.
+- Las revocaciones administrativas deben ser explícitas y auditables; un
+  simple cambio de promoción no debe borrar derechos ya reclamados.
+
+Las notificaciones deben ser informativas y no intrusivas. El usuario debe
+poder consultar las condiciones y fechas de cada oferta.
+
+======================================================================
+8. MÓDULOS Y PROYECTOS RELACIONADOS CON ESHOKFIX
+======================================================================
+
+A) ESHOK SERVICE
+- Módulo descargable y opcional de eShokFix.
+- Se plantea como integración posterior a la finalización de la aplicación
+  principal.
+- Orientado a servicios técnicos a domicilio y trabajos en campo.
+- Puede incluir mapas, ubicaciones, asignación y seguimiento de servicios.
+- Su alcance y disponibilidad comercial se configurarán desde App Manager.
+
+B) ESHOK ACADEMY
+- Módulo descargable y opcional.
+- Se promocionará dentro de eShokFix para que los usuarios conozcan la
+  posibilidad de instalarlo.
+- Orientado a capacitación, cursos, guías y recursos para técnicos.
+- Su acceso y condiciones comerciales serán configurables.
+
+C) ESHOK PARTS NETWORK
+- Se aparta del desarrollo inmediato de eShokFix.
+- Se conserva como proyecto estratégico de gran escala.
+- La visión incluye un marketplace/red que conecte técnicos, talleres,
+  proveedores de refacciones y herramientas, y repartidores.
+- Los proveedores podrán publicar catálogos, precios, existencias,
+  condiciones de envío y cobertura geográfica.
+- Los técnicos podrán buscar proveedores por país, estado, ciudad, zona o
+  distancia, comparar ofertas, solicitar cotizaciones y gestionar pedidos.
+- Los repartidores podrán participar mediante una aplicación/portal propio
+  para recibir solicitudes de entrega.
+- Los talleres también podrán registrar repartidores propios.
+- Se contempla seguimiento de entregas en vivo con ubicación compartida
+  durante el servicio.
+- Se contempla historial de pedidos, reputación y mecanismos de atención
+  para operaciones registradas.
+- La comunicación por WhatsApp puede coexistir, pero eShok debe aportar
+  valor mediante catálogo, pedidos, cotizaciones, seguimiento, historial,
+  reputación y beneficios de operaciones registradas.
+- No se debe intentar impedir o vigilar comunicaciones privadas externas.
+- El modelo comercial podrá contemplar proveedores gratuitos y Pro,
+  publicaciones destacadas, suscripciones, publicidad y, eventualmente,
+  comisiones si se incorporan pagos.
+- Debe tratarse como plataforma independiente conectada al ecosistema por
+  APIs y permisos, no como una simple pantalla dentro de eShokFix.
+
+CONDICIÓN PARA INICIAR ESHOK PARTS NETWORK:
+No iniciar su desarrollo operativo hasta que el ecosistema esté centralizado
+y exista infraestructura dedicada adecuada.
+
+Infraestructura prevista:
+- PC/servidor dedicado para servicios centrales.
+- Capacidad suficiente de CPU y RAM.
+- Almacenamiento amplio y ampliable.
+- Unidades rápidas para bases de datos y operaciones.
+- Almacenamiento redundante y copias de seguridad externas.
+- Seguridad, control de acceso, monitoreo y recuperación ante fallos.
+- Servicios de API, base de datos, sincronización, catálogo, pedidos,
+  notificaciones y comunicaciones en vivo.
+- La ubicación en vivo debe manejarse con privacidad, permisos y retención
+  limitada a lo necesario.
+
+D) ESHOK EXTRACTOR
+- Producto completamente independiente para Windows PC.
+- No es un módulo de eShokFix.
+- No depende de la licencia eShokFix ni debe mezclarse con su catálogo de
+  módulos.
+- Es una aplicación de escritorio para técnicos que trabajan desde PC y se
+  conecta con teléfonos Android.
+- Su referencia funcional es una herramienta tipo File Extractor.
+- Alcance previsto: exploración de carpetas y archivos accesibles, contactos,
+  SMS/MMS cuando exista acceso autorizado, transferencias, información del
+  teléfono, registro de capturas y visualización de pantalla en vivo.
+- No incluir expedientes de reparación, órdenes de servicio ni reportes de
+  taller.
+- Debe respetar los permisos y mecanismos de seguridad del dispositivo.
+
+======================================================================
+9. ARQUITECTURA COMERCIAL RECOMENDADA EN APP MANAGER
+======================================================================
+
+Separar responsabilidades:
+
+LICENSE MANAGER
+- Tipo de licencia.
+- Duración y vencimiento.
+- Estado de licencia.
+- Capacidades base.
+- Límites de sucursales.
+- Historial de cambios.
+
+MODULE MANAGER
+- Catálogo de módulos.
+- Versiones y paquetes descargables.
+- Reglas de elegibilidad configurables.
+- Derechos incluidos, comprados, promocionales o concedidos.
+- Instalación, desinstalación y actualización independiente.
+
+PROMOTION MANAGER
+- Campañas.
+- Fechas y horarios.
+- Audiencias elegibles.
+- Precios y descuentos.
+- Gratuidad temporal.
+- Cupos.
+- Notificaciones.
+- Historial y métricas.
+
+SUPPORT MANAGER
+- Nivel de soporte.
+- Inicio y final del período prioritario de Experience.
+- Extensiones anuales pagadas.
+- Estado actual: prioritario o común.
+- Historial de extensiones.
+
+BENEFITS / MODULE STORE EN ESHOKFIX
+- Mostrar licencia y beneficios.
+- Mostrar módulos disponibles.
+- Descargar, instalar, actualizar o desinstalar módulos.
+- Mostrar promociones activas.
+- Mostrar condiciones y derechos adquiridos.
+- Mostrar estado del soporte.
+- Mostrar complementos de pago y opciones disponibles.
+
+La autoridad comercial debe residir en App Manager/servicios centrales.
+Las aplicaciones cliente deben consultar y respetar los permisos otorgados.
+
+======================================================================
+10. PRINCIPIOS DE IMPLEMENTACIÓN
+======================================================================
+
+1. Configuración primero: no fijar en código reglas que el administrador
+   necesita modificar comercialmente.
+2. Separación: licencias, módulos, promociones y soporte son conceptos
+   relacionados pero independientes.
+3. Auditoría: registrar quién cambió permisos, campañas, precios y derechos.
+4. No pérdida accidental: fallos de red, descargas incompletas o errores de
+   instalación no deben revocar derechos.
+5. Actualización independiente: cada módulo debe poder actualizarse sin
+   exigir una actualización completa de eShokFix, cuando la arquitectura lo
+   permita.
+6. Seguridad: validar permisos en el servidor; no confiar solamente en
+   controles visuales del cliente.
+7. Privacidad: especialmente para ubicación y logística futura.
+8. Escalabilidad: diseñar servicios compartidos y APIs para permitir futuras
+   aplicaciones sin acoplarlas innecesariamente.
+9. Compatibilidad: mantener versiones, dependencias y requisitos de cada
+   módulo.
+10. Transparencia comercial: mostrar al cliente duración, soporte, precio,
+    condiciones de promoción y derechos adquiridos.
+
+======================================================================
+11. PRIORIDADES
+======================================================================
+
+PRIORIDAD ACTUAL:
+- Continuar consolidando App Manager como autoridad central de licencias.
+- Diseñar e implementar el modelo configurable de capacidades.
+- Preparar Module Manager, Promotion Manager y Support Manager.
+- Definir la diferencia funcional concreta entre multisucursal Clásica y
+  Empresarial.
+- Mantener los módulos de eShokFix descargables e independientes.
+- Terminar y estabilizar eShokFix antes de incorporar integraciones grandes.
+
+POSTERIOR:
+- Publicar eShok Service y eShok Academy como módulos opcionales.
+- Completar el catálogo de módulos y su administración comercial.
+- Desarrollar eShok Extractor como producto Windows independiente, en su
+  propio proyecto.
+
+FUTURO ESTRATÉGICO:
+- Centralización e infraestructura dedicada.
+- Evaluación y construcción de eShok Parts Network.
+- Portal de proveedores, red de compradores y aplicación/portal de
+  repartidores.
+- Seguimiento de entregas en vivo.
+
+FIN DEL DOCUMENTO
