@@ -32,6 +32,7 @@ from .database import initialize
 from .enterprise_licensing import EnterpriseLicenseService
 from .key_store import Ed25519KeyStore
 from .lectura import LecturaService
+from .enterprise_identity import EnterpriseIdentityService, register_identity_routes
 from .licensing import LicenseAuthority, LicenseAuthorityError
 
 PUBLIC_GATEWAY_HOST = "127.0.0.1"
@@ -74,8 +75,9 @@ def create_public_license_app(
 ) -> FastAPI:
     """A deliberately narrow HTTP surface for temporary/remote license traffic.
 
-    This gateway does not expose account login, sessions, products, issuance,
-    renewal, revocation, database status, or desktop administration. The gateway
+    This gateway does not expose App Manager operator login, desktop sessions,
+    products, issuance, renewal, revocation, database status, or desktop administration.
+    The gateway
     additionally exposes the constrained customer-side enterprise activation,
     one-time branch invitation, join and validation endpoints.
     """
@@ -99,6 +101,7 @@ def create_public_license_app(
     )
     enterprise = EnterpriseLicenseService(config.database_path, authority)
     lectura = LecturaService(config.database_path, authority)
+    identity = EnterpriseIdentityService(config.database_path, lectura)
 
     app = FastAPI(
         title="eShok Public License Gateway",
@@ -109,6 +112,7 @@ def create_public_license_app(
     )
 
     app.state.lectura_listeners = {}
+    register_identity_routes(app, identity)
 
     async def notify_lectura(license_id: str, sequence: int, origin_device_id: str) -> None:
         listeners = list(app.state.lectura_listeners.get(license_id, set()))
