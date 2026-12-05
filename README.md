@@ -111,7 +111,7 @@ Tailscale mantiene Funnel desde su propio servicio de Windows. Después de la co
 
 ### Qué queda publicado
 
-El gateway público restringido expone únicamente salud, clave pública y desafío Ed25519, activación empresarial, invitaciones, incorporación, validación, Lectura push/pull/WebSocket y manifiesto/descarga del APK firmado. Las sesiones de propietario, panel administrativo, emisión, revocación, auditoría y datos de administración permanecen en loopback.
+El gateway público restringido expone salud, clave pública y desafío Ed25519, activación empresarial, invitaciones, incorporación, validación, Lectura push/pull/WebSocket y manifiesto/descarga del APK firmado. Para eShok App Manager Mobile añade un proxy HTTPS con allowlist de rutas administrativas: reenvía la sesión y operaciones permitidas a la API local, que vuelve a validar el token, rol y reglas de negocio. La API administrativa directa, el panel de escritorio, la base SQLite, shell, claves privadas y operaciones internas permanecen en loopback.
 
 El teléfono solo guarda la URL HTTPS de App Manager y el token de autorización propio del dispositivo. Nunca recibe el token de Tailscale ni el token de lectura de GitHub. El token fine-grained de GitHub se guarda únicamente en la PC como variable de entorno de máquina `ESHOK_APP_MANAGER_GITHUB_TOKEN`, con permiso **Contents: Read-only** para `eShokTech/eShokFixMobile`; consulta la sección [Actualizaciones privadas de eShokFix Mobile](#actualizaciones-privadas-de-eshokfix-mobile) si falta configurarlo.
 
