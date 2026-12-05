@@ -29,10 +29,10 @@ from .api import (
 from .app_updates import AppUpdateError, download_latest_mobile_apk, latest_mobile_release
 from .config import Settings
 from .database import initialize
+from .enterprise_identity import EnterpriseIdentityService, register_identity_routes
 from .enterprise_licensing import EnterpriseLicenseService
 from .key_store import Ed25519KeyStore
 from .lectura import LecturaService
-from .enterprise_identity import EnterpriseIdentityService, register_identity_routes
 from .licensing import LicenseAuthority, LicenseAuthorityError
 
 PUBLIC_GATEWAY_HOST = "127.0.0.1"
