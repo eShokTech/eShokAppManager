@@ -1,0 +1,74 @@
+from __future__ import annotations
+
+from eshok_app_manager import public_license_gateway
+from eshok_app_manager.config import Settings
+from eshok_app_manager.database import initialize
+from eshok_app_manager.key_store import Ed25519KeyStore
+from fastapi.testclient import TestClient
+
+
+class TestProtector:
+    def protect(self, value: bytes) -> bytes:
+        return b"test-protected:" + value
+
+    def unprotect(self, value: bytes) -> bytes:
+        return value.removeprefix(b"test-protected:")
+
+
+def test_mobile_admin_proxy_forwards_only_allowlisted_authenticated_requests(tmp_path, monkeypatch):
+    settings = Settings(data_dir=tmp_path)
+    initialize(settings.database_path)
+    key_store = Ed25519KeyStore(tmp_path / "keys", protector=TestProtector())
+    captured = {}
+
+    class Upstream:
+        status = 200
+        headers = {"Content-Type": "application/json; charset=utf-8"}
+        def __enter__(self): return self
+        def __exit__(self, *_args): return False
+        def read(self): return b'{"licenses":{"total":3}}'
+
+    def fake_urlopen(request, timeout):
+        captured["url"] = request.full_url
+        captured["authorization"] = request.get_header("Authorization")
+        captured["timeout"] = timeout
+        return Upstream()
+
+    monkeypatch.setattr(public_license_gateway, "urlopen", fake_urlopen)
+    with TestClient(public_license_gateway.create_public_license_app(settings, key_store)) as client:
+        response = client.get(
+            "/api/v1/mobile/admin/admin/dashboard",
+            headers={"Authorization": "Bearer mobile-session-token"},
+        )
+        assert response.status_code == 200
+        assert response.json() == {"licenses": {"total": 3}}
+        assert captured["url"] == "http://127.0.0.1:8787/api/v1/admin/dashboard"
+        assert captured["authorization"] == "Bearer mobile-session-token"
+        assert captured["timeout"] == 12
+
+        denied = client.get("/api/v1/mobile/admin/internal/database-dump")
+        assert denied.status_code == 404
+        assert captured["url"].endswith("/admin/dashboard")
+
+
+def test_mobile_admin_proxy_requires_local_upstream_and_preserves_upstream_errors(tmp_path, monkeypatch):
+    settings = Settings(data_dir=tmp_path)
+    initialize(settings.database_path)
+    key_store = Ed25519KeyStore(tmp_path / "keys", protector=TestProtector())
+
+    class UpstreamError(Exception):
+        code = 401
+        headers = {"Content-Type": "application/json"}
+        def read(self): return b'{"detail":"Credenciales incorrectas"}'
+
+    def fail_urlopen(_request, timeout):
+        raise UpstreamError()
+
+    monkeypatch.setattr(public_license_gateway, "urlopen", fail_urlopen)
+    with TestClient(public_license_gateway.create_public_license_app(settings, key_store)) as client:
+        response = client.post(
+            "/api/v1/mobile/admin/auth/session",
+            json={"username": "admin", "pin": "000000"},
+        )
+        assert response.status_code == 401
+        assert response.json()["detail"] == "Credenciales incorrectas"
