@@ -220,6 +220,14 @@ def test_primary_bootstraps_one_admin_and_shares_employee_directory_with_seconda
         assert second_admin.status_code == 422
         assert second_admin.json()["detail"]["code"] == "INVALID_ROLE"
 
+        promote_employee = client.put(
+            f"/api/v1/identity/users/{employee['user_id']}",
+            json={**devices["primary"], "display_name": "Recepción",
+                  "role": "ADMIN", "active": True},
+        )
+        assert promote_employee.status_code == 409
+        assert promote_employee.json()["detail"]["code"] == "ADDITIONAL_ADMIN_FORBIDDEN"
+
         disabled = client.put(
             f"/api/v1/identity/users/{employee['user_id']}",
             json={**devices["primary"], "display_name": "Recepción",

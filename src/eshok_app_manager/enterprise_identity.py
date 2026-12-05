@@ -294,6 +294,12 @@ class EnterpriseIdentityService:
                     "PRIMARY_ADMIN_PROTECTED",
                     "El administrador principal no puede desactivarse ni cambiarse de rol desde una sucursal.",
                 )
+            if row["role"] != "ADMIN" and role == "ADMIN":
+                raise LicenseAuthorityError(
+                    409,
+                    "ADDITIONAL_ADMIN_FORBIDDEN",
+                    "La empresa ya tiene un administrador principal. No se pueden promover otras cuentas a ADMIN.",
+                )
             revision = int(row["revision"]) + 1
             if pin_salt is None:
                 connection.execute(
