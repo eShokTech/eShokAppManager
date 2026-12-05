@@ -299,6 +299,7 @@ def test_windows_gateway_refuses_missing_service_registry_path(monkeypatch):
         REG_SZ=1,
         OpenKey=lambda *_args, **_kwargs: (_ for _ in ()).throw(FileNotFoundError()),
     )
+    monkeypatch.delenv("ESHOK_APP_MANAGER_DATA", raising=False)
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setitem(sys.modules, "winreg", fake_winreg)
 
@@ -308,6 +309,13 @@ def test_windows_gateway_refuses_missing_service_registry_path(monkeypatch):
         assert "No se utilizará una carpeta de datos alternativa" in str(exc)
     else:
         raise AssertionError("The gateway must fail closed when the service registry path is missing.")
+
+
+def test_windows_gateway_honors_explicit_data_directory_environment(monkeypatch):
+    monkeypatch.setenv("ESHOK_APP_MANAGER_DATA", r"C:\ProgramData\eShok\AppManager")
+    monkeypatch.setattr(sys, "platform", "win32")
+
+    assert _service_data_directory() is None
 
 
 def test_public_gateway_notifies_primary_over_websocket_when_access_is_requested(tmp_path):

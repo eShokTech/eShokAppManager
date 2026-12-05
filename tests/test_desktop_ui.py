@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime
 from unittest.mock import Mock
 
 import pytest
@@ -215,7 +216,10 @@ def test_license_details_show_and_copy_license_id_for_existing_licenses(
         assert page.detail_labels["device_info"].text() == "Xiaomi · POCO F6 · Android 16"
         assert page.device_table.columnCount() == 5
         assert page.device_table.item(0, 2).text() == "aaaaaaaaaaaaaaaa…"
-        assert page.detail_labels["last_validated"].text() == "03/12/2026 14:20"
+        expected_last_validated = datetime.fromisoformat(
+            "2026-12-03T14:20:00+00:00"
+        ).astimezone().strftime("%d/%m/%Y %H:%M")
+        assert page.detail_labels["last_validated"].text() == expected_last_validated
         assert not page.details_panel.isHidden()
         assert page.license_views.currentWidget() is page.details_page
         assert page.copy_license_id_button.isEnabled()
