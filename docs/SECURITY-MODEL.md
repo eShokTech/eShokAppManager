@@ -1,6 +1,6 @@
 # Modelo de seguridad inicial
 
-**Modelo:** servidor local alojado en PC Windows, sin backend cloud. Los controles descritos como implementados reflejan Fases 1 a 3; las capacidades remotas permanecen deshabilitadas.
+**Modelo:** servidor local alojado en PC Windows, sin backend cloud. La API administrativa permanece ligada a loopback; un gateway HTTPS de superficie limitada permite administración móvil autenticada y mantiene a la API local como autoridad.
 
 ## 1. Activos
 
@@ -46,11 +46,19 @@
 
 ### Red
 
-- API local ligada a loopback en esta versión.
-- HTTPS obligatorio antes de habilitar acceso remoto.
+- API administrativa local ligada exclusivamente a loopback.
+- Tailscale Funnel publica solo el gateway HTTPS restringido, nunca la API local ni SQLite.
+- El proxy administrativo móvil usa una allowlist de rutas y reenvía el bearer token a la API local para que esta valide sesión, rol y reglas de negocio.
 - No exponer puertos de SQLite ni paneles internos.
 - No confiar en STUN como garantía universal; sin TURN no hay fallback de relay.
 - La activación usa un código secreto de alta entropía; la validación usa un token de activación separado.
+
+### Gateway administrativo móvil
+
+- La superficie remota solo permite rutas explícitas de autenticación, resumen, productos, licencias, registros de dispositivos y auditoría.
+- No se exponen shell, archivos, SQLite, secretos, claves privadas ni operaciones de configuración del host.
+- El cuerpo de solicitudes se limita a 1 MiB y el upstream tiene timeout.
+- El gateway no mantiene una autoridad de identidad ni sesiones paralelas.
 
 ### Servicio Windows
 
