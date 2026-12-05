@@ -1285,6 +1285,34 @@ class LicenseManagerPage(QWidget):
                 for column in range(self.license_table.columnCount())
                 if self.license_table.item(row, column) is not None
             ]
+            first = self.license_table.item(row, 0)
+            license_id = first.data(Qt.ItemDataRole.UserRole) if first else None
+            license_data = next(
+                (item for item in self.licenses if item.get("id") == license_id),
+                {},
+            )
+            # Enterprise topology is already returned by /licenses and contains
+            # branch names plus each device's label and signed Android metadata.
+            # Include these fields in search without exposing fingerprints in UI.
+            enterprise_branches = license_data.get("enterprise_branches", [])
+            if isinstance(enterprise_branches, list):
+                for branch in enterprise_branches:
+                    if not isinstance(branch, dict):
+                        continue
+                    values.append(str(branch.get("name") or ""))
+                    devices = branch.get("devices", [])
+                    if not isinstance(devices, list):
+                        continue
+                    for device in devices:
+                        if not isinstance(device, dict):
+                            continue
+                        values.append(str(device.get("device_label") or ""))
+                        metadata = device.get("device_metadata", {})
+                        if isinstance(metadata, dict):
+                            values.extend(
+                                str(metadata.get(key) or "")
+                                for key in ("manufacturer", "model", "device", "os_version")
+                            )
             hidden = bool(normalized) and normalized not in " ".join(values).casefold()
             self.license_table.setRowHidden(row, hidden)
             if not hidden:
