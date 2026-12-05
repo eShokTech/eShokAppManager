@@ -243,7 +243,8 @@ def test_primary_bootstraps_one_admin_and_shares_employee_directory_with_seconda
         assert next(item for item in refreshed.json()["users"]
                     if item["username"] == "recepcion")["active"] is False
 
-        deleted = client.delete(
+        deleted = client.request(
+            "DELETE",
             f"/api/v1/identity/users/{employee['user_id']}",
             json=devices["primary"],
         )
@@ -271,7 +272,8 @@ def test_enterprise_primary_admin_cannot_be_deleted(tmp_path):
         )
         assert bootstrap.status_code == 200
         admin_id = bootstrap.json()["user"]["user_id"]
-        denied_delete = client.delete(
+        denied_delete = client.request(
+            "DELETE",
             f"/api/v1/identity/users/{admin_id}",
             json=devices["primary"],
         )
