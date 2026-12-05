@@ -80,10 +80,10 @@ def create_public_license_app(
 ) -> FastAPI:
     """A deliberately narrow HTTP surface for temporary/remote license traffic.
 
-    This gateway does not expose App Manager operator login, desktop sessions,
-    products, issuance, renewal, revocation, database status, or desktop administration.
-    The gateway
-    additionally exposes the constrained customer-side enterprise activation,
+    This gateway does not expose the local administrative API directly. A separate
+    allowlisted mobile proxy forwards authenticated operator requests to loopback;
+    the local API remains responsible for sessions, roles, validation and auditing.
+    The gateway additionally exposes constrained customer-side enterprise activation,
     one-time branch invitation, join and validation endpoints.
     """
     # Explicit Settings remain authoritative for tests and embedded callers.
@@ -554,7 +554,7 @@ def create_public_license_app(
         if "%" in normalized or ".." in normalized or "\\" in normalized:
             raise HTTPException(status_code=400, detail="Ruta administrativa inválida.")
         query = urlencode(list(request.query_params.multi_items()))
-        target = f"http://127.0.0.1:{settings.port}/api/v1/{normalized}"
+        target = f"http://127.0.0.1:{config.port}/api/v1/{normalized}"
         if query:
             target = f"{target}?{query}"
         headers = {"Accept": "application/json"}
