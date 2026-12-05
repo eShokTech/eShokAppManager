@@ -1,12 +1,14 @@
 from __future__ import annotations
 
-from eshok_app_manager import public_license_gateway
 from io import BytesIO
 from urllib.error import HTTPError
+
+from fastapi.testclient import TestClient
+
+from eshok_app_manager import public_license_gateway
 from eshok_app_manager.config import Settings
 from eshok_app_manager.database import initialize
 from eshok_app_manager.key_store import Ed25519KeyStore
-from fastapi.testclient import TestClient
 
 
 class TestProtector:
@@ -25,7 +27,8 @@ def test_mobile_admin_proxy_forwards_only_allowlisted_authenticated_requests(tmp
 
     class Upstream:
         status = 200
-        headers = {"Content-Type": "application/json; charset=utf-8"}
+        def __init__(self):
+            self.headers = {"Content-Type": "application/json; charset=utf-8"}
         def __enter__(self): return self
         def __exit__(self, *_args): return False
         def read(self): return b'{"licenses":{"total":3}}'
