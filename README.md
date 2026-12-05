@@ -252,3 +252,14 @@ Con el túnel nombrado y el gateway activos, el teléfono consulta estas rutas d
 
 El gateway usa el token de solo lectura para consultar la última publicación privada, valida el manifiesto y descarga el APK firmado a la carpeta de datos de App Manager. El teléfono verifica tamaño y formato de APK antes de abrir el instalador de Android. No se publica ningún token en el cliente.
 
+
+
+## Administración desde eShok App Manager Mobile
+
+La aplicación Android utiliza el gateway HTTPS publicado por Tailscale Funnel, nunca se conecta directamente al puerto administrativo local. Actualiza App Manager en la PC a una versión que incluya la ruta `/api/v1/mobile/admin/{path}` y reinicia el servicio Windows para habilitarla.
+
+El gateway acepta únicamente rutas administrativas enumeradas (sesión, identidad, estado, productos, licencias, sucursales/dispositivos, solicitudes de registro, resumen y auditoría). Reenvía cada solicitud a `127.0.0.1:8787`; la API local sigue validando el bearer token, rol, PIN de reautenticación, reglas de negocio y auditoría. Las rutas de shell, SQLite, archivos, claves privadas y configuración del túnel no se publican. El proxy limita los cuerpos a 1 MiB y las solicitudes upstream tienen timeout.
+
+En la app móvil introduce la URL HTTPS `*.ts.net`, usuario administrador y PIN. El PIN solo se usa para iniciar sesión o reautenticar una acción sensible; el token de sesión se cifra localmente con Android Keystore. Si cambias el PIN, se revocan las sesiones anteriores y debes iniciar sesión de nuevo.
+
+El móvil y el panel de escritorio operan sobre la misma base SQLite del servidor. No existe una base de datos administrativa móvil ni una autoridad de licencias duplicada.
