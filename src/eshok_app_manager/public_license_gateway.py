@@ -566,17 +566,36 @@ def create_public_license_app(
             headers["Content-Type"] = content_type
         body = await request.body()
         outgoing = URLRequest(target, data=body or None, headers=headers, method=request.method)
+        if len(body) > 1_048_576:
+            raise HTTPException(status_code=413, detail="Solicitud administrativa demasiado grande.")
+
+        def forward() -> tuple[int, str, bytes]:
+            try:
+                with urlopen(outgoing, timeout=12) as upstream:
+                    return (
+                        upstream.status,
+                        upstream.headers.get("Content-Type", "application/json"),
+                        upstream.read(),
+                    )
+            except HTTPError as exc:
+                return (
+                    exc.code,
+                    exc.headers.get("Content-Type", "application/json"),
+                    exc.read(),
+                )
+
         try:
-            with urlopen(outgoing, timeout=12) as upstream:
-                payload = upstream.read()
-                response_type = upstream.headers.get("Content-Type", "application/json")
-                return Response(content=payload, status_code=upstream.status, media_type=response_type.split(";")[0])
-        except HTTPError as exc:
-            payload = exc.read()
-            response_type = exc.headers.get("Content-Type", "application/json")
-            return Response(content=payload, status_code=exc.code, media_type=response_type.split(";")[0])
+            upstream_status, response_type, payload = await asyncio.to_thread(forward)
+            return Response(
+                content=payload,
+                status_code=upstream_status,
+                media_type=response_type.split(";")[0],
+            )
         except (URLError, TimeoutError, OSError) as exc:
-            raise HTTPException(status_code=503, detail="El servicio administrativo local no está disponible.") from exc
+            raise HTTPException(
+                status_code=503,
+                detail="El servicio administrativo local no está disponible.",
+            ) from exc
 
     return app
 
