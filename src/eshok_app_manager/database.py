@@ -246,6 +246,53 @@ CREATE INDEX IF NOT EXISTS idx_device_registrations_installation
 """
 
 
+
+ENTERPRISE_IDENTITY_SCHEMA = """
+CREATE TABLE IF NOT EXISTS enterprise_users (
+    id TEXT PRIMARY KEY,
+    license_id TEXT NOT NULL REFERENCES licenses(id) ON DELETE CASCADE,
+    username TEXT NOT NULL COLLATE NOCASE,
+    display_name TEXT NOT NULL,
+    role TEXT NOT NULL CHECK (role IN ('ADMIN', 'ENCARGADO', 'TECNICO', 'CAJA')),
+    active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+    pin_salt TEXT NOT NULL,
+    pin_hash TEXT NOT NULL,
+    revision INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    deleted_at TEXT,
+    last_login_at TEXT,
+    UNIQUE (license_id, username)
+);
+CREATE INDEX IF NOT EXISTS idx_enterprise_users_license_active
+    ON enterprise_users(license_id, active, deleted_at);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_enterprise_users_single_admin
+    ON enterprise_users(license_id)
+    WHERE role = 'ADMIN' AND deleted_at IS NULL;
+
+CREATE TABLE IF NOT EXISTS enterprise_user_events (
+    sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+    license_id TEXT REFERENCES licenses(id) ON DELETE SET NULL,
+    user_id TEXT NOT NULL,
+    actor_device_id TEXT,
+    action TEXT NOT NULL CHECK (action IN ('created', 'updated', 'deleted')),
+    details_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_enterprise_user_events_license_sequence
+    ON enterprise_user_events(license_id, sequence);
+
+CREATE TABLE IF NOT EXISTS enterprise_identity_login_attempts (
+    license_id TEXT NOT NULL REFERENCES licenses(id) ON DELETE CASCADE,
+    username TEXT NOT NULL COLLATE NOCASE,
+    failed_attempts INTEGER NOT NULL DEFAULT 0,
+    locked_until TEXT,
+    PRIMARY KEY (license_id, username)
+);
+"""
+
+
+
 def connect(path: Path) -> sqlite3.Connection:
     path.parent.mkdir(parents=True, exist_ok=True)
     connection = sqlite3.connect(path, timeout=10)
@@ -355,6 +402,7 @@ def initialize(path: Path) -> None:
 
         # Phase 8: append-only operation log for Lectura eShok.
         connection.executescript(LECTURA_SCHEMA)
+        connection.executescript(ENTERPRISE_IDENTITY_SCHEMA)
 
 
         # Phase 9: cryptographic device identity and primary-device approvals.
@@ -437,7 +485,11 @@ def initialize(path: Path) -> None:
             "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (9, ?)",
             (applied_at,),
         )
-        connection.execute("PRAGMA user_version = 9")
+        connection.execute(
+            "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (10, ?)",
+            (applied_at,),
+        )
+        connection.execute("PRAGMA user_version = 10")
         connection.commit()
     finally:
         connection.close()
