@@ -1,6 +1,6 @@
 # Contratos de API e integración
 
-**Estado:** implementado para Fase 1, 2 y 3 en la API local alojada en la PC. El acceso remoto continúa deshabilitado.
+**Estado:** API local administrativa y gateway HTTPS restringido implementados. La administración móvil se canaliza por un proxy allowlist que conserva las sesiones, roles, validaciones y auditoría de la API local.
 
 ## 1. Convenciones
 
@@ -79,11 +79,17 @@ Límites actuales:
 - El código secreto de emisión permanece válido para las activaciones permitidas por la licencia.
 - TLS/MFA y acceso remoto no están habilitados en esta fase.
 
-## 5. Conexiones, comandos, seguridad y soporte
+## 5. Administración móvil a través del gateway HTTPS
+
+El gateway público expone `/api/v1/mobile/admin/{path}` únicamente para rutas administrativas permitidas: sesión, identidad, cambio de PIN, estado del servidor, productos, licencias, sucursales/dispositivos, registros de dispositivos, resumen y auditoría. El gateway reenvía a `127.0.0.1:8787`; no acepta un host de destino del cliente, limita el cuerpo a 1 MiB y aplica timeout al upstream.
+
+El bearer token es emitido por la API local y validado nuevamente por ella en cada operación. El gateway no crea sesiones paralelas ni almacena credenciales. Las rutas de archivos, base de datos, shell, claves privadas y configuración del túnel no forman parte de la allowlist.
+
+## 6. Conexiones, comandos, seguridad y soporte
 
 Los contratos conceptuales de señalización WebRTC, comandos tipados, eventos de seguridad y soporte continúan reservados para sus fases correspondientes. No existen aún endpoints de shell remoto ni acceso SQLite remoto.
 
-## 6. Formato de error
+## 7. Formato de error
 
 ~~~json
 {
