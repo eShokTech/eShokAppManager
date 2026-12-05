@@ -4,13 +4,18 @@ import asyncio
 import ctypes
 import json
 import os
+import re
 import sys
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode
+from urllib.request import Request as URLRequest, urlopen
 from dataclasses import replace
 from pathlib import Path
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse
+from fastapi import Request
+from fastapi.responses import FileResponse, Response
 
 from .api import (
     DeviceRegistrationCreateRequest,
@@ -516,6 +521,63 @@ def create_public_license_app(
             return authority.validate_activation(license_id, payload.activation_token)
         except LicenseAuthorityError as exc:
             raise raise_authority_error(exc) from exc
+
+
+    # Remote operator API: a narrow authenticated proxy to the existing local API.
+    # The local API remains bound to loopback; all authorization and audit checks
+    # continue to be enforced by its existing session/role dependencies.
+    _ADMIN_PATHS = (
+        re.compile(r"auth/(session|me|change-pin)\\Z"),
+        re.compile(r"server/status\\Z"),
+        re.compile(r"products\\Z"),
+        re.compile(r"device-registrations\\Z"),
+        re.compile(r"device-registrations/[A-Za-z0-9_-]+/reject\\Z"),
+        re.compile(r"licenses\\Z"),
+        re.compile(r"licenses/[A-Za-z0-9_-]+(?:/(?:renew|revoke|release|reissue-key|reveal-key))?\\Z"),
+        re.compile(r"licenses/[A-Za-z0-9_-]+/branches/[A-Za-z0-9_-]+/revoke\\Z"),
+        re.compile(r"licenses/[A-Za-z0-9_-]+/devices/[A-Za-z0-9_-]+/(?:revoke|release-primary)\\Z"),
+        re.compile(r"admin/(?:dashboard|events)\\Z"),
+    )
+
+    @app.api_route(
+        "/api/v1/mobile/admin/{admin_path:path}",
+        methods=["GET", "POST", "DELETE"],
+    )
+    def mobile_admin_proxy(admin_path: str, request: Request) -> Response:
+        normalized = admin_path.strip("/")
+        if not normalized or not any(pattern.fullmatch(normalized) for pattern in _ADMIN_PATHS):
+            raise HTTPException(status_code=404, detail="Operación administrativa no disponible.")
+        if request.method not in {"GET", "POST", "DELETE"}:
+            raise HTTPException(status_code=405, detail="Método no permitido.")
+        # Never accept absolute URLs, encoded separators, or caller-controlled hosts.
+        if "%" in normalized or ".." in normalized or "\\\\" in normalized:
+            raise HTTPException(status_code=400, detail="Ruta administrativa inválida.")
+        query = urlencode(list(request.query_params.multi_items()))
+        target = f"http://127.0.0.1:{settings.port}/api/v1/{normalized}"
+        if query:
+            target = f"{target}?{query}"
+        headers = {"Accept": "application/json"}
+        authorization = request.headers.get("authorization")
+        if authorization:
+            headers["Authorization"] = authorization
+        content_type = request.headers.get("content-type")
+        if content_type:
+            headers["Content-Type"] = content_type
+        body = request.body()
+        if hasattr(body, "__await__"):
+            raise HTTPException(status_code=500, detail="Solicitud administrativa inválida.")
+        outgoing = URLRequest(target, data=body or None, headers=headers, method=request.method)
+        try:
+            with urlopen(outgoing, timeout=12) as upstream:
+                payload = upstream.read()
+                response_type = upstream.headers.get("Content-Type", "application/json")
+                return Response(content=payload, status_code=upstream.status, media_type=response_type.split(";")[0])
+        except HTTPError as exc:
+            payload = exc.read()
+            response_type = exc.headers.get("Content-Type", "application/json")
+            return Response(content=payload, status_code=exc.code, media_type=response_type.split(";")[0])
+        except (URLError, TimeoutError, OSError) as exc:
+            raise HTTPException(status_code=503, detail="El servicio administrativo local no está disponible.") from exc
 
     return app
 
