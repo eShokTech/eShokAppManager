@@ -533,6 +533,7 @@ def create_public_license_app(
         re.compile(r"device-registrations\\Z"),
         re.compile(r"device-registrations/[A-Za-z0-9_-]+/reject\\Z"),
         re.compile(r"licenses\\Z"),
+        re.compile(r"licenses/invitations\\Z"),
         re.compile(r"licenses/[A-Za-z0-9_-]+(?:/(?:renew|revoke|release|reissue-key|reveal-key))?\\Z"),
         re.compile(r"licenses/[A-Za-z0-9_-]+/branches/[A-Za-z0-9_-]+/revoke\\Z"),
         re.compile(r"licenses/[A-Za-z0-9_-]+/devices/[A-Za-z0-9_-]+/(?:revoke|release-primary)\\Z"),
@@ -543,7 +544,7 @@ def create_public_license_app(
         "/api/v1/mobile/admin/{admin_path:path}",
         methods=["GET", "POST", "DELETE"],
     )
-    def mobile_admin_proxy(admin_path: str, request: Request) -> Response:
+    async def mobile_admin_proxy(admin_path: str, request: Request) -> Response:
         normalized = admin_path.strip("/")
         if not normalized or not any(pattern.fullmatch(normalized) for pattern in _ADMIN_PATHS):
             raise HTTPException(status_code=404, detail="Operación administrativa no disponible.")
@@ -563,9 +564,7 @@ def create_public_license_app(
         content_type = request.headers.get("content-type")
         if content_type:
             headers["Content-Type"] = content_type
-        body = request.body()
-        if hasattr(body, "__await__"):
-            raise HTTPException(status_code=500, detail="Solicitud administrativa inválida.")
+        body = await request.body()
         outgoing = URLRequest(target, data=body or None, headers=headers, method=request.method)
         try:
             with urlopen(outgoing, timeout=12) as upstream:
