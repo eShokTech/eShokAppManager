@@ -527,17 +527,17 @@ def create_public_license_app(
     # The local API remains bound to loopback; all authorization and audit checks
     # continue to be enforced by its existing session/role dependencies.
     _ADMIN_PATHS = (
-        re.compile(r"auth/(session|me|change-pin)\\Z"),
-        re.compile(r"server/status\\Z"),
-        re.compile(r"products\\Z"),
-        re.compile(r"device-registrations\\Z"),
-        re.compile(r"device-registrations/[A-Za-z0-9_-]+/reject\\Z"),
-        re.compile(r"licenses\\Z"),
-        re.compile(r"licenses/invitations\\Z"),
-        re.compile(r"licenses/[A-Za-z0-9_-]+(?:/(?:renew|revoke|release|reissue-key|reveal-key))?\\Z"),
-        re.compile(r"licenses/[A-Za-z0-9_-]+/branches/[A-Za-z0-9_-]+/revoke\\Z"),
-        re.compile(r"licenses/[A-Za-z0-9_-]+/devices/[A-Za-z0-9_-]+/(?:revoke|release-primary)\\Z"),
-        re.compile(r"admin/(?:dashboard|events)\\Z"),
+        re.compile(r"auth/(session|me|change-pin)\Z"),
+        re.compile(r"server/status\Z"),
+        re.compile(r"products\Z"),
+        re.compile(r"device-registrations\Z"),
+        re.compile(r"device-registrations/[A-Za-z0-9_-]+/reject\Z"),
+        re.compile(r"licenses\Z"),
+        re.compile(r"licenses/invitations\Z"),
+        re.compile(r"licenses/[A-Za-z0-9_-]+(?:/(?:renew|revoke|release|reissue-key|reveal-key))?\Z"),
+        re.compile(r"licenses/[A-Za-z0-9_-]+/branches/[A-Za-z0-9_-]+/revoke\Z"),
+        re.compile(r"licenses/[A-Za-z0-9_-]+/devices/[A-Za-z0-9_-]+/(?:revoke|release-primary)\Z"),
+        re.compile(r"admin/(?:dashboard|events)\Z"),
     )
 
     @app.api_route(
@@ -551,7 +551,7 @@ def create_public_license_app(
         if request.method not in {"GET", "POST", "DELETE"}:
             raise HTTPException(status_code=405, detail="Método no permitido.")
         # Never accept absolute URLs, encoded separators, or caller-controlled hosts.
-        if "%" in normalized or ".." in normalized or "\\\\" in normalized:
+        if "%" in normalized or ".." in normalized or "\\" in normalized:
             raise HTTPException(status_code=400, detail="Ruta administrativa inválida.")
         query = urlencode(list(request.query_params.multi_items()))
         target = f"http://127.0.0.1:{settings.port}/api/v1/{normalized}"
