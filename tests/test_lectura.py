@@ -367,3 +367,171 @@ def _activate_pair_single_branch(client: TestClient, license_key: str):
     )
     assert primary.status_code == 200, primary.text
     return primary.json(), None
+
+def test_lectura_tracks_device_delivery_acknowledgements_and_status(tmp_path):
+    settings = Settings(data_dir=tmp_path)
+    key_store = Ed25519KeyStore(tmp_path / "keys", protector=TestProtector())
+    initialize(settings.database_path)
+    authority = LicenseAuthority(settings.database_path, key_store)
+    authority.create_product("eshokfix", "eShokFix", 7, "owner")
+    issued = authority.issue_license(
+        "eshokfix", "Cliente", 1, ["use"], None, None, "owner",
+        branch_limit=2, devices_per_branch=2,
+    )
+
+    with TestClient(create_public_license_app(settings, key_store=key_store)) as client:
+        primary, secondary = _activate_pair(client, issued["license_key"])
+        operation = {
+            "operation_id": str(uuid.uuid4()),
+            "entity_type": "crm.client",
+            "entity_id": "client-remote-001",
+            "action": "upsert",
+            "payload": {"name": "Cliente de entrega"},
+        }
+        pushed = client.post(
+            "/api/v1/lectura/operations",
+            json={
+                "activation_token": primary["activation_token"],
+                "installation_id": "lectura-primary",
+                "operation": operation,
+            },
+        )
+        assert pushed.status_code == 200, pushed.text
+        sequence = pushed.json()["sequence"]
+
+        status_before_pull = client.post(
+            "/api/v1/lectura/status",
+            json={
+                "activation_token": secondary["activation_token"],
+                "installation_id": "lectura-secondary",
+            },
+        )
+        assert status_before_pull.status_code == 200
+        assert status_before_pull.json()["server_cursor"] == sequence
+        assert status_before_pull.json()["acknowledged_cursor"] == 0
+        assert status_before_pull.json()["pending_changes"] == 1
+
+        received = client.post(
+            "/api/v1/lectura/changes",
+            json={
+                "activation_token": secondary["activation_token"],
+                "installation_id": "lectura-secondary",
+                "after": 0,
+            },
+        )
+        assert received.status_code == 200
+        assert received.json()["next_cursor"] == sequence
+        assert len(received.json()["changes"]) == 1
+
+        # The first response is not treated as delivered until the client comes
+        # back with the cursor it committed locally.
+        status_before_ack = client.post(
+            "/api/v1/lectura/status",
+            json={
+                "activation_token": secondary["activation_token"],
+                "installation_id": "lectura-secondary",
+            },
+        )
+        assert status_before_ack.json()["acknowledged_cursor"] == 0
+        assert status_before_ack.json()["pending_changes"] == 1
+
+        acknowledged = client.post(
+            "/api/v1/lectura/changes",
+            json={
+                "activation_token": secondary["activation_token"],
+                "installation_id": "lectura-secondary",
+                "after": sequence,
+            },
+        )
+        assert acknowledged.status_code == 200
+        assert acknowledged.json()["changes"] == []
+
+        status_after_ack = client.post(
+            "/api/v1/lectura/status",
+            json={
+                "activation_token": secondary["activation_token"],
+                "installation_id": "lectura-secondary",
+            },
+        )
+        assert status_after_ack.status_code == 200
+        assert status_after_ack.json()["acknowledged_cursor"] == sequence
+        assert status_after_ack.json()["pending_changes"] == 0
+        assert status_after_ack.json()["last_pull_at"]
+
+
+def test_app_manager_admin_can_inspect_lectura_delivery_and_filter_operations(tmp_path):
+    from eshok_app_manager.api import create_app, create_owner
+    from eshok_app_manager.security import hash_pin
+
+    settings = Settings(data_dir=tmp_path)
+    key_store = Ed25519KeyStore(tmp_path / "keys", protector=TestProtector())
+    initialize(settings.database_path)
+    create_owner(settings.database_path, "owner", hash_pin("123456"))
+    authority = LicenseAuthority(settings.database_path, key_store)
+    authority.create_product("eshokfix", "eShokFix", 7, "owner")
+    issued = authority.issue_license(
+        "eshokfix", "Computech", 1, ["use"], None, None, "owner",
+        branch_limit=1, devices_per_branch=1,
+    )
+
+    with TestClient(create_public_license_app(settings, key_store=key_store)) as gateway:
+        primary, _ = _activate_pair_single_branch(gateway, issued["license_key"])
+        pushed = gateway.post(
+            "/api/v1/lectura/operations",
+            json={
+                "activation_token": primary["activation_token"],
+                "installation_id": "lectura-primary",
+                "operation": {
+                    "operation_id": str(uuid.uuid4()),
+                    "entity_type": "crm.client",
+                    "entity_id": "client-admin-view-001",
+                    "action": "upsert",
+                    "payload": {"name": "Cliente visible en monitor"},
+                },
+            },
+        )
+        assert pushed.status_code == 200, pushed.text
+
+    with TestClient(create_app(settings)) as admin:
+        assert admin.get("/api/v1/lectura/overview").status_code == 401
+        login = admin.post(
+            "/api/v1/auth/session",
+            json={"username": "owner", "pin": "123456"},
+        )
+        assert login.status_code == 200
+        headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+
+        overview = admin.get("/api/v1/lectura/overview", headers=headers)
+        assert overview.status_code == 200, overview.text
+        data = overview.json()
+        assert data["total_operations"] == 1
+        assert data["server_cursor"] == pushed.json()["sequence"]
+        assert data["active_licenses"] == 1
+        assert data["conflicts"] == 0
+        assert len(data["devices"]) == 1
+        assert data["devices"][0]["device_label"] == "Principal"
+
+        operations = admin.get(
+            "/api/v1/lectura/operations",
+            headers=headers,
+            params={"entity_type": "crm.client"},
+        )
+        assert operations.status_code == 200, operations.text
+        assert len(operations.json()) == 1
+        assert "payload" not in operations.json()[0]
+
+        detailed = admin.get(
+            "/api/v1/lectura/operations",
+            headers=headers,
+            params={"entity_type": "crm.client", "include_payload": "true"},
+        )
+        assert detailed.status_code == 200
+        assert detailed.json()[0]["payload"]["name"] == "Cliente visible en monitor"
+
+        no_match = admin.get(
+            "/api/v1/lectura/operations",
+            headers=headers,
+            params={"entity_type": "sales.ticket"},
+        )
+        assert no_match.status_code == 200
+        assert no_match.json() == []
