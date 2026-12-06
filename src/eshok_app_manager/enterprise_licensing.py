@@ -611,7 +611,7 @@ class EnterpriseLicenseService:
             "schema_version": 1,
             "document_type": "eshok_enterprise_device_lease",
             "product": "eshokfix",
-            "organization_id": license_row["id"],
+            "organization_id": license_row.get("organization_id") or license_row["id"],
             "organization_name": license_row["subject"],
             "license_id": license_row["id"],
             "branch_id": branch["id"],
