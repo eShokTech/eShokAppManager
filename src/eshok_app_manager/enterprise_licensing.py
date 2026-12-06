@@ -1595,7 +1595,8 @@ class EnterpriseLicenseService:
             row = connection.execute(
                 """SELECT r.*, b.name AS branch_name, b.branch_code,
                           b.role AS branch_role, b.status AS branch_status,
-                          l.subject, l.revoked_at AS license_revoked_at,
+                          l.subject, l.organization_id,
+                          l.revoked_at AS license_revoked_at,
                           l.not_before AS license_not_before,
                           l.expires_at AS license_expires_at,
                           l.permissions_json, l.branch_limit, l.devices_per_branch,
@@ -1638,6 +1639,7 @@ class EnterpriseLicenseService:
                 )
             license_row = dict(row)
             license_row["id"] = row["license_id"]
+            license_row["organization_id"] = row["organization_id"] or row["license_id"]
             license_row["revoked_at"] = row["license_revoked_at"]
             license_row["not_before"] = row["license_not_before"]
             license_row["expires_at"] = row["license_expires_at"]
