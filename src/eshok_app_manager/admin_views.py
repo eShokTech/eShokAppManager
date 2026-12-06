@@ -330,7 +330,7 @@ class LecturaPage(QWidget):
         metric_specs = (
             ("operations", "OPERACIONES RECIBIDAS", "#6C4AB6"),
             ("licenses", "EMPRESAS CON ACTIVIDAD", "#3978BD"),
-            ("devices", "DISPOSITIVOS ACTIVOS", "#29966F"),
+            ("devices", "DISPOSITIVOS EN LÍNEA", "#29966F"),
             ("pending", "CAMBIOS POR RECOGER", "#B77A2D"),
             ("conflicts", "CONFLICTOS DETECTADOS", "#B65E69"),
         )
@@ -442,7 +442,11 @@ class LecturaPage(QWidget):
             values = (
                 str(device.get("branch_name") or "—"),
                 str(device.get("device_label") or device.get("device_id") or "—"),
-                "EN LÍNEA" if state == "ONLINE" else "SIN ACTIVIDAD",
+                {
+                    "ONLINE": "EN LÍNEA",
+                    "REVOKED": "REVOCADO",
+                    "DISABLED": "SUCURSAL INACTIVA",
+                }.get(state, "SIN ACTIVIDAD"),
                 _format_datetime(device.get("last_push_at")),
                 _format_datetime(device.get("last_pull_at")),
                 cursor,
