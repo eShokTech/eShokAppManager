@@ -5,6 +5,7 @@ import ctypes
 import json
 import os
 import re
+import sqlite3
 import sys
 from dataclasses import replace
 from pathlib import Path
@@ -33,7 +34,7 @@ from .api import (
 )
 from .app_updates import AppUpdateError, download_latest_mobile_apk, latest_mobile_release
 from .config import Settings
-from .database import initialize
+from .database import database, initialize
 from .enterprise_identity import EnterpriseIdentityService, register_identity_routes
 from .enterprise_licensing import EnterpriseLicenseService
 from .key_store import Ed25519KeyStore
@@ -149,7 +150,7 @@ def create_public_license_app(
                 device_count = int(connection.execute(
                     "SELECT COUNT(*) FROM license_devices WHERE revoked_at IS NULL"
                 ).fetchone()[0])
-        except Exception:
+        except sqlite3.Error:
             return {
                 "status": "degraded",
                 "service": "eshok-public-license-gateway",
