@@ -156,6 +156,22 @@ try {
     Write-Host "Copia de seguridad: $backupPath"
 } catch {
     Write-Host "La actualización no terminó: $($_.Exception.Message)" -ForegroundColor Red
-    Write-Host "La base original y las claves no se borraron. Copia de seguridad: $backupPath" -ForegroundColor Yellow
+    if ($backupPath) {
+        Write-Host "Copia de seguridad SQLite: $backupPath" -ForegroundColor Yellow
+    }
+    try {
+        $currentService = Get-Service -Name $ServiceName -ErrorAction Stop
+        if ($currentService.Status -ne [System.ServiceProcess.ServiceControllerStatus]::Running) {
+            Write-Host "Intentando dejar el servicio anterior disponible..." -ForegroundColor Yellow
+            Start-Service -Name $ServiceName
+            (Get-Service -Name $ServiceName).WaitForStatus(
+                [System.ServiceProcess.ServiceControllerStatus]::Running,
+                [TimeSpan]::FromSeconds(30)
+            )
+        }
+    } catch {
+        Write-Host "El servicio no pudo reiniciarse automáticamente: $($_.Exception.Message)" -ForegroundColor Red
+    }
+    Write-Host "La base original y las claves no se borraron." -ForegroundColor Yellow
     throw
 }
