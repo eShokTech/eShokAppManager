@@ -144,12 +144,8 @@ def create_public_license_app(
     def health() -> dict[str, object]:
         try:
             with database(config.database_path) as connection:
-                operation_count = int(connection.execute(
-                    "SELECT COUNT(*) FROM lectura_operations"
-                ).fetchone()[0])
-                device_count = int(connection.execute(
-                    "SELECT COUNT(*) FROM license_devices WHERE revoked_at IS NULL"
-                ).fetchone()[0])
+                connection.execute("SELECT 1 FROM lectura_operations LIMIT 1")
+                connection.execute("SELECT 1 FROM lectura_device_cursors LIMIT 1")
         except sqlite3.Error:
             return {
                 "status": "degraded",
@@ -159,11 +155,7 @@ def create_public_license_app(
         return {
             "status": "ok",
             "service": "eshok-public-license-gateway",
-            "lectura": {
-                "status": "ready",
-                "operations": operation_count,
-                "authorized_devices": device_count,
-            },
+            "lectura": {"status": "ready"},
         }
 
 
