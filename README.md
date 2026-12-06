@@ -86,7 +86,7 @@ El servicio utiliza la carpeta de datos guardada durante la instalación/actuali
 Después de incorporar la versión aprobada en el repositorio local, abre PowerShell como administrador en la carpeta del repositorio y ejecuta:
 
 ~~~powershell
-.\\scripts\\actualizar_app_manager.ps1
+.\scripts\actualizar_app_manager.ps1
 ~~~
 
 El actualizador comprueba la carpeta de datos registrada por el servicio, detiene App Manager, crea una copia SQLite consistente en `backups`, actualiza el código y dependencias, actualiza el servicio Windows y verifica la API local y el gateway Lectura en `127.0.0.1:8788/healthz`. Se cancela si no encuentra la base original o si el repositorio tiene cambios locales sin guardar. No ejecuta `init-db`, no crea propietario y no elimina licencias, dispositivos ni claves.
