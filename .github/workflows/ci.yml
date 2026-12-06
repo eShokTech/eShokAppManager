@@ -52,6 +52,16 @@ jobs:
       - name: Lint
         run: python -m ruff check src tests
 
+      - name: Build Windows-compatible App Manager wheel
+        run: python -m pip wheel . --no-deps --wheel-dir dist
+      - name: Upload App Manager package
+        uses: actions/upload-artifact@v4
+        with:
+          name: eShok-App-Manager-wheel
+          path: dist/*.whl
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Set up Dart
         uses: dart-lang/setup-dart@v1
         with:

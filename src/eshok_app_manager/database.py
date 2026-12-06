@@ -52,6 +52,7 @@ CREATE TABLE IF NOT EXISTS license_signing_keys (
 );
 CREATE TABLE IF NOT EXISTS licenses (
     id TEXT PRIMARY KEY,
+    organization_id TEXT,
     product_id TEXT NOT NULL REFERENCES products(id) ON DELETE RESTRICT,
     license_code_hash TEXT NOT NULL UNIQUE,
     license_code_ciphertext TEXT,
@@ -363,6 +364,16 @@ def initialize(path: Path) -> None:
             connection.execute(
                 "ALTER TABLE licenses ADD COLUMN payment_confirmed_by TEXT"
             )
+        if "organization_id" not in license_columns:
+            connection.execute("ALTER TABLE licenses ADD COLUMN organization_id TEXT")
+        # Existing installations used the license UUID as their organization
+        # scope. Preserve that exact identity during migration so active devices
+        # keep working; newly issued licenses receive a dedicated immutable UUID.
+        connection.execute(
+            """UPDATE licenses
+               SET organization_id = id
+               WHERE organization_id IS NULL OR TRIM(organization_id) = ''"""
+        )
         connection.executescript(ENTERPRISE_LICENSE_SCHEMA)
 
         # Expand the existing challenge-purpose CHECK without discarding
@@ -506,7 +517,13 @@ def initialize(path: Path) -> None:
             "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (11, ?)",
             (applied_at,),
         )
-        connection.execute("PRAGMA user_version = 11")
+        # Phase 12: immutable enterprise organization identity, separate from
+        # the commercial license key and the license record identifier.
+        connection.execute(
+            "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (12, ?)",
+            (applied_at,),
+        )
+        connection.execute("PRAGMA user_version = 12")
         connection.commit()
     finally:
         connection.close()

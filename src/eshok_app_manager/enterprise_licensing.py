@@ -611,7 +611,7 @@ class EnterpriseLicenseService:
             "schema_version": 1,
             "document_type": "eshok_enterprise_device_lease",
             "product": "eshokfix",
-            "organization_id": license_row["id"],
+            "organization_id": license_row.get("organization_id") or license_row["id"],
             "organization_name": license_row["subject"],
             "license_id": license_row["id"],
             "branch_id": branch["id"],
@@ -1595,7 +1595,8 @@ class EnterpriseLicenseService:
             row = connection.execute(
                 """SELECT r.*, b.name AS branch_name, b.branch_code,
                           b.role AS branch_role, b.status AS branch_status,
-                          l.subject, l.revoked_at AS license_revoked_at,
+                          l.subject, l.organization_id,
+                          l.revoked_at AS license_revoked_at,
                           l.not_before AS license_not_before,
                           l.expires_at AS license_expires_at,
                           l.permissions_json, l.branch_limit, l.devices_per_branch,
@@ -1638,6 +1639,7 @@ class EnterpriseLicenseService:
                 )
             license_row = dict(row)
             license_row["id"] = row["license_id"]
+            license_row["organization_id"] = row["organization_id"] or row["license_id"]
             license_row["revoked_at"] = row["license_revoked_at"]
             license_row["not_before"] = row["license_not_before"]
             license_row["expires_at"] = row["license_expires_at"]
@@ -1789,7 +1791,8 @@ class EnterpriseLicenseService:
             connection.execute("BEGIN IMMEDIATE")
             invite = connection.execute(
                 """SELECT i.*, b.branch_code, b.name AS branch_name, b.role,
-                          b.status AS branch_status, l.subject, l.revoked_at AS license_revoked_at, l.max_activations,
+                          b.status AS branch_status, l.subject, l.organization_id,
+                          l.revoked_at AS license_revoked_at, l.max_activations,
                           l.branch_limit, l.devices_per_branch,
                           l.not_before, l.expires_at AS license_expires_at,
                           p.status AS product_status,
@@ -1897,7 +1900,7 @@ class EnterpriseLicenseService:
             connection.execute("BEGIN IMMEDIATE")
             row = connection.execute(
                 """SELECT d.*, b.branch_code, b.name AS branch_name, b.role,
-                          b.status AS branch_status, l.subject,
+                          b.status AS branch_status, l.subject, l.organization_id,
                           l.revoked_at AS license_revoked_at,
                           l.not_before, l.expires_at, l.branch_limit,
                           l.devices_per_branch, l.permissions_json,
