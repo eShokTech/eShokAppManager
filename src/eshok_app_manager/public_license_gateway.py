@@ -140,8 +140,30 @@ def create_public_license_app(
         )
 
     @app.get("/healthz")
-    def health() -> dict[str, str]:
-        return {"status": "ok", "service": "eshok-public-license-gateway"}
+    def health() -> dict[str, object]:
+        try:
+            with database(config.database_path) as connection:
+                operation_count = int(connection.execute(
+                    "SELECT COUNT(*) FROM lectura_operations"
+                ).fetchone()[0])
+                device_count = int(connection.execute(
+                    "SELECT COUNT(*) FROM license_devices WHERE revoked_at IS NULL"
+                ).fetchone()[0])
+        except Exception:
+            return {
+                "status": "degraded",
+                "service": "eshok-public-license-gateway",
+                "lectura": {"status": "unavailable"},
+            }
+        return {
+            "status": "ok",
+            "service": "eshok-public-license-gateway",
+            "lectura": {
+                "status": "ready",
+                "operations": operation_count,
+                "authorized_devices": device_count,
+            },
+        }
 
 
     @app.get("/api/v1/apps/eshokfix/updates/latest")
@@ -435,6 +457,16 @@ def create_public_license_app(
             # A disconnected client may close while the server is sending an event.
             return
 
+
+    @app.post("/api/v1/lectura/status")
+    def lectura_status(payload: dict[str, object]) -> dict[str, object]:
+        try:
+            return lectura.device_status(
+                str(payload.get("activation_token", "")),
+                str(payload.get("installation_id", "")),
+            )
+        except LicenseAuthorityError as exc:
+            raise raise_authority_error(exc) from exc
 
     @app.post("/api/v1/lectura/operations")
     async def lectura_push(payload: dict[str, object]) -> dict[str, object]:
