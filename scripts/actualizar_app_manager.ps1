@@ -6,9 +6,9 @@ param(
 $ErrorActionPreference = "Stop"
 $ServiceName = "eShokAppManager"
 $RepoRoot = Split-Path -Parent $PSScriptRoot
-$Python = Join-Path $RepoRoot ".venv\\Scripts\\python.exe"
-$ServiceExe = Join-Path $RepoRoot ".venv\\Scripts\\eshok-manager-service.exe"
-$ServiceParameters = "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\$ServiceName\\Parameters"
+$Python = Join-Path $RepoRoot ".venv\Scripts\python.exe"
+$ServiceExe = Join-Path $RepoRoot ".venv\Scripts\eshok-manager-service.exe"
+$ServiceParameters = "HKLM:\SYSTEM\CurrentControlSet\Services\$ServiceName\Parameters"
 
 function Write-Step {
     param([Parameter(Mandatory = $true)][string]$Message)
@@ -70,7 +70,7 @@ $dataDirectory = [string](Get-ItemProperty -LiteralPath $ServiceParameters -Name
 if ([string]::IsNullOrWhiteSpace($dataDirectory)) {
     throw "El servicio no tiene DataDirectory. Se cancela para evitar inicializar una base alternativa."
 }
-$databasePath = Join-Path $dataDirectory "data\\app-manager.sqlite3"
+$databasePath = Join-Path $dataDirectory "data\app-manager.sqlite3"
 if (-not (Test-Path -LiteralPath $databasePath -PathType Leaf)) {
     throw "No existe la base de datos registrada del servidor: $databasePath. No se creará una nueva."
 }
