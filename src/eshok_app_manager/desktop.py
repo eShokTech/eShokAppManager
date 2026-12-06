@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .admin_views import AuditPage, DashboardPage, SettingsPage
+from .admin_views import AuditPage, DashboardPage, LecturaPage, SettingsPage
 from .client import APIError, AppManagerClient, AuthSession
 from .config import Settings
 from .licensing_page import LicenseManagerPage
@@ -38,6 +38,7 @@ class DesktopWindow(QMainWindow):
         self.dashboard_view: DashboardPage | None = None
         self.license_page: LicenseManagerPage | None = None
         self.audit_page: AuditPage | None = None
+        self.lectura_page: LecturaPage | None = None
         self.settings_view: SettingsPage | None = None
         self.nav_buttons: dict[str, QPushButton] = {}
         self.current_section = "dashboard"
@@ -371,6 +372,7 @@ class DesktopWindow(QMainWindow):
         for key, label in (
             ("dashboard", "Resumen"),
             ("licenses", "Licencias"),
+            ("lectura", "Lectura eShok"),
             ("events", "Auditoría"),
             ("settings", "Configuración"),
         ):
@@ -417,6 +419,7 @@ class DesktopWindow(QMainWindow):
         self.dashboard_view = None
         self.license_page = None
         self.audit_page = None
+        self.lectura_page = None
         self.settings_view = None
 
     def _build_workspace_views(self) -> None:
@@ -446,6 +449,11 @@ class DesktopWindow(QMainWindow):
             token,
             self.workspace_content,
         )
+        self.lectura_page = LecturaPage(
+            self.client,
+            token,
+            self.workspace_content,
+        )
         self.settings_view = SettingsPage(
             self.client,
             token,
@@ -457,6 +465,7 @@ class DesktopWindow(QMainWindow):
         )
         self.workspace_content.addWidget(self.dashboard_view)
         self.workspace_content.addWidget(self.license_page)
+        self.workspace_content.addWidget(self.lectura_page)
         self.workspace_content.addWidget(self.audit_page)
         self.workspace_content.addWidget(self.settings_view)
         self.current_section = "dashboard"
@@ -473,6 +482,7 @@ class DesktopWindow(QMainWindow):
         mapping = {
             "dashboard": self.dashboard_view,
             "licenses": self.license_page,
+            "lectura": self.lectura_page,
             "events": self.audit_page,
             "settings": self.settings_view,
         }
@@ -492,6 +502,8 @@ class DesktopWindow(QMainWindow):
             self.refresh_dashboard()
         elif section == "licenses" and self.license_page is not None:
             self.license_page.refresh_all(silent=True)
+        elif section == "lectura" and self.lectura_page is not None:
+            self.lectura_page.refresh()
         elif section == "events" and self.audit_page is not None:
             self.audit_page.refresh()
 
@@ -552,6 +564,8 @@ class DesktopWindow(QMainWindow):
             self.refresh_dashboard()
         elif self.current_section == "licenses" and self.license_page is not None:
             self.license_page.refresh_all()
+        elif self.current_section == "lectura" and self.lectura_page is not None:
+            self.lectura_page.refresh()
         elif self.current_section == "events" and self.audit_page is not None:
             self.audit_page.refresh()
         elif self.current_section == "settings" and self.settings_view is not None:
