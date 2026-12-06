@@ -142,6 +142,14 @@ class LecturaService:
                         "El identificador de operación ya pertenece a otra operación.",
                     )
                 conflict_with = existing["conflict_with_sequence"]
+                connection.execute(
+                    """INSERT INTO lectura_device_cursors
+                       (license_id, device_id, last_push_at)
+                       VALUES (?, ?, ?)
+                       ON CONFLICT(license_id, device_id) DO UPDATE SET
+                           last_push_at = excluded.last_push_at""",
+                    (device["license_id"], device["id"], iso(utc_now())),
+                )
                 return {
                     "sequence": int(existing["sequence"]),
                     "duplicate": True,
