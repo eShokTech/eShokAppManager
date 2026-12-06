@@ -35,7 +35,7 @@ El gateway asigna una secuencia monotónica, almacena la operación en un regist
 
 Si el servidor ya conoce una operación posterior para la misma entidad que la versión base enviada por el cliente, acepta y conserva la nueva operación, pero devuelve `conflict: true` y `conflict_with_sequence`. No descarta ni sobrescribe silenciosamente ninguno de los cambios.
 
-Esta primera fase detecta y conserva conflictos, pero no impone todavía una política de resolución. El adaptador de eShokFix deberá presentar/resolver los conflictos según el tipo de dato. Por ejemplo, las ventas y movimientos de inventario se deben registrar como operaciones inmutables, no como reemplazos del saldo total de existencias. Las modificaciones concurrentes del nombre/precio de un artículo pueden requerir elegir o combinar una versión.
+El servidor conserva el conflicto en el registro append-only y lo expone al monitor administrativo. App Manager no elige automáticamente qué versión comercial debe ganar. El cliente debe presentar/resolver los conflictos según el tipo de dato. Las ventas y los movimientos de inventario deben ser operaciones inmutables; nunca se deben resolver sobrescribiendo el saldo total de existencias.
 
 ## Responsabilidades
 
@@ -51,21 +51,25 @@ No se comparte el archivo SQLite del teléfono ni se permite que App Manager int
 
 El servicio puede usar un hostname DDNS gratuito integrado en el instalador. Dynu ofrece hostnames/subdominios gratuitos y actualización de IP; dynv6 ofrece hostnames dinámicos, especialmente para IPv6. undefined
 
-## Estado de esta entrega
+## Estado del servidor App Manager
 
 Implementado en el servidor:
-- migración SQLite del registro de operaciones;
-- autorización de dispositivos contra el estado de la licencia/sucursal;
-- push idempotente de operaciones;
-- pull paginado por cursor;
+- migración SQLite durable del registro de operaciones;
+- autorización por token de activación + instalación, con comprobación de licencia y sucursal;
+- recepción idempotente mediante `POST /api/v1/lectura/operations`;
+- descarga paginada mediante `POST /api/v1/lectura/changes`;
+- cursores monotónicos reconocidos por dispositivo: el cursor enviado en la siguiente petición confirma el lote que el cliente ya aplicó localmente;
+- marcas de último envío y última descarga por dispositivo;
+- estado autenticado `POST /api/v1/lectura/status` con cursor del servidor, cursor reconocido y cantidad de cambios pendientes;
 - detección y conservación de cambios concurrentes;
-- WebSocket de avisos `noise`.
+- avisos WebSocket `noise` al registrar una operación;
+- monitor administrativo local, protegido por sesión de administrador, con operaciones, sucursales, dispositivos, cursores, pendientes y conflictos;
+- listado administrativo de operaciones sin incluir payload por defecto; el payload completo requiere solicitarlo explícitamente.
 
-Pendiente antes de declarar sincronización completa:
-- cliente Dart reutilizable y reconexión en segundo plano/primer plano;
-- integrar el adaptador de eShokFix con su SQLite real;
-- definir resolución por tipo de entidad y consistencia de ventas/inventario;
-- respaldos y restauración de la base de datos del negocio;
-- agente Windows para Debloater;
-- validar el transporte de producción (DDNS/IPv6 o relay) en conexiones de terceros;
-- pruebas end-to-end con dos móviles y dos redes diferentes.
+El monitor permite distinguir:
+- **No recibido:** la operación no aparece en el registro durable de App Manager.
+- **Recibido:** la operación tiene una secuencia en `lectura_operations`.
+- **Pendiente de recoger:** la secuencia supera el cursor reconocido por el dispositivo de destino.
+- **Reconocido:** el dispositivo vuelve a consultar cambios con el cursor que ya aplicó localmente.
+
+El WebSocket no transporta los datos comerciales: solo despierta al cliente. El contenido se entrega por el endpoint paginado de cambios. La sincronización de extremo a extremo sigue dependiendo de los adaptadores y de las pruebas reales con los móviles autorizados.
