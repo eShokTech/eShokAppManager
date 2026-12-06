@@ -388,6 +388,9 @@ class LicenseAuthority:
             raise ValueError("La licencia debe incluir permisos válidos.")
 
         license_id = str(uuid.uuid4())
+        # Organization identity is independent from the license record and key.
+        # Reissuing a key updates this same row, so the organization UUID remains stable.
+        organization_id = str(uuid.uuid4())
         license_key = format_license_key(generate_license_key())
         code_hash = activation_code_hashes(license_key)[0]
         issued_at = iso(now)
@@ -415,6 +418,7 @@ class LicenseAuthority:
             document = {
                 "schema_version": 1,
                 "license_id": license_id,
+                "organization_id": organization_id,
                 "product_code": product["code"],
                 "product_name": product["name"],
                 "subject": normalized_subject,
@@ -434,14 +438,15 @@ class LicenseAuthority:
             ).decode("ascii")
             connection.execute(
                 """INSERT INTO licenses(
-                       id, product_id, license_code_hash, license_code_ciphertext,
+                       id, organization_id, product_id, license_code_hash, license_code_ciphertext,
                        subject, sale_note, payment_confirmed, payment_confirmed_at,
                        payment_confirmed_by, max_activations, permissions_json,
                        issued_at, not_before, expires_at, document_json, signature,
                        key_id, branch_limit, devices_per_branch
-                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     license_id,
+                    organization_id,
                     product["id"],
                     code_hash,
                     self.serial_vault.encrypt(license_key),
@@ -1267,6 +1272,7 @@ class LicenseAuthority:
         status = cls._status(row, row.get("product_status", "active"), now)
         return {
             "id": row["id"],
+            "organization_id": row.get("organization_id") or row["id"],
             "product_code": row["product_code"],
             "product_name": row["product_name"],
             "subject": row["subject"],
