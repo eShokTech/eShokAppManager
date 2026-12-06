@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 
 from eshok_app_manager.api import create_app, create_owner
 from eshok_app_manager.config import Settings
-from eshok_app_manager.database import database
+from eshok_app_manager.database import database, initialize
 from eshok_app_manager.enterprise_licensing import public_gateway_url
 from eshok_app_manager.key_store import Ed25519KeyStore
 from eshok_app_manager.licensing import LicenseAuthorityError, canonical_document
@@ -101,6 +101,10 @@ def test_eshoK_enterprise_primary_and_secondary_branch_activation(tmp_path):
     assert primary.status_code == 200, primary.text
     primary_data = primary.json()
     primary_payload = primary_data["lease"]["payload"]
+    assert issued["organization_id"]
+    assert primary_payload["organization_id"] == issued["organization_id"]
+    assert primary_payload["organization_id"] != issued["id"]
+    assert primary_payload["license_id"] == issued["id"]
     assert primary_payload["organization_name"] == "Computech"
     assert primary_payload["branch_role"] == "primary"
     assert primary_payload["device_role"] == "primary"
@@ -1403,3 +1407,34 @@ def test_active_enterprise_device_cannot_register_as_unlicensed(tmp_path):
     assert error.value.status_code == 409
     assert error.value.code == "DEVICE_ALREADY_LICENSED"
     client.close()
+
+def test_organization_identity_is_preserved_by_key_reissue_and_legacy_migration(tmp_path):
+    client, settings = _setup(tmp_path)
+    headers, issued = _issue(client)
+    original_organization_id = issued["organization_id"]
+    assert original_organization_id
+
+    reissued = client.post(
+        f"/api/v1/licenses/{issued['id']}/reissue-key",
+        headers=headers,
+    )
+    assert reissued.status_code == 200, reissued.text
+    assert reissued.json()["organization_id"] == original_organization_id
+
+    # Simulate a database created before the organization_id column existed.
+    # Reinitialization must backfill the legacy organization to its current
+    # license UUID so already-activated installations retain their scope.
+    with database(settings.database_path) as connection:
+        connection.execute("ALTER TABLE licenses DROP COLUMN organization_id")
+
+    initialize(settings.database_path)
+    with database(settings.database_path) as connection:
+        migrated = connection.execute(
+            "SELECT organization_id FROM licenses WHERE id = ?",
+            (issued["id"],),
+        ).fetchone()
+    assert migrated is not None
+    assert migrated["organization_id"] == issued["id"]
+    client.close()
+
+
