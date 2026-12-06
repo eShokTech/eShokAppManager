@@ -61,7 +61,7 @@ class DesktopWindow(QMainWindow):
 
         self.refresh_timer = QTimer(self)
         self.refresh_timer.setInterval(15000)
-        self.refresh_timer.timeout.connect(self.refresh_dashboard)
+        self.refresh_timer.timeout.connect(self._refresh_visible_section)
 
     @staticmethod
     def _stylesheet() -> str:
@@ -557,6 +557,12 @@ class DesktopWindow(QMainWindow):
             self._build_workspace_views()
             self.stack.setCurrentWidget(self.workspace_page)
             self.refresh_timer.start()
+            self.refresh_dashboard()
+
+    def _refresh_visible_section(self) -> None:
+        if self.current_section == "lectura" and self.lectura_page is not None:
+            self.lectura_page.refresh()
+        else:
             self.refresh_dashboard()
 
     def refresh_current_page(self) -> None:
