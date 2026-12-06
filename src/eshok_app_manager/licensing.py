@@ -785,7 +785,7 @@ class LicenseAuthority:
     def list_licenses(self) -> list[dict[str, Any]]:
         with database(self.database_path) as connection:
             rows = connection.execute(
-                """SELECT l.id, l.subject, l.max_activations, l.branch_limit,
+                """SELECT l.id, l.organization_id, l.subject, l.max_activations, l.branch_limit,
                           l.devices_per_branch, l.issued_at, l.not_before,
                           l.expires_at, l.revoked_at,
                           p.code AS product_code, p.name AS product_name,
