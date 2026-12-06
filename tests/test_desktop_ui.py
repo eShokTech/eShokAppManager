@@ -62,6 +62,45 @@ def test_desktop_login_opens_admin_workspace_and_logout_returns_to_login(
             "recent_events": [],
         }
     )
+    window.client.lectura_overview = Mock(
+        return_value={
+            "total_operations": 1,
+            "server_cursor": 1,
+            "active_licenses": 1,
+            "conflicts": 0,
+            "last_operation_at": "2026-12-05T19:00:00+00:00",
+            "server_time": "2026-12-05T19:00:01+00:00",
+            "licenses": [],
+            "devices": [
+                {
+                    "device_id": "device-1",
+                    "device_label": "Principal",
+                    "branch_name": "Principal",
+                    "connection_state": "online",
+                    "acknowledged_cursor": 1,
+                    "server_cursor": 1,
+                    "pending_changes": 0,
+                    "last_push_at": "2026-12-05T19:00:00+00:00",
+                    "last_pull_at": "2026-12-05T19:00:01+00:00",
+                },
+            ],
+        }
+    )
+    window.client.list_lectura_operations = Mock(
+        return_value=[
+            {
+                "sequence": 1,
+                "created_at": "2026-12-05T19:00:00+00:00",
+                "subject": "Computech",
+                "branch_name": "Principal",
+                "device_label": "Principal",
+                "entity_type": "crm.client",
+                "entity_id": "client-1",
+                "action": "upsert",
+                "conflict_with_sequence": None,
+            },
+        ]
+    )
     window.client.logout = Mock()
 
     window.pin_input.setText("001234")
@@ -75,11 +114,17 @@ def test_desktop_login_opens_admin_workspace_and_logout_returns_to_login(
     assert window.dashboard_view.metric_values["activated"].text() == "2"
     assert window.dashboard_view.metric_values["products"].text() == "2"
     assert window.audit_page is not None
+    assert window.lectura_page is not None
     assert window.settings_view is not None
-    assert set(window.nav_buttons) == {"dashboard", "licenses", "events", "settings"}
+    assert set(window.nav_buttons) == {"dashboard", "licenses", "lectura", "events", "settings"}
 
     window.show_section("licenses")
     assert window.workspace_content.currentWidget() is window.license_page
+    window.show_section("lectura")
+    assert window.workspace_content.currentWidget() is window.lectura_page
+    assert window.lectura_page.metric_values["operations"].text() == "1"
+    assert window.lectura_page.devices_table.rowCount() == 1
+    assert window.lectura_page.operations_table.rowCount() == 1
     window.show_section("events")
     assert window.workspace_content.currentWidget() is window.audit_page
     window.show_section("settings")
