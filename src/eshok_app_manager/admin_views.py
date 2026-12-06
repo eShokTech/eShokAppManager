@@ -288,6 +288,207 @@ class AuditPage(QWidget):
 
 
 
+class LecturaPage(QWidget):
+    """Live server-side view of operations received and acknowledged by mobile devices."""
+
+    def __init__(
+        self,
+        client: AppManagerClient,
+        token: str,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.client = client
+        self.token = token
+        self.metric_values: dict[str, QLabel] = {}
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(26, 23, 26, 20)
+        layout.setSpacing(12)
+
+        heading = QHBoxLayout()
+        title_column = QVBoxLayout()
+        title = QLabel("Lectura eShok")
+        title.setObjectName("pageTitle")
+        subtitle = QLabel(
+            "Operaciones recibidas por App Manager y confirmaciones de descarga de cada dispositivo."
+        )
+        subtitle.setObjectName("mutedText")
+        title_column.addWidget(title)
+        title_column.addWidget(subtitle)
+        heading.addLayout(title_column)
+        heading.addStretch(1)
+        self.refresh_button = QPushButton("Actualizar")
+        self.refresh_button.setObjectName("primaryButton")
+        self.refresh_button.clicked.connect(self.refresh)
+        heading.addWidget(self.refresh_button)
+        layout.addLayout(heading)
+
+        metric_grid = QGridLayout()
+        metric_grid.setHorizontalSpacing(10)
+        metric_grid.setVerticalSpacing(10)
+        metric_specs = (
+            ("operations", "OPERACIONES RECIBIDAS", "#6C4AB6"),
+            ("licenses", "EMPRESAS CON ACTIVIDAD", "#3978BD"),
+            ("devices", "DISPOSITIVOS ACTIVOS", "#29966F"),
+            ("pending", "CAMBIOS POR RECOGER", "#B77A2D"),
+            ("conflicts", "CONFLICTOS DETECTADOS", "#B65E69"),
+        )
+        for index, (key, caption, color) in enumerate(metric_specs):
+            card = QFrame()
+            card.setObjectName("adminMetricCard")
+            card_layout = QVBoxLayout(card)
+            card_layout.setContentsMargins(13, 10, 13, 10)
+            card_layout.setSpacing(3)
+            caption_label = QLabel(caption)
+            caption_label.setObjectName("metricCaption")
+            caption_label.setWordWrap(True)
+            value_label = QLabel("—")
+            value_label.setObjectName("metricValue")
+            value_label.setStyleSheet(f"color: {color};")
+            card_layout.addWidget(caption_label)
+            card_layout.addWidget(value_label)
+            metric_grid.addWidget(card, 0, index)
+            self.metric_values[key] = value_label
+        layout.addLayout(metric_grid)
+
+        devices_card, devices_layout = _surface_card("Dispositivos y entrega de cambios")
+        self.devices_table = QTableWidget(0, 7)
+        self.devices_table.setHorizontalHeaderLabels(
+            [
+                "Sucursal",
+                "Dispositivo",
+                "Estado",
+                "Último envío",
+                "Última descarga",
+                "Cursor reconocido / servidor",
+                "Pendientes",
+            ]
+        )
+        DashboardPage._configure_table(self.devices_table)
+        self.devices_table.setMaximumHeight(255)
+        devices_layout.addWidget(self.devices_table)
+        layout.addWidget(devices_card)
+
+        operations_card, operations_layout = _surface_card("Últimas operaciones recibidas")
+        filters = QHBoxLayout()
+        self.license_filter = QLineEdit()
+        self.license_filter.setPlaceholderText("Filtrar por ID de licencia")
+        self.entity_filter = QLineEdit()
+        self.entity_filter.setPlaceholderText("Tipo de entidad, por ejemplo crm.client")
+        self.filter_button = QPushButton("Aplicar filtros")
+        self.filter_button.clicked.connect(self.refresh)
+        filters.addWidget(self.license_filter, 1)
+        filters.addWidget(self.entity_filter, 1)
+        filters.addWidget(self.filter_button)
+        operations_layout.addLayout(filters)
+        self.operations_table = QTableWidget(0, 8)
+        self.operations_table.setHorizontalHeaderLabels(
+            [
+                "Secuencia",
+                "Fecha",
+                "Empresa",
+                "Sucursal",
+                "Dispositivo",
+                "Entidad",
+                "Acción",
+                "Conflicto",
+            ]
+        )
+        DashboardPage._configure_table(self.operations_table)
+        operations_layout.addWidget(self.operations_table, 1)
+        layout.addWidget(operations_card, 1)
+
+        self.feedback_label = QLabel("")
+        self.feedback_label.setObjectName("errorText")
+        self.feedback_label.setWordWrap(True)
+        layout.addWidget(self.feedback_label)
+
+    def refresh(self) -> None:
+        self.refresh_button.setEnabled(False)
+        self.filter_button.setEnabled(False)
+        try:
+            overview = self.client.lectura_overview(self.token)
+            operations = self.client.list_lectura_operations(
+                self.token,
+                limit=150,
+                license_id=self.license_filter.text().strip() or None,
+                entity_type=self.entity_filter.text().strip() or None,
+            )
+        except APIError as exc:
+            self.feedback_label.setText(str(exc))
+            self.refresh_button.setEnabled(True)
+            self.filter_button.setEnabled(True)
+            return
+
+        devices = overview.get("devices", [])
+        pending_total = sum(int(item.get("pending_changes", 0)) for item in devices)
+        online_total = sum(
+            1 for item in devices if item.get("connection_state") == "online"
+        )
+        self.metric_values["operations"].setText(str(overview.get("total_operations", 0)))
+        self.metric_values["licenses"].setText(str(overview.get("active_licenses", 0)))
+        self.metric_values["devices"].setText(str(online_total))
+        self.metric_values["pending"].setText(str(pending_total))
+        self.metric_values["conflicts"].setText(str(overview.get("conflicts", 0)))
+
+        self.devices_table.setRowCount(len(devices))
+        for row, device in enumerate(devices):
+            state = str(device.get("connection_state", "idle")).upper()
+            cursor = (
+                f"{device.get('acknowledged_cursor', 0)} / "
+                f"{device.get('server_cursor', 0)}"
+            )
+            values = (
+                str(device.get("branch_name") or "—"),
+                str(device.get("device_label") or device.get("device_id") or "—"),
+                "EN LÍNEA" if state == "ONLINE" else "SIN ACTIVIDAD",
+                _format_datetime(device.get("last_push_at")),
+                _format_datetime(device.get("last_pull_at")),
+                cursor,
+                str(device.get("pending_changes", 0)),
+            )
+            for column, value in enumerate(values):
+                item = QTableWidgetItem(value)
+                if column in {0, 1, 5}:
+                    item.setToolTip(value)
+                self.devices_table.setItem(row, column, item)
+
+        self.operations_table.setRowCount(len(operations))
+        for row, operation in enumerate(operations):
+            conflict = operation.get("conflict_with_sequence")
+            values = (
+                str(operation.get("sequence", "—")),
+                _format_datetime(operation.get("created_at")),
+                str(operation.get("subject") or operation.get("license_id") or "—"),
+                str(operation.get("branch_name") or "—"),
+                str(operation.get("device_label") or "—"),
+                f"{operation.get('entity_type', '—')} · {operation.get('entity_id', '—')}",
+                str(operation.get("action", "—")).upper(),
+                f"Sí · #{conflict}" if conflict is not None else "No",
+            )
+            for column, value in enumerate(values):
+                item = QTableWidgetItem(value)
+                if column in {2, 4, 5}:
+                    item.setToolTip(value)
+                self.operations_table.setItem(row, column, item)
+
+        last_operation = _format_datetime(overview.get("last_operation_at"))
+        if int(overview.get("total_operations", 0)) == 0:
+            self.feedback_label.setText(
+                "Lectura está listo, pero todavía no ha recibido operaciones de ningún móvil. "
+                "Revisa que el gateway HTTPS en el servidor sea el que aparece en las invitaciones."
+            )
+        else:
+            self.feedback_label.setText(
+                f"Última operación recibida: {last_operation} · "
+                f"Cursor global: {overview.get('server_cursor', 0)} · "
+                f"Actualizado: {_format_datetime(overview.get('server_time'))}"
+            )
+        self.refresh_button.setEnabled(True)
+        self.filter_button.setEnabled(True)
+
+
 class _TailscaleSetupWorker(QThread):
     configured = Signal(str)
     failed = Signal(str)
