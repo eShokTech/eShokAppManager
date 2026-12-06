@@ -172,6 +172,8 @@ def test_eshoK_enterprise_primary_and_secondary_branch_activation(tmp_path):
     )
     assert authorized.status_code == 200, authorized.text
     secondary_payload = authorized.json()["lease"]["payload"]
+    assert secondary_payload["organization_id"] == primary_payload["organization_id"]
+    assert secondary_payload["license_id"] == primary_payload["license_id"]
     assert secondary_payload["branch_role"] == "secondary"
     assert secondary_payload["device_role"] == "member"
     assert secondary_payload["branch_name"] == "Sucursal Reynosa Centro"
