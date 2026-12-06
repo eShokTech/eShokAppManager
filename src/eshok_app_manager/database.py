@@ -501,7 +501,12 @@ def initialize(path: Path) -> None:
             "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (10, ?)",
             (applied_at,),
         )
-        connection.execute("PRAGMA user_version = 10")
+        # Phase 11: per-device Lectura delivery acknowledgements and activity.
+        connection.execute(
+            "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (11, ?)",
+            (applied_at,),
+        )
+        connection.execute("PRAGMA user_version = 11")
         connection.commit()
     finally:
         connection.close()
