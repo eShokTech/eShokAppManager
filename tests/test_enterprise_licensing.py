@@ -231,6 +231,10 @@ def test_enterprise_device_limit_invitation_expiration_and_online_validation(tmp
         },
     )
     assert joined.status_code == 200, joined.text
+    assert (
+        joined.json()["lease"]["payload"]["organization_id"]
+        == primary_data["lease"]["payload"]["organization_id"]
+    )
 
     full_branch = client.post(
         "/api/v1/licenses/invitations",
@@ -307,6 +311,11 @@ def test_primary_only_invites_and_primary_branch_cannot_be_disabled(tmp_path):
         },
     )
     assert joined.status_code == 200, joined.text
+    assert joined.json()["lease"]["payload"]["branch_role"] == "secondary"
+    assert (
+        joined.json()["lease"]["payload"]["organization_id"]
+        == primary_data["lease"]["payload"]["organization_id"]
+    )
 
     denied_invitation = client.post(
         "/api/v1/licenses/invitations",
