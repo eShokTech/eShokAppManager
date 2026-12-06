@@ -1791,7 +1791,8 @@ class EnterpriseLicenseService:
             connection.execute("BEGIN IMMEDIATE")
             invite = connection.execute(
                 """SELECT i.*, b.branch_code, b.name AS branch_name, b.role,
-                          b.status AS branch_status, l.subject, l.revoked_at AS license_revoked_at, l.max_activations,
+                          b.status AS branch_status, l.subject, l.organization_id,
+                          l.revoked_at AS license_revoked_at, l.max_activations,
                           l.branch_limit, l.devices_per_branch,
                           l.not_before, l.expires_at AS license_expires_at,
                           p.status AS product_status,
@@ -1899,7 +1900,7 @@ class EnterpriseLicenseService:
             connection.execute("BEGIN IMMEDIATE")
             row = connection.execute(
                 """SELECT d.*, b.branch_code, b.name AS branch_name, b.role,
-                          b.status AS branch_status, l.subject,
+                          b.status AS branch_status, l.subject, l.organization_id,
                           l.revoked_at AS license_revoked_at,
                           l.not_before, l.expires_at, l.branch_limit,
                           l.devices_per_branch, l.permissions_json,
