@@ -1186,17 +1186,28 @@ def create_app(
         device_rows = []
         for row in devices:
             value = dict(row)
-            last_activity = value.get("last_pull_at") or value.get("last_push_at")
-            online = False
-            if last_activity:
-                try:
-                    activity_time = datetime.fromisoformat(last_activity)
-                    if activity_time.tzinfo is None:
-                        activity_time = activity_time.replace(tzinfo=UTC)
-                    online = (now - activity_time).total_seconds() <= 90
-                except ValueError:
-                    online = False
-            value["connection_state"] = "online" if online else "idle"
+            activities = [
+                str(value[key])
+                for key in ("last_pull_at", "last_push_at")
+                if value.get(key)
+            ]
+            last_activity = max(activities) if activities else None
+            if value.get("revoked_at"):
+                connection_state = "revoked"
+            elif value.get("branch_status") != "active":
+                connection_state = "disabled"
+            else:
+                online = False
+                if last_activity:
+                    try:
+                        activity_time = datetime.fromisoformat(last_activity)
+                        if activity_time.tzinfo is None:
+                            activity_time = activity_time.replace(tzinfo=UTC)
+                        online = 0 <= (now - activity_time).total_seconds() <= 90
+                    except ValueError:
+                        online = False
+                connection_state = "online" if online else "idle"
+            value["connection_state"] = connection_state
             device_rows.append(value)
         return {
             "total_operations": int(totals["total_operations"] or 0),
