@@ -5,6 +5,7 @@ import ctypes
 import json
 import os
 import re
+import sqlite3
 import sys
 from dataclasses import replace
 from pathlib import Path
@@ -33,7 +34,7 @@ from .api import (
 )
 from .app_updates import AppUpdateError, download_latest_mobile_apk, latest_mobile_release
 from .config import Settings
-from .database import initialize
+from .database import database, initialize
 from .enterprise_identity import EnterpriseIdentityService, register_identity_routes
 from .enterprise_licensing import EnterpriseLicenseService
 from .key_store import Ed25519KeyStore
@@ -140,8 +141,22 @@ def create_public_license_app(
         )
 
     @app.get("/healthz")
-    def health() -> dict[str, str]:
-        return {"status": "ok", "service": "eshok-public-license-gateway"}
+    def health() -> dict[str, object]:
+        try:
+            with database(config.database_path) as connection:
+                connection.execute("SELECT 1 FROM lectura_operations LIMIT 1")
+                connection.execute("SELECT 1 FROM lectura_device_cursors LIMIT 1")
+        except sqlite3.Error:
+            return {
+                "status": "degraded",
+                "service": "eshok-public-license-gateway",
+                "lectura": {"status": "unavailable"},
+            }
+        return {
+            "status": "ok",
+            "service": "eshok-public-license-gateway",
+            "lectura": {"status": "ready"},
+        }
 
 
     @app.get("/api/v1/apps/eshokfix/updates/latest")
@@ -435,6 +450,16 @@ def create_public_license_app(
             # A disconnected client may close while the server is sending an event.
             return
 
+
+    @app.post("/api/v1/lectura/status")
+    def lectura_status(payload: dict[str, object]) -> dict[str, object]:
+        try:
+            return lectura.device_status(
+                str(payload.get("activation_token", "")),
+                str(payload.get("installation_id", "")),
+            )
+        except LicenseAuthorityError as exc:
+            raise raise_authority_error(exc) from exc
 
     @app.post("/api/v1/lectura/operations")
     async def lectura_push(payload: dict[str, object]) -> dict[str, object]:

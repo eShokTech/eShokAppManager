@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+import json
 import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Any
 
-from fastapi import Depends, FastAPI, Header, HTTPException, status
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, status
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
@@ -1109,6 +1110,168 @@ def create_app(
         account: dict[str, Any] = Depends(administrator),  # noqa: B008
     ) -> list[dict[str, Any]]:
         return app.state.license_authority.list_events(limit=limit)
+
+    @app.get("/api/v1/lectura/overview")
+    def lectura_overview(
+        account: dict[str, Any] = Depends(administrator),  # noqa: B008
+    ) -> dict[str, Any]:
+        now = utc_now()
+        with database(config.database_path) as connection:
+            totals = connection.execute(
+                """SELECT
+                       COUNT(*) AS total_operations,
+                       COALESCE(MAX(sequence), 0) AS server_cursor,
+                       COUNT(DISTINCT license_id) AS active_licenses,
+                       SUM(CASE WHEN conflict_with_sequence IS NOT NULL THEN 1 ELSE 0 END)
+                           AS conflicts
+                   FROM lectura_operations"""
+            ).fetchone()
+            licenses = connection.execute(
+                """SELECT
+                       l.id AS license_id,
+                       l.subject,
+                       l.expires_at,
+                       COALESCE(o.operation_count, 0) AS operation_count,
+                       COALESCE(o.server_cursor, 0) AS server_cursor,
+                       o.last_operation_at,
+                       (SELECT COUNT(*) FROM license_branches b
+                        WHERE b.license_id = l.id AND b.status = 'active') AS active_branches,
+                       (SELECT COUNT(*) FROM license_devices d
+                        JOIN license_branches b ON b.id = d.branch_id
+                        WHERE d.license_id = l.id AND d.revoked_at IS NULL
+                          AND b.status = 'active') AS active_devices
+                   FROM licenses l
+                   LEFT JOIN (
+                       SELECT license_id, COUNT(*) AS operation_count,
+                              MAX(sequence) AS server_cursor,
+                              MAX(created_at) AS last_operation_at
+                       FROM lectura_operations GROUP BY license_id
+                   ) o ON o.license_id = l.id
+                   WHERE COALESCE(o.operation_count, 0) > 0
+                   ORDER BY o.last_operation_at DESC
+                   LIMIT 100"""
+            ).fetchall()
+            devices = connection.execute(
+                """SELECT
+                       d.id AS device_id,
+                       d.license_id,
+                       l.subject,
+                       d.branch_id,
+                       b.name AS branch_name,
+                       b.role AS branch_role,
+                       b.status AS branch_status,
+                       d.device_label,
+                       d.revoked_at,
+                       d.last_validated_at,
+                       COALESCE(c.acknowledged_sequence, 0) AS acknowledged_cursor,
+                       c.last_push_at,
+                       c.last_pull_at,
+                       COALESCE((SELECT MAX(o.sequence) FROM lectura_operations o
+                                 WHERE o.license_id = d.license_id), 0) AS server_cursor,
+                       (SELECT COUNT(*) FROM lectura_operations o
+                        WHERE o.license_id = d.license_id
+                          AND o.sequence > COALESCE(c.acknowledged_sequence, 0)
+                          AND o.device_id <> d.id) AS pending_changes
+                   FROM license_devices d
+                   JOIN licenses l ON l.id = d.license_id
+                   JOIN license_branches b ON b.id = d.branch_id
+                   LEFT JOIN lectura_device_cursors c
+                     ON c.license_id = d.license_id AND c.device_id = d.id
+                   ORDER BY COALESCE(c.last_pull_at, c.last_push_at, d.last_validated_at) DESC
+                   LIMIT 300"""
+            ).fetchall()
+            last_operation = connection.execute(
+                "SELECT MAX(created_at) FROM lectura_operations"
+            ).fetchone()[0]
+        device_rows = []
+        for row in devices:
+            value = dict(row)
+            activities = [
+                str(value[key])
+                for key in ("last_pull_at", "last_push_at")
+                if value.get(key)
+            ]
+            last_activity = max(activities) if activities else None
+            if value.get("revoked_at"):
+                connection_state = "revoked"
+            elif value.get("branch_status") != "active":
+                connection_state = "disabled"
+            else:
+                online = False
+                if last_activity:
+                    try:
+                        activity_time = datetime.fromisoformat(last_activity)
+                        if activity_time.tzinfo is None:
+                            activity_time = activity_time.replace(tzinfo=UTC)
+                        online = 0 <= (now - activity_time).total_seconds() <= 90
+                    except ValueError:
+                        online = False
+                connection_state = "online" if online else "idle"
+            value["connection_state"] = connection_state
+            device_rows.append(value)
+        return {
+            "total_operations": int(totals["total_operations"] or 0),
+            "server_cursor": int(totals["server_cursor"] or 0),
+            "active_licenses": int(totals["active_licenses"] or 0),
+            "conflicts": int(totals["conflicts"] or 0),
+            "last_operation_at": last_operation,
+            "licenses": [dict(row) for row in licenses],
+            "devices": device_rows,
+            "server_time": iso_datetime(now),
+        }
+
+    @app.get("/api/v1/lectura/operations")
+    def lectura_operations(
+        limit: int = Query(default=100, ge=1, le=500),
+        offset: int = Query(default=0, ge=0),
+        license_id: str | None = Query(default=None, max_length=64),
+        branch_id: str | None = Query(default=None, max_length=64),
+        device_id: str | None = Query(default=None, max_length=64),
+        entity_type: str | None = Query(default=None, max_length=64),
+        include_payload: bool = False,
+        account: dict[str, Any] = Depends(administrator),  # noqa: B008
+    ) -> list[dict[str, Any]]:
+        conditions: list[str] = []
+        parameters: list[Any] = []
+        for column, value in (
+            ("o.license_id", license_id),
+            ("o.branch_id", branch_id),
+            ("o.device_id", device_id),
+            ("o.entity_type", entity_type),
+        ):
+            if value is not None and value.strip():
+                conditions.append(f"{column} = ?")
+                parameters.append(value.strip())
+        where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+        with database(config.database_path) as connection:
+            rows = connection.execute(
+                f"""SELECT
+                       o.sequence, o.license_id, l.subject,
+                       o.branch_id, b.name AS branch_name,
+                       o.device_id, d.device_label,
+                       o.operation_id, o.entity_type, o.entity_id,
+                       o.action, o.base_sequence, o.conflict_with_sequence,
+                       o.created_at, o.payload_json
+                   FROM lectura_operations o
+                   JOIN licenses l ON l.id = o.license_id
+                   JOIN license_branches b ON b.id = o.branch_id
+                   JOIN license_devices d ON d.id = o.device_id
+                   {where_clause}
+                   ORDER BY o.sequence DESC
+                   LIMIT ? OFFSET ?""",
+                (*parameters, limit, offset),
+            ).fetchall()
+        result = []
+        for row in rows:
+            value = dict(row)
+            payload_json = value.pop("payload_json")
+            if include_payload:
+                try:
+                    value["payload"] = json.loads(payload_json)
+                except (TypeError, json.JSONDecodeError):
+                    value["payload"] = {}
+            result.append(value)
+        return result
 
     @app.post("/api/v1/licenses/{license_id}/revoke")
     def revoke_license(

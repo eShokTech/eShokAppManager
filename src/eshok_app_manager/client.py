@@ -250,6 +250,39 @@ class AppManagerClient:
         result = self._request("GET", "/api/v1/admin/dashboard", token=token)
         return self._expect_object(result, "resumen administrativo")
 
+    def lectura_overview(self, token: str) -> dict[str, Any]:
+        result = self._request("GET", "/api/v1/lectura/overview", token=token)
+        return self._expect_object(result, "estado de Lectura eShok")
+
+    def list_lectura_operations(
+        self,
+        token: str,
+        *,
+        limit: int = 100,
+        offset: int = 0,
+        license_id: str | None = None,
+        branch_id: str | None = None,
+        device_id: str | None = None,
+        entity_type: str | None = None,
+    ) -> list[dict[str, Any]]:
+        from urllib.parse import urlencode
+
+        query: dict[str, Any] = {"limit": limit, "offset": offset}
+        for key, value in (
+            ("license_id", license_id),
+            ("branch_id", branch_id),
+            ("device_id", device_id),
+            ("entity_type", entity_type),
+        ):
+            if value and value.strip():
+                query[key] = value.strip()
+        result = self._request(
+            "GET",
+            f"/api/v1/lectura/operations?{urlencode(query)}",
+            token=token,
+        )
+        return self._expect_list(result, "operaciones de Lectura")
+
     def list_admin_events(self, token: str, limit: int = 200) -> list[dict[str, Any]]:
         from urllib.parse import urlencode
 

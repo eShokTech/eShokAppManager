@@ -162,3 +162,35 @@ def test_login_rejects_incomplete_session_response() -> None:
     client, _open_url = mocked_client(FakeResponse({"access_token": "token"}))
     with pytest.raises(APIError, match="incompleta"):
         client.login("admin", "123456")
+
+
+def test_lectura_overview_uses_authenticated_admin_endpoint() -> None:
+    client, open_url = mocked_client(
+        FakeResponse({"total_operations": 3, "server_cursor": 3, "devices": []})
+    )
+    result = client.lectura_overview("secret-token")
+
+    request = open_url.call_args.args[0]
+    assert request.get_method() == "GET"
+    assert request.full_url == "http://127.0.0.1:8787/api/v1/lectura/overview"
+    assert request.get_header("Authorization") == "Bearer secret-token"
+    assert result["server_cursor"] == 3
+
+
+def test_lectura_operations_url_encodes_filters_and_uses_safe_default_payload() -> None:
+    client, open_url = mocked_client(FakeResponse([]))
+    rows = client.list_lectura_operations(
+        "secret-token",
+        limit=50,
+        license_id="license / 001",
+        entity_type="crm.client",
+    )
+
+    request = open_url.call_args.args[0]
+    assert request.get_method() == "GET"
+    assert request.full_url.endswith(
+        "/api/v1/lectura/operations?limit=50&offset=0"
+        "&license_id=license+%2F+001&entity_type=crm.client"
+    )
+    assert request.get_header("Authorization") == "Bearer secret-token"
+    assert rows == []

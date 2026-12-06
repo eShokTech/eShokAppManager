@@ -119,6 +119,18 @@ CREATE TABLE IF NOT EXISTS lectura_operations (
 );
 CREATE INDEX IF NOT EXISTS idx_lectura_operations_license_sequence
     ON lectura_operations(license_id, sequence);
+CREATE INDEX IF NOT EXISTS idx_lectura_operations_license_entity
+    ON lectura_operations(license_id, entity_type, entity_id, sequence);
+CREATE TABLE IF NOT EXISTS lectura_device_cursors (
+    license_id TEXT NOT NULL REFERENCES licenses(id) ON DELETE RESTRICT,
+    device_id TEXT NOT NULL REFERENCES license_devices(id) ON DELETE RESTRICT,
+    acknowledged_sequence INTEGER NOT NULL DEFAULT 0 CHECK (acknowledged_sequence >= 0),
+    last_push_at TEXT,
+    last_pull_at TEXT,
+    PRIMARY KEY (license_id, device_id)
+);
+CREATE INDEX IF NOT EXISTS idx_lectura_device_cursors_license
+    ON lectura_device_cursors(license_id, last_pull_at, last_push_at);
 """
 
 
@@ -489,7 +501,12 @@ def initialize(path: Path) -> None:
             "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (10, ?)",
             (applied_at,),
         )
-        connection.execute("PRAGMA user_version = 10")
+        # Phase 11: per-device Lectura delivery acknowledgements and activity.
+        connection.execute(
+            "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (11, ?)",
+            (applied_at,),
+        )
+        connection.execute("PRAGMA user_version = 11")
         connection.commit()
     finally:
         connection.close()
