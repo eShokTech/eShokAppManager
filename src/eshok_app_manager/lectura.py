@@ -179,11 +179,59 @@ class LecturaService:
                  base_sequence, conflict_with, created_at),
             )
             sequence = int(cursor.lastrowid)
+            connection.execute(
+                """INSERT INTO lectura_device_cursors
+                   (license_id, device_id, last_push_at)
+                   VALUES (?, ?, ?)
+                   ON CONFLICT(license_id, device_id) DO UPDATE SET
+                       last_push_at = excluded.last_push_at""",
+                (device["license_id"], device["id"], created_at),
+            )
         return {
             "sequence": sequence, "duplicate": False,
             "conflict": conflict_with is not None,
             "conflict_with_sequence": conflict_with,
             "license_id": device["license_id"], "device_id": device["id"],
+        }
+
+    def device_status(
+        self, activation_token: str, installation_id: str,
+    ) -> dict[str, Any]:
+        device = self.authorize_device(activation_token, installation_id)
+        with database(self.database_path) as connection:
+            server_cursor = int(connection.execute(
+                "SELECT COALESCE(MAX(sequence), 0) FROM lectura_operations WHERE license_id = ?",
+                (device["license_id"],),
+            ).fetchone()[0])
+            cursor = connection.execute(
+                """SELECT acknowledged_sequence, last_push_at, last_pull_at
+                   FROM lectura_device_cursors
+                   WHERE license_id = ? AND device_id = ?""",
+                (device["license_id"], device["id"]),
+            ).fetchone()
+            acknowledged = int(cursor["acknowledged_sequence"]) if cursor else 0
+            pending = int(connection.execute(
+                """SELECT COUNT(*) FROM lectura_operations
+                   WHERE license_id = ? AND sequence > ? AND device_id <> ?""",
+                (device["license_id"], acknowledged, device["id"]),
+            ).fetchone()[0])
+            last_operation = connection.execute(
+                """SELECT MAX(created_at) FROM lectura_operations
+                   WHERE license_id = ?""",
+                (device["license_id"],),
+            ).fetchone()[0]
+        return {
+            "service": "lectura-eshok",
+            "authorized": True,
+            "license_id": str(device["license_id"]),
+            "branch_id": str(device["branch_id"]),
+            "device_id": str(device["id"]),
+            "server_cursor": server_cursor,
+            "acknowledged_cursor": acknowledged,
+            "pending_changes": pending,
+            "last_push_at": cursor["last_push_at"] if cursor else None,
+            "last_pull_at": cursor["last_pull_at"] if cursor else None,
+            "last_operation_at": last_operation,
         }
 
     def pull_changes(
@@ -203,6 +251,21 @@ class LecturaService:
                 raise LicenseAuthorityError(
                     422, "INVALID_CURSOR", "El cursor supera la última operación del servidor."
                 )
+            now = iso(utc_now())
+            # The cursor sent by the client acknowledges changes it has already
+            # committed locally during its previous pull. Keep it monotonic.
+            connection.execute(
+                """INSERT INTO lectura_device_cursors
+                   (license_id, device_id, acknowledged_sequence, last_pull_at)
+                   VALUES (?, ?, ?, ?)
+                   ON CONFLICT(license_id, device_id) DO UPDATE SET
+                       acknowledged_sequence = MAX(
+                           lectura_device_cursors.acknowledged_sequence,
+                           excluded.acknowledged_sequence
+                       ),
+                       last_pull_at = excluded.last_pull_at""",
+                (device["license_id"], device["id"], after, now),
+            )
             rows = connection.execute(
                 """SELECT sequence, branch_id, device_id, operation_id, entity_type,
                           entity_id, action, payload_json, base_sequence,
