@@ -13,7 +13,7 @@ Plataforma central del ecosistema eShok, alojada íntegramente en la PC del admi
 - Fase 6: licencias empresariales centralizadas en App Manager, con clave ESHK, sucursales, dispositivos, invitaciones de un solo uso y leases Ed25519 para eShokFix.
 - Fase 7: consola unificada con Resumen, Licencias, Auditoría y Configuración, recuperación cifrada de claves, liberación, bloqueo y eliminación auditada.
 - Fase 8 (base del servidor): Lectura eShok, registro durable de operaciones, sincronización paginada y avisos WebSocket entre dispositivos autorizados.
-- Versión 0.3.1: catálogo de perfiles simplificado, edición en diálogo compacto, emisión móvil basada en perfiles publicados, leases firmados con nombre y capacidades del perfil, y control de módulos opcionales con compatibilidad para licencias heredadas.
+- Versión 0.3.2: emisión de licencias mediante ventana modal, tres modalidades comerciales predefinidas (eShok, eShok Empresarial y eShok Experience), configuración personalizada editable, permisos visuales en español, snapshots firmados y preservación de licencias heredadas.
 
 ## Requisitos
 
