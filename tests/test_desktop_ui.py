@@ -6,6 +6,7 @@ from unittest.mock import Mock
 import pytest
 from PySide6.QtWidgets import QApplication, QLineEdit, QSizePolicy
 
+from eshok_app_manager.admin_views import LecturaPage
 from eshok_app_manager.client import APIError, AuthSession
 from eshok_app_manager.config import Settings
 from eshok_app_manager.desktop import DesktopWindow
@@ -486,8 +487,7 @@ def test_lectura_company_list_excludes_single_branch_and_revoked_licenses(
     tmp_path,
 ) -> None:
     window = create_window(monkeypatch, tmp_path)
-    page = window.lectura_page
-    assert page is not None
+    page = LecturaPage(window.client, "session-token")
     page.client.lectura_overview = Mock(return_value={
         "total_operations": 8,
         "server_cursor": 8,

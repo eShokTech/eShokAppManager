@@ -1164,42 +1164,38 @@ def create_app(
                    ORDER BY o.last_operation_at DESC
                    LIMIT 500"""
             ).fetchall()
-            if license_id:
-                devices = connection.execute(
-                    """SELECT
-                           d.id AS device_id,
-                           d.license_id,
-                           l.subject,
-                           d.branch_id,
-                           b.name AS branch_name,
-                           b.role AS branch_role,
-                           b.status AS branch_status,
-                           d.device_label,
-                           d.revoked_at,
-                           d.last_validated_at,
-                           COALESCE(c.acknowledged_sequence, 0) AS acknowledged_cursor,
-                           c.last_push_at,
-                           c.last_pull_at,
-                           COALESCE((SELECT MAX(o.sequence) FROM lectura_operations o
-                                     WHERE o.license_id = d.license_id), 0) AS server_cursor,
-                           (SELECT COUNT(*) FROM lectura_operations o
-                            WHERE o.license_id = d.license_id
-                              AND o.sequence > COALESCE(c.acknowledged_sequence, 0)
-                              AND o.device_id <> d.id) AS pending_changes
-                       FROM license_devices d
-                       JOIN licenses l ON l.id = d.license_id
-                       JOIN license_branches b ON b.id = d.branch_id
-                       LEFT JOIN lectura_device_cursors c
-                         ON c.license_id = d.license_id AND c.device_id = d.id
-                       WHERE d.license_id = ?
-                       ORDER BY COALESCE(c.last_pull_at, c.last_push_at, d.last_validated_at) DESC
-                       LIMIT 10000""",
-                    (license_id,),
-                ).fetchall()
-            else:
-                # The company list does not need a global device roster.
-                # Fetch device rows only after an administrator opens one company.
-                devices = []
+            device_limit = 10000 if license_id else 300
+            devices = connection.execute(
+                """SELECT
+                       d.id AS device_id,
+                       d.license_id,
+                       l.subject,
+                       d.branch_id,
+                       b.name AS branch_name,
+                       b.role AS branch_role,
+                       b.status AS branch_status,
+                       d.device_label,
+                       d.revoked_at,
+                       d.last_validated_at,
+                       COALESCE(c.acknowledged_sequence, 0) AS acknowledged_cursor,
+                       c.last_push_at,
+                       c.last_pull_at,
+                       COALESCE((SELECT MAX(o.sequence) FROM lectura_operations o
+                                 WHERE o.license_id = d.license_id), 0) AS server_cursor,
+                       (SELECT COUNT(*) FROM lectura_operations o
+                        WHERE o.license_id = d.license_id
+                          AND o.sequence > COALESCE(c.acknowledged_sequence, 0)
+                          AND o.device_id <> d.id) AS pending_changes
+                   FROM license_devices d
+                   JOIN licenses l ON l.id = d.license_id
+                   JOIN license_branches b ON b.id = d.branch_id
+                   LEFT JOIN lectura_device_cursors c
+                     ON c.license_id = d.license_id AND c.device_id = d.id
+                   WHERE (? IS NULL OR d.license_id = ?)
+                   ORDER BY COALESCE(c.last_pull_at, c.last_push_at, d.last_validated_at) DESC
+                   LIMIT ?""",
+                (license_id, license_id, device_limit),
+            ).fetchall()
             last_operation = connection.execute(
                 "SELECT MAX(created_at) FROM lectura_operations"
             ).fetchone()[0]
