@@ -13,7 +13,6 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDateEdit,
     QDialog,
-    QFormLayout,
     QFrame,
     QGridLayout,
     QHBoxLayout,
@@ -1521,7 +1520,7 @@ class LicenseManagerPage(QWidget):
                         f"preset:{code}",
                     )
         index = self.issue_profile_input.findData(selected)
-        self.issue_profile_input.setCurrentIndex(index if index >= 0 else 0)
+        self.issue_profile_input.setCurrentIndex(max(index, 0))
         self.issue_profile_input.blockSignals(False)
 
     def apply_issue_type_mode(self, _index: int = 0) -> None:
