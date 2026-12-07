@@ -65,6 +65,15 @@ class LicenseProfileUpdateRequest(BaseModel):
     status: str = Field(default="active", pattern=r"^(active|disabled)$")
 
 
+class LicenseConfigurationOverride(BaseModel):
+    license_mode: str = Field(pattern=r"^(single_device|multi_device|multi_branch|custom|standard)$")
+    max_branches: int = Field(ge=1, le=100)
+    max_devices_total: int = Field(ge=1, le=100)
+    max_devices_per_branch: int = Field(ge=1, le=100)
+    permissions: list[str] = Field(default_factory=list, max_length=50)
+    features: list[str] = Field(default_factory=list, max_length=50)
+
+
 class LicenseCreateRequest(BaseModel):
     product_code: str = Field(min_length=2, max_length=64)
     subject: str = Field(default="Sin etiqueta", max_length=160)
@@ -83,6 +92,7 @@ class LicenseCreateRequest(BaseModel):
         pattern=r"^EQ-[A-Fa-f0-9]{10}-[A-Fa-f0-9]{10}$",
     )
     license_profile_id: str | None = Field(default=None, min_length=1, max_length=64)
+    profile_configuration: LicenseConfigurationOverride | None = None
 
 
 class LicenseActivationRequest(BaseModel):
@@ -736,6 +746,10 @@ def create_app(
                 payload.payment_confirmed,
                 payload.device_code,
                 payload.license_profile_id,
+                (
+                    payload.profile_configuration.model_dump()
+                    if payload.profile_configuration is not None else None
+                ),
             )
         except LicenseAuthorityError as exc:
             raise authority_error(exc) from exc

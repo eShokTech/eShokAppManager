@@ -368,6 +368,7 @@ class AppManagerClient:
         payment_confirmed: bool = False,
         device_code: str | None = None,
         license_profile_id: str | None = None,
+        profile_configuration: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "product_code": product_code,
@@ -385,6 +386,8 @@ class AppManagerClient:
                 payload["device_code"] = device_code.strip().upper()
             if license_profile_id:
                 payload["license_profile_id"] = license_profile_id
+            if profile_configuration is not None:
+                payload["profile_configuration"] = profile_configuration
         if not_before is not None:
             payload["not_before"] = not_before
         if expires_at is not None:

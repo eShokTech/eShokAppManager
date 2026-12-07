@@ -365,21 +365,28 @@ class LicenseAuthority:
     ) -> None:
         if product_code.strip().lower() != "eshokfix":
             return
+        connection.execute(
+            """UPDATE license_profiles
+               SET status = 'disabled', updated_at = ?
+               WHERE product_id = ? AND profile_kind = 'template'
+                 AND code IN ('individual', 'multidispositivo-4', 'multisucursal-4x2')""",
+            (now, product_id),
+        )
         defaults = (
             (
-                "individual", "Individual",
-                "Una empresa, una sucursal y un dispositivo.",
+                "eshok", "Licencia eShok",
+                "Uso completo en local para una empresa y un dispositivo servidor. App Manager valida la vigencia.",
                 "single_device", 1, 1, 1, ["use", "updates"], [],
             ),
             (
-                "multidispositivo-4", "Multidispositivo",
-                "Una empresa y una sucursal con hasta cuatro dispositivos compartiendo información.",
-                "multi_device", 1, 4, 4, ["use", "updates"], ["lectura.sync"],
+                "eshok-empresarial", "Licencia eShok Empresarial",
+                "Dos dispositivos: servidor principal y una sucursal, con interconexión y sincronización en vivo.",
+                "multi_branch", 2, 2, 1, ["use", "updates"], ["lectura.sync"],
             ),
             (
-                "multisucursal-4x2", "Multisucursal",
-                "Hasta cuatro sucursales y dos dispositivos por sucursal, con un máximo de ocho dispositivos.",
-                "multi_branch", 4, 8, 2, ["use", "updates"], ["lectura.sync"],
+                "eshok-experience", "eShok Experience",
+                "Dos dispositivos, interconexión en vivo y nivel Experience para módulos adicionales aprobados a futuro.",
+                "multi_branch", 2, 2, 1, ["use", "updates"], ["lectura.sync", "experience"],
             ),
         )
         for (
@@ -652,6 +659,7 @@ class LicenseAuthority:
         payment_confirmed: bool = True,
         device_code: str | None = None,
         license_profile_id: str | None = None,
+        profile_configuration: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         pair = self._key_pair()
         selected_profile: dict[str, Any] | None = None
@@ -701,34 +709,19 @@ class LicenseAuthority:
             raise ValueError("Debes confirmar que recibiste el pago antes de emitir la licencia.")
         if not normalized_subject:
             normalized_subject = "Sin etiqueta"
-        if not 1 <= branch_limit <= 100 or not 1 <= devices_per_branch <= 100:
-            raise ValueError("Los límites de sucursales y dispositivos deben estar entre 1 y 100.")
-        if product_code.strip().lower() == "eshokfix":
-            capacity = branch_limit * devices_per_branch
-            if capacity > 100:
-                raise ValueError("La capacidad de sucursales y dispositivos no puede superar 100 plazas.")
-            if selected_profile is not None:
-                if max_activations > capacity:
-                    raise ValueError("El total de dispositivos del perfil supera la capacidad por sucursal.")
-            else:
-                max_activations = capacity
-        else:
-            branch_limit = 1
-            devices_per_branch = 1
-        normalized_permissions = sorted({permission.strip() for permission in permissions if permission.strip()})
-        if not normalized_subject:
-            raise ValueError("El titular de la licencia es obligatorio.")
-        if not normalized_permissions or any(not item for item in normalized_permissions):
-            raise ValueError("La licencia debe incluir permisos válidos.")
 
         if selected_profile is not None:
-            license_mode = str(selected_profile["license_mode"])
+            branch_limit = int(selected_profile["max_branches"])
+            devices_per_branch = int(selected_profile["max_devices_per_branch"])
             max_devices_total = int(selected_profile["max_devices_total"])
+            permissions = list(selected_profile["permissions"])
             features = list(selected_profile["features"])
+            license_mode = str(selected_profile["license_mode"])
             profile_code = str(selected_profile["code"])
             profile_name = str(selected_profile["name"])
             profile_snapshot_source = "profile_template"
         else:
+            max_devices_total = max_activations
             if product_code.strip().lower() != "eshokfix":
                 license_mode = "standard"
             elif branch_limit > 1:
@@ -737,11 +730,80 @@ class LicenseAuthority:
                 license_mode = "multi_device"
             else:
                 license_mode = "single_device"
-            max_devices_total = max_activations
             features = ["lectura.sync"] if license_mode in {"multi_device", "multi_branch"} else []
             profile_code = None
             profile_name = "Configuración personalizada"
             profile_snapshot_source = "manual_issuance"
+
+        if profile_configuration is not None:
+            if product_code.strip().lower() != "eshokfix":
+                raise ValueError("La configuración comercial personalizada solo está disponible para eShokFix.")
+            if not isinstance(profile_configuration, dict):
+                raise ValueError("La configuración de la licencia no es válida.")
+            try:
+                requested_mode = str(profile_configuration["license_mode"])
+                requested_branches = int(profile_configuration["max_branches"])
+                requested_total = int(profile_configuration["max_devices_total"])
+                requested_per_branch = int(profile_configuration["max_devices_per_branch"])
+                requested_permissions = profile_configuration["permissions"]
+                requested_features = profile_configuration["features"]
+            except (KeyError, TypeError, ValueError) as exc:
+                raise ValueError("La configuración personalizada está incompleta.") from exc
+            if not isinstance(requested_permissions, list) or not isinstance(requested_features, list):
+                raise ValueError("Los permisos y funciones deben ser listas.")
+            validation_code = str(selected_profile["code"]) if selected_profile else "personalizada"
+            validation_name = str(selected_profile["name"]) if selected_profile else "Configuración personalizada"
+            (
+                _validated_code,
+                _validated_name,
+                license_mode,
+                permissions,
+                features,
+            ) = self._validate_profile_configuration(
+                product_code,
+                validation_code,
+                validation_name,
+                requested_mode,
+                requested_branches,
+                requested_total,
+                requested_per_branch,
+                requested_permissions,
+                requested_features,
+            )
+            branch_limit = requested_branches
+            max_devices_total = requested_total
+            devices_per_branch = requested_per_branch
+            max_activations = requested_total
+            if selected_profile is not None:
+                profile_snapshot_source = "profile_customized"
+
+        if not 1 <= branch_limit <= 100 or not 1 <= devices_per_branch <= 100:
+            raise ValueError("Los límites de sucursales y dispositivos deben estar entre 1 y 100.")
+        if not 1 <= max_devices_total <= 100:
+            raise ValueError("El total de dispositivos debe estar entre 1 y 100.")
+        if product_code.strip().lower() == "eshokfix":
+            capacity = branch_limit * devices_per_branch
+            if capacity > 100 or max_devices_total > capacity:
+                raise ValueError("El total de dispositivos supera la capacidad configurada.")
+            if selected_profile is None and profile_configuration is None:
+                max_activations = capacity
+                max_devices_total = capacity
+        else:
+            branch_limit = 1
+            devices_per_branch = 1
+            max_devices_total = max_activations
+            license_mode = "standard"
+            features = []
+        normalized_permissions = sorted({
+            str(permission).strip() for permission in permissions if str(permission).strip()
+        })
+        if not normalized_subject:
+            raise ValueError("La empresa es obligatoria.")
+        if not normalized_permissions:
+            raise ValueError("La licencia debe incluir al menos un permiso.")
+        features = sorted({
+            str(feature).strip().lower() for feature in features if str(feature).strip()
+        })
 
         profile_snapshot = {
             "schema_version": 1,

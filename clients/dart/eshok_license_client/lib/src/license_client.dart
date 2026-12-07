@@ -633,9 +633,13 @@ class LicenseClient {
       offlineValidUntil: artifacts.offlineValidUntil,
       message: message,
       licenseMode: _stringValue(artifacts.licenseDocument['license_mode']),
-      profileName: _stringValue(artifacts.licenseDocument['license_profile_name']),
+      profileName: _stringValue(
+        artifacts.licenseDocument['license_profile_name'],
+      ),
       maxBranches: _integerValue(artifacts.licenseDocument['branch_limit']),
-      maxDevicesTotal: _integerValue(artifacts.licenseDocument['max_devices_total']),
+      maxDevicesTotal: _integerValue(
+        artifacts.licenseDocument['max_devices_total'],
+      ),
       maxDevicesPerBranch: _integerValue(
         artifacts.licenseDocument['devices_per_branch'],
       ),
