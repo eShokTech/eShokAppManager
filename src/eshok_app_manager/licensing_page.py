@@ -1293,7 +1293,11 @@ class LicenseManagerPage(QWidget):
                 str(profile.get("max_devices_total", 1)),
                 str(profile.get("max_devices_per_branch", 1)),
                 ", ".join(profile.get("features", [])) or "Sin módulos adicionales",
-                "Conservado" if profile.get("profile_kind") == "custom" else "Plantilla",
+                (
+                    "Conservado"
+                    if str(profile.get("code") or "").startswith("legacy-")
+                    else "Plantilla"
+                ),
                 "Activo" if profile.get("status") == "active" else "Deshabilitado",
             )
             for column, value in enumerate(values):
@@ -1351,10 +1355,32 @@ class LicenseManagerPage(QWidget):
         self.profile_status_input.setCurrentIndex(
             max(0, self.profile_status_input.findData(profile.get("status")))
         )
-        self.profile_status_input.setEnabled(True)
         self.profile_save_button.setText("Guardar cambios")
+        preserved = str(profile.get("code") or "").startswith("legacy-")
         self.profile_code_input.setToolTip(
+            "Configuración vinculada a una licencia existente. "
+            "Su fotografía es inmutable para proteger la licencia activa."
+            if preserved else
             "El código interno identifica el perfil y no se puede cambiar."
+        )
+        for control in (
+            self.profile_product_input,
+            self.profile_name_input,
+            self.profile_description_input,
+            self.profile_mode_input,
+            self.profile_branches_input,
+            self.profile_total_devices_input,
+            self.profile_devices_per_branch_input,
+            self.profile_permissions_input,
+            self.profile_features_input,
+            self.profile_status_input,
+        ):
+            control.setEnabled(not preserved)
+        self.profile_code_input.setEnabled(not preserved)
+        self.profile_save_button.setEnabled(not preserved)
+        self.profile_save_button.setToolTip(
+            "Para cambiar una licencia existente se requiere una operación explícita de actualización."
+            if preserved else ""
         )
 
     def reset_profile_form(self) -> None:
@@ -1377,6 +1403,22 @@ class LicenseManagerPage(QWidget):
         self.profile_permissions_input.setText("use,updates")
         self.profile_features_input.clear()
         self.profile_status_input.setCurrentIndex(0)
+        for control in (
+            self.profile_product_input,
+            self.profile_code_input,
+            self.profile_name_input,
+            self.profile_description_input,
+            self.profile_mode_input,
+            self.profile_branches_input,
+            self.profile_total_devices_input,
+            self.profile_devices_per_branch_input,
+            self.profile_permissions_input,
+            self.profile_features_input,
+            self.profile_status_input,
+        ):
+            control.setEnabled(True)
+        self.profile_save_button.setEnabled(True)
+        self.profile_save_button.setToolTip("")
         self.profile_save_button.setText("Crear perfil")
 
     def adjust_profile_mode_defaults(self, _index: int = 0) -> None:
@@ -1464,6 +1506,7 @@ class LicenseManagerPage(QWidget):
                 if (
                     str(profile.get("product_code") or "").lower() != product_code
                     or profile.get("status") != "active"
+                    or str(profile.get("code") or "").startswith("legacy-")
                 ):
                     continue
                 self.issue_profile_input.addItem(
