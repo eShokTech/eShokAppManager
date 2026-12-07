@@ -577,6 +577,14 @@ def create_public_license_app(
             raise HTTPException(status_code=404, detail="Operación administrativa no disponible.")
         if request.method not in {"GET", "POST", "DELETE"}:
             raise HTTPException(status_code=405, detail="Método no permitido.")
+        # The mobile console may select a desktop-managed profile when issuing
+        # a license, but must never create or edit commercial profile policy.
+        if normalized == "license-profiles" or normalized.startswith("license-profiles/"):
+            if request.method != "GET":
+                raise HTTPException(
+                    status_code=405,
+                    detail="Los perfiles solo se pueden administrar desde App Manager de escritorio.",
+                )
         # Never accept absolute URLs, encoded separators, or caller-controlled hosts.
         if "%" in normalized or ".." in normalized or "\\" in normalized:
             raise HTTPException(status_code=400, detail="Ruta administrativa inválida.")

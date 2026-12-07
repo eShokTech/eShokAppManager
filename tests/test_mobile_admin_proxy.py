@@ -65,23 +65,28 @@ def test_mobile_admin_proxy_forwards_only_allowlisted_authenticated_requests(tmp
             "?product_code=eshokfix&include_disabled=false"
         )
 
-        created = client.post(
+        create_profile = client.post(
             "/api/v1/mobile/admin/license-profiles",
             json={"product_code": "eshokfix", "code": "mobile-test"},
             headers={"Authorization": "Bearer mobile-session-token"},
         )
-        assert created.status_code == 200
+        assert create_profile.status_code == 405
+        assert "solo se pueden administrar desde App Manager de escritorio" in (
+            create_profile.json()["detail"]
+        )
+        # A denied mutation does not reach the local desktop authority.
         assert captured["url"] == (
             "http://127.0.0.1:8787/api/v1/license-profiles"
+            "?product_code=eshokfix&include_disabled=false"
         )
-        assert captured["method"] == "POST"
-        assert b'"code":"mobile-test"' in captured["body"]
+        assert captured["method"] == "GET"
 
         denied = client.get("/api/v1/mobile/admin/internal/database-dump")
         assert denied.status_code == 404
-        # A denied path must not trigger an upstream request or overwrite the
-        # last successfully forwarded URL.
-        assert captured["url"] == "http://127.0.0.1:8787/api/v1/license-profiles"
+        assert captured["url"] == (
+            "http://127.0.0.1:8787/api/v1/license-profiles"
+            "?product_code=eshokfix&include_disabled=false"
+        )
         assert dashboard_url.endswith("/admin/dashboard")
 
 
