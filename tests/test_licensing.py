@@ -339,8 +339,8 @@ def test_database_records_phase_three_migration(licensing_client):
         ]
         user_version = connection.execute("PRAGMA user_version").fetchone()[0]
 
-    assert versions == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
-    assert user_version == 13
+    assert versions == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+    assert user_version == 14
 
 
 
@@ -414,8 +414,15 @@ def test_license_profiles_are_reusable_and_issued_licenses_keep_a_frozen_snapsho
     seeded = client.get("/api/v1/license-profiles?product_code=eshokfix", headers=headers)
     assert seeded.status_code == 200, seeded.text
     assert {item["code"] for item in seeded.json()} >= {
-        "individual", "multidispositivo-4", "multisucursal-4x2"
+        "eshok", "eshok-empresarial", "eshok-experience"
     }
+    presets = {item["code"]: item for item in seeded.json()}
+    assert presets["eshok"]["max_devices_total"] == 1
+    assert presets["eshok"]["features"] == []
+    assert presets["eshok-empresarial"]["max_branches"] == 2
+    assert presets["eshok-empresarial"]["max_devices_total"] == 2
+    assert presets["eshok-empresarial"]["features"] == ["lectura.sync"]
+    assert presets["eshok-experience"]["features"] == ["experience", "lectura.sync"]
 
     created = client.post(
         "/api/v1/license-profiles",
@@ -862,3 +869,102 @@ def test_license_serial_vault_key_is_protected_by_machine_data_protector(tmp_pat
 
     reloaded = LicenseSerialVault(vault_path, protector)
     assert reloaded.decrypt(encrypted) == serial
+
+
+
+def test_predefined_license_can_be_customized_and_final_values_are_signed(licensing_client):
+    client, headers, _key_store, _settings = licensing_client
+    create_product(client, headers)
+
+    response = client.get("/api/v1/license-profiles?product_code=eshokfix", headers=headers)
+    assert response.status_code == 200, response.text
+    enterprise = next(
+        profile for profile in response.json()
+        if profile["code"] == "eshok-empresarial"
+    )
+
+    issued_response = client.post(
+        "/api/v1/licenses",
+        headers=headers,
+        json={
+            "product_code": "eshokfix",
+            "subject": "Taller personalizado",
+            "max_activations": 4,
+            "permissions": ["use"],
+            "branch_limit": 2,
+            "devices_per_branch": 2,
+            "device_code": "EQ-0123456789-ABCDEF0123",
+            "license_profile_id": enterprise["id"],
+            "profile_configuration": {
+                "license_mode": "multi_branch",
+                "max_branches": 2,
+                "max_devices_total": 4,
+                "max_devices_per_branch": 2,
+                "permissions": ["use"],
+                "features": ["lectura.sync", "experience"],
+            },
+            "expires_at": "2027-06-07T23:59:59+00:00",
+            "sale_note": "Acuerdo especial de cuatro dispositivos.",
+            "payment_confirmed": True,
+        },
+    )
+    assert issued_response.status_code == 201, issued_response.text
+    issued = issued_response.json()
+
+    assert issued["subject"] == "Taller personalizado"
+    assert issued["max_activations"] == 4
+    assert issued["branch_limit"] == 2
+    assert issued["devices_per_branch"] == 2
+    assert issued["max_devices_total"] == 4
+    assert issued["license_profile_id"] == enterprise["id"]
+    assert issued["license_profile_name"] == "Licencia eShok Empresarial"
+    assert issued["features"] == ["experience", "lectura.sync"]
+    assert issued["profile_snapshot"]["source"] == "profile_customized"
+    assert issued["profile_snapshot"]["profile_code"] == "eshok-empresarial"
+    assert issued["profile_snapshot"]["max_devices_total"] == 4
+    assert issued["profile_snapshot"]["permissions"] == ["use"]
+
+    document = issued["license_document"]
+    assert document["max_devices_total"] == 4
+    assert document["max_activations"] == 4
+    assert document["branch_limit"] == 2
+    assert document["devices_per_branch"] == 2
+    assert document["permissions"] == ["use"]
+    assert document["features"] == ["experience", "lectura.sync"]
+    assert document["expires_at"] == "2027-06-07T23:59:59+00:00"
+
+
+def test_custom_license_can_be_issued_without_a_profile(licensing_client):
+    client, headers, _key_store, _settings = licensing_client
+    create_product(client, headers)
+
+    issued_response = client.post(
+        "/api/v1/licenses",
+        headers=headers,
+        json={
+            "product_code": "eshokfix",
+            "subject": "Taller personalizado independiente",
+            "max_activations": 1,
+            "permissions": ["use"],
+            "branch_limit": 1,
+            "devices_per_branch": 1,
+            "device_code": "EQ-0123456789-ABCDEF0123",
+            "profile_configuration": {
+                "license_mode": "single_device",
+                "max_branches": 1,
+                "max_devices_total": 1,
+                "max_devices_per_branch": 1,
+                "permissions": ["use"],
+                "features": [],
+            },
+            "payment_confirmed": True,
+        },
+    )
+    assert issued_response.status_code == 201, issued_response.text
+    issued = issued_response.json()
+    assert issued["license_profile_id"] is None
+    assert issued["license_mode"] == "single_device"
+    assert issued["max_devices_total"] == 1
+    assert issued["features"] == []
+    assert issued["profile_snapshot"]["source"] == "manual_issuance"
+    assert issued["profile_snapshot"]["profile_name"] == "Configuración personalizada"

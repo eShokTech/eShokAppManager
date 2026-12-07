@@ -448,7 +448,7 @@ def test_license_overview_uses_compact_table_and_live_summary_metrics(
         page.close()
 
 
-def test_enterprise_license_form_requires_the_phone_device_id(
+def test_commercial_license_dialog_has_editable_presets_and_protects_computech(
     qapp: QApplication,
 ) -> None:
     client = Mock()
@@ -460,30 +460,119 @@ def test_enterprise_license_form_requires_the_phone_device_id(
             "offline_grace_days": 7,
         }
     ]
+    client.list_license_profiles.return_value = [
+        {
+            "id": "preset-individual",
+            "product_code": "eshokfix",
+            "product_name": "eShokFix",
+            "code": "eshok",
+            "name": "Licencia eShok",
+            "license_mode": "single_device",
+            "max_branches": 1,
+            "max_devices_total": 1,
+            "max_devices_per_branch": 1,
+            "permissions": ["use", "updates"],
+            "features": [],
+            "status": "active",
+        },
+        {
+            "id": "preset-business",
+            "product_code": "eshokfix",
+            "product_name": "eShokFix",
+            "code": "eshok-empresarial",
+            "name": "Licencia eShok Empresarial",
+            "license_mode": "multi_branch",
+            "max_branches": 2,
+            "max_devices_total": 2,
+            "max_devices_per_branch": 1,
+            "permissions": ["use", "updates"],
+            "features": ["lectura.sync"],
+            "status": "active",
+        },
+        {
+            "id": "preset-experience",
+            "product_code": "eshokfix",
+            "product_name": "eShokFix",
+            "code": "eshok-experience",
+            "name": "eShok Experience",
+            "license_mode": "multi_branch",
+            "max_branches": 2,
+            "max_devices_total": 2,
+            "max_devices_per_branch": 1,
+            "permissions": ["use", "updates"],
+            "features": ["experience", "lectura.sync"],
+            "status": "active",
+        },
+        {
+            "id": "computech-preserved",
+            "product_code": "eshokfix",
+            "product_name": "eShokFix",
+            "code": "legacy-computech",
+            "name": "Configuración preservada · Computech",
+            "license_mode": "multi_device",
+            "max_branches": 1,
+            "max_devices_total": 2,
+            "max_devices_per_branch": 2,
+            "permissions": ["use", "updates"],
+            "features": ["lectura.sync"],
+            "status": "active",
+        },
+    ]
     client.list_licenses.return_value = []
 
     page = LicenseManagerPage(client, "session-token", lambda: None)
     try:
         assert page.tabs.count() == 3
         assert [page.tabs.tabText(i) for i in range(page.tabs.count())] == [
-            "Licencias",
-            "Perfiles",
-            "Productos",
+            "Licencias", "Perfiles", "Productos"
         ]
-        assert page.profiles_table.columnCount() == 7
-        assert page.profiles_table.rowCount() == 0
-        assert page.profile_new_button.text() == "Nuevo perfil"
-        assert page.profile_edit_button.text() == "Editar seleccionado"
-        assert not hasattr(page, "profile_code_input")
-        page.toggle_issue_form()
-        page.issue_payment_confirmed_input.setChecked(True)
-        page.issue_subject_input.setText("Cliente de prueba")
+        assert page.profiles_table.rowCount() == 4
+        assert [page.profiles_table.item(row, 0).text() for row in range(3)] == [
+            "Licencia eShok",
+            "Licencia eShok Empresarial",
+            "eShok Experience",
+        ]
+        assert page.profiles_table.item(3, 0).text() == "Configuración preservada · Computech"
+        assert page.profiles_table.item(3, 6).text() == "Preservada · solo lectura"
+        assert not hasattr(page, "profile_new_button")
+        assert not hasattr(page, "profile_edit_button")
+
+        assert page.issue_type_input.currentData() == "predefined"
+        assert page.issue_profile_input.count() == 3
+        assert page.issue_profile_input.currentText() == "Licencia eShok"
+        assert page.issue_branch_limit_input.value() == 1
+        assert page.issue_devices_per_branch_input.value() == 1
+        assert page.issue_permission_use_input.isChecked()
+        assert page.issue_permission_updates_input.isChecked()
+        assert not page.issue_feature_sync_input.isChecked()
+
+        page.issue_profile_input.setCurrentIndex(1)
+        assert page.issue_branch_limit_input.value() == 2
+        assert page.issue_devices_per_branch_input.value() == 1
+        assert page.issue_feature_sync_input.isChecked()
+
+        # The prefilled limits remain editable before issue.
+        page.issue_devices_per_branch_input.setValue(2)
+        assert page.issue_total_devices_label.text() == "Dispositivos totales: 4"
+
+        page.issue_type_input.setCurrentIndex(1)
+        assert page.issue_branch_limit_input.value() == 0
+        assert page.issue_devices_per_branch_input.value() == 0
+        assert not page.issue_permission_use_input.isChecked()
+        assert not page.issue_permission_updates_input.isChecked()
+        assert not page.issue_feature_sync_input.isChecked()
+        assert not page.issue_feature_experience_input.isChecked()
+        assert not page.issue_expiry_enabled_input.isChecked()
+
+        # Return to a preset and validate that a missing phone EQ is rejected.
+        page.issue_type_input.setCurrentIndex(0)
+        page.issue_profile_input.setCurrentIndex(0)
+        page.issue_subject_input.setText("Computech test")
         page.issue_device_code_input.clear()
-
+        page.issue_payment_confirmed_input.setChecked(True)
         page.issue_license()
-
         client.create_license.assert_not_called()
-        assert "ID EQ" in page.feedback_label.text()
+        assert "ID EQ" in page.issue_form_error.text()
     finally:
         page.close()
 

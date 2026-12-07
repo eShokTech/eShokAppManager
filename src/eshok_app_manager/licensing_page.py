@@ -1405,11 +1405,12 @@ class LicenseManagerPage(QWidget):
             self.issue_type_input, self.issue_profile_label, self.issue_profile_input,
             self.issue_branch_limit_label, self.issue_branch_limit_input,
             self.issue_devices_per_branch_label, self.issue_devices_per_branch_input,
-            self.issue_total_devices_label, self.issue_permission_use_input,
-            self.issue_permission_updates_input, self.issue_feature_sync_input,
+            self.issue_total_devices_label, self.issue_feature_sync_input,
             self.issue_feature_experience_input,
         ):
             widget.setVisible(enterprise_mode)
+        self.issue_permission_use_input.setVisible(True)
+        self.issue_permission_updates_input.setVisible(True)
         self.issue_activations_label.setVisible(not enterprise_mode)
         self.issue_activations_input.setVisible(not enterprise_mode)
         if enterprise_mode:
