@@ -1842,9 +1842,8 @@ class LicenseManagerPage(QWidget):
         if getattr(self, "_active_action_dialog", None) is not None:
             self.cancel_inline_action()
         for panel in (
-            self.issue_panel, self.activation_panel, self.details_panel,
-            self.reissue_panel, self.inline_action_panel, self.renew_panel,
-            self.revoke_panel,
+            self.activation_panel, self.details_panel, self.reissue_panel,
+            self.inline_action_panel, self.renew_panel, self.revoke_panel,
         ):
             panel.hide()
         self.issue_toggle_button.setText("Generar licencia")
@@ -1852,7 +1851,6 @@ class LicenseManagerPage(QWidget):
         self.activation_copy_status.clear()
         self.tabs.setCurrentIndex(0)
         self.license_views.setCurrentWidget(self.license_list_page)
-
     def update_action_state(self) -> None:
         selected = self.selected_license()
         enabled = selected is not None
@@ -1872,27 +1870,26 @@ class LicenseManagerPage(QWidget):
             self.revoke_panel.hide()
 
     def toggle_issue_form(self) -> None:
-        visible = self.license_views.currentWidget() is not self.issue_page
-        if visible and not any(
+        if not any(
             product.get("status") == "active" for product in self.products
         ):
-            self.tabs.setCurrentIndex(1)
+            self.tabs.setCurrentIndex(2)
             self._set_feedback(
                 "Registra primero un producto activo en la pestaña Productos.",
                 error=True,
             )
             return
-        if visible:
-            self.issue_panel.show()
-            self.license_views.setCurrentWidget(self.issue_page)
-        else:
-            self.show_license_list()
-            self.issue_subject_input.clear()
-            self.issue_device_code_input.clear()
-            self.issue_permissions_input.setText("use,updates")
-            self.issue_sale_note_input.clear()
-            self.issue_payment_confirmed_input.setChecked(False)
 
+        self.issue_form_error.clear()
+        self.issue_form_error.hide()
+        self.issue_subject_input.clear()
+        self.issue_device_code_input.clear()
+        self.issue_sale_note_input.clear()
+        self.issue_payment_confirmed_input.setChecked(False)
+        if str(self.issue_product_input.currentData() or "").lower() == "eshokfix":
+            self.issue_type_input.setCurrentIndex(0)
+            self.update_license_mode()
+        self.issue_dialog.exec()
     def create_product(self) -> None:
         code = self.product_code_input.text().strip()
         name = self.product_name_input.text().strip()
@@ -1928,41 +1925,138 @@ class LicenseManagerPage(QWidget):
             self.create_product_button.setEnabled(True)
 
     def issue_license(self) -> None:
-        product_code = self.issue_product_input.currentData()
-        subject = self.issue_subject_input.text().strip() or "Sin etiqueta"
-        permissions = [
-            item.strip()
-            for item in self.issue_permissions_input.text().split(",")
-            if item.strip()
-        ]
+        product_code = str(self.issue_product_input.currentData() or "").strip()
+        subject = self.issue_subject_input.text().strip()
         if not product_code:
-            self._set_feedback("Selecciona un producto activo.", error=True)
+            self.issue_form_error.setText("Selecciona un producto activo.")
+            self.issue_form_error.show()
             return
-        device_code = self.issue_device_code_input.text().strip().upper()
-        if str(product_code).strip().lower() == "eshokfix":
-            if not re.fullmatch(r"EQ-[A-F0-9]{10}-[A-F0-9]{10}", device_code):
-                self._set_feedback(
-                    "Introduce el ID EQ que muestra eShokFix en el teléfono antes de generar la licencia.",
-                    error=True,
+        if not subject:
+            self.issue_form_error.setText("Escribe el nombre del taller, local o empresa.")
+            self.issue_form_error.show()
+            self.issue_subject_input.setFocus()
+            return
+
+        enterprise_product = product_code.lower() == "eshokfix"
+        device_code = self.issue_device_code_input.text().strip().upper() if enterprise_product else ""
+        if enterprise_product and not re.fullmatch(
+            r"EQ-[A-F0-9]{10}-[A-F0-9]{10}", device_code
+        ):
+            self.issue_form_error.setText(
+                "Introduce el ID EQ que muestra eShokFix en el teléfono antes de generar la licencia."
+            )
+            self.issue_form_error.show()
+            self.issue_device_code_input.setFocus()
+            return
+
+        permissions: list[str] = []
+        profile_configuration: dict[str, Any] | None = None
+        profile_id: str | None = None
+        max_activations = self.issue_activations_input.value()
+        branch_limit = 1
+        devices_per_branch = 1
+        selected_preset = self._selected_issue_preset() if enterprise_product else None
+
+        if enterprise_product:
+            if self.issue_type_input.currentData() == "predefined" and selected_preset is None:
+                self.issue_form_error.setText(
+                    "Selecciona una de las licencias predefinidas disponibles."
                 )
-                self.issue_device_code_input.setFocus()
+                self.issue_form_error.show()
                 return
+            branch_limit = self.issue_branch_limit_input.value()
+            devices_per_branch = self.issue_devices_per_branch_input.value()
+            if branch_limit < 1 or devices_per_branch < 1:
+                self.issue_form_error.setText(
+                    "Define al menos una sucursal y un dispositivo por sucursal."
+                )
+                self.issue_form_error.show()
+                return
+            max_activations = branch_limit * devices_per_branch
+            if max_activations > 100:
+                self.issue_form_error.setText(
+                    "La capacidad total no puede superar los 100 dispositivos."
+                )
+                self.issue_form_error.show()
+                return
+            if self.issue_permission_use_input.isChecked():
+                permissions.append("use")
+            if self.issue_permission_updates_input.isChecked():
+                permissions.append("updates")
+            if self.issue_feature_sync_input.isChecked():
+                features = ["lectura.sync"]
+            else:
+                features = []
+            if self.issue_feature_experience_input.isChecked():
+                features.append("experience")
+            if not permissions:
+                self.issue_form_error.setText(
+                    "Selecciona al menos un permiso para la licencia."
+                )
+                self.issue_form_error.show()
+                return
+
+            if branch_limit > 1:
+                license_mode = "multi_branch"
+            elif max_activations > 1:
+                license_mode = "multi_device"
+            else:
+                license_mode = "single_device"
+            profile_configuration = {
+                "license_mode": license_mode,
+                "max_branches": branch_limit,
+                "max_devices_total": max_activations,
+                "max_devices_per_branch": devices_per_branch,
+                "permissions": permissions,
+                "features": features,
+            }
+            selected_id = self.issue_profile_input.currentData()
+            if (
+                self.issue_type_input.currentData() == "predefined"
+                and isinstance(selected_id, str)
+                and not selected_id.startswith("preset:")
+            ):
+                profile_id = selected_id
         else:
             device_code = ""
-        if not permissions:
-            self._set_feedback(
-                "Indica al menos un permiso, por ejemplo: use.",
-                error=True,
-            )
-            self.issue_permissions_input.setFocus()
-            return
+            if self.issue_permission_use_input.isChecked():
+                permissions.append("use")
+            if self.issue_permission_updates_input.isChecked():
+                permissions.append("updates")
+            if not permissions:
+                self.issue_form_error.setText(
+                    "Selecciona al menos un permiso para la licencia."
+                )
+                self.issue_form_error.show()
+                return
+
         if not self.issue_payment_confirmed_input.isChecked():
-            self._set_feedback(
-                "Confirma que recibiste el pago antes de emitir la licencia.",
-                error=True,
+            self.issue_form_error.setText(
+                "Confirma que recibiste el pago antes de emitir la licencia."
             )
+            self.issue_form_error.show()
             self.issue_payment_confirmed_input.setFocus()
             return
+
+        sale_note = self.issue_sale_note_input.toPlainText().strip()
+        if (
+            enterprise_product
+            and selected_preset
+            and str(selected_preset.get("code")) == "eshok-experience"
+            and not self.issue_expiry_enabled_input.isChecked()
+        ):
+            support_until = _add_months(date.today(), 12).strftime("%d/%m/%Y")
+            support_term = (
+                "eShok Experience permanente. Soporte incluido hasta "
+                f"{support_until}; extensión mediante acuerdo comercial."
+            )
+            sale_note = f"{sale_note}\n{support_term}".strip()
+
+        expires_at = (
+            _expiry_from_date(self.issue_expiry_input.date())
+            if self.issue_expiry_enabled_input.isChecked()
+            else None
+        )
         confirm_text = (
             f"¿Confirmas la recepción del pago y autorizas emitir la licencia "
             f"para {subject}?"
@@ -1978,35 +2072,27 @@ class LicenseManagerPage(QWidget):
             return
 
         self.issue_button.setEnabled(False)
+        self.issue_form_error.clear()
+        self.issue_form_error.hide()
         try:
             issued = self.client.create_license(
                 self.token,
-                str(product_code),
+                product_code,
                 subject,
-                self.issue_activations_input.value(),
+                max_activations,
                 permissions,
-                expires_at=(
-                    None
-                    if self.issue_no_expiry_input.isChecked()
-                    else _expiry_from_date(self.issue_expiry_input.date())
-                ),
-                branch_limit=(
-                    self.issue_branch_limit_input.value()
-                    if str(product_code).lower() == "eshokfix" else 1
-                ),
-                devices_per_branch=(
-                    self.issue_devices_per_branch_input.value()
-                    if str(product_code).lower() == "eshokfix" else 1
-                ),
-                sale_note=self.issue_sale_note_input.toPlainText().strip(),
+                expires_at=expires_at,
+                branch_limit=branch_limit,
+                devices_per_branch=devices_per_branch,
+                sale_note=sale_note,
                 payment_confirmed=True,
                 device_code=device_code or None,
-                license_profile_id=(
-                    str(self.issue_profile_input.currentData())
-                    if self.issue_profile_input.currentData() else None
-                ),
+                license_profile_id=profile_id,
+                profile_configuration=profile_configuration,
             )
         except APIError as exc:
+            self.issue_form_error.setText(str(exc))
+            self.issue_form_error.show()
             self._set_feedback(str(exc), error=True)
             return
         finally:
@@ -2016,16 +2102,11 @@ class LicenseManagerPage(QWidget):
         if isinstance(activation_code, str) and activation_code:
             activation_code = format_license_key(activation_code)
         self.refresh_all(silent=True)
-        self.issue_panel.hide()
-        self.issue_toggle_button.setText("Generar licencia")
         self.issue_subject_input.clear()
         self.issue_device_code_input.clear()
         self.issue_sale_note_input.clear()
-        self.issue_profile_input.setCurrentIndex(0)
-        self.issue_branch_limit_input.setValue(1)
-        self.issue_devices_per_branch_input.setValue(1)
-        self.issue_permissions_input.setText("use,updates")
         self.issue_payment_confirmed_input.setChecked(False)
+        self.issue_dialog.accept()
         if isinstance(activation_code, str) and activation_code:
             self.activation_code_input.setText(activation_code)
             self.activation_device_code_label.setText(
@@ -2035,7 +2116,8 @@ class LicenseManagerPage(QWidget):
             self.activation_panel.show()
             self.license_views.setCurrentWidget(self.activation_page)
             self._set_feedback(
-                "Licencia emitida. La clave quedó resguardada cifrada en App Manager. Copia y entrégala al cliente."
+                "Licencia emitida. La clave quedó resguardada cifrada en App Manager. "
+                "Copia y entrégala al cliente."
             )
         else:
             self._set_feedback(
@@ -2043,7 +2125,6 @@ class LicenseManagerPage(QWidget):
                 "Busca la licencia y utiliza Consultar número de serie.",
                 error=True,
             )
-
     def copy_activation_code(self) -> None:
         code = self.activation_code_input.text()
         if not code:

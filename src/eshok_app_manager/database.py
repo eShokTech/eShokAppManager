@@ -570,27 +570,35 @@ def initialize(path: Path) -> None:
                 ),
             )
 
-        # Product defaults are templates for future sales only. They are not
-        # assigned to existing licenses, whose migrated snapshots remain exact.
+        # Commercial presets replace the generic templates for future sales.
+        # Preserved legacy profiles (for example the existing Computech test
+        # license) are deliberately not modified.
         products = connection.execute(
             "SELECT id, code FROM products WHERE code = 'eshokfix' COLLATE NOCASE"
         ).fetchall()
         for product in products:
+            connection.execute(
+                """UPDATE license_profiles
+                   SET status = 'disabled', updated_at = ?
+                   WHERE product_id = ? AND profile_kind = 'template'
+                     AND code IN ('individual', 'multidispositivo-4', 'multisucursal-4x2')""",
+                (now, product["id"]),
+            )
             defaults = (
                 (
-                    "individual", "Individual",
-                    "Una empresa, una sucursal y un dispositivo.",
+                    "eshok", "Licencia eShok",
+                    "Uso completo en local para una empresa y un dispositivo servidor. App Manager valida la vigencia.",
                     "single_device", 1, 1, 1, ["use", "updates"], [],
                 ),
                 (
-                    "multidispositivo-4", "Multidispositivo",
-                    "Una empresa y una sucursal con hasta cuatro dispositivos compartiendo información.",
-                    "multi_device", 1, 4, 4, ["use", "updates"], ["lectura.sync"],
+                    "eshok-empresarial", "Licencia eShok Empresarial",
+                    "Dos dispositivos: servidor principal y una sucursal, con interconexión y sincronización en vivo.",
+                    "multi_branch", 2, 2, 1, ["use", "updates"], ["lectura.sync"],
                 ),
                 (
-                    "multisucursal-4x2", "Multisucursal",
-                    "Hasta cuatro sucursales y dos dispositivos por sucursal, con un máximo de ocho dispositivos.",
-                    "multi_branch", 4, 8, 2, ["use", "updates"], ["lectura.sync"],
+                    "eshok-experience", "eShok Experience",
+                    "Dos dispositivos, interconexión en vivo y nivel Experience para módulos adicionales aprobados a futuro.",
+                    "multi_branch", 2, 2, 1, ["use", "updates"], ["lectura.sync", "experience"],
                 ),
             )
             for (
@@ -716,7 +724,11 @@ def initialize(path: Path) -> None:
             "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (13, ?)",
             (applied_at,),
         )
-        connection.execute("PRAGMA user_version = 13")
+        connection.execute(
+            "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (14, ?)",
+            (applied_at,),
+        )
+        connection.execute("PRAGMA user_version = 14")
         connection.commit()
     finally:
         connection.close()
