@@ -2056,7 +2056,9 @@ class LicenseManagerPage(QWidget):
 
         sale_note = self.issue_sale_note_input.toPlainText().strip()
         if (
-            enterprise_product and selected_preset
+            enterprise_product
+            and self.issue_type_input.currentData() == "predefined"
+            and selected_preset
             and str(selected_preset.get("code")) == "eshok-experience"
             and not self.issue_expiry_enabled_input.isChecked()
         ):
