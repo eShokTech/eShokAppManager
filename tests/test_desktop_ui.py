@@ -470,6 +470,11 @@ def test_enterprise_license_form_requires_the_phone_device_id(
             "Perfiles",
             "Productos",
         ]
+        assert page.profiles_table.columnCount() == 7
+        assert page.profiles_table.rowCount() == 0
+        assert page.profile_new_button.text() == "Nuevo perfil"
+        assert page.profile_edit_button.text() == "Editar seleccionado"
+        assert not hasattr(page, "profile_code_input")
         page.toggle_issue_form()
         page.issue_payment_confirmed_input.setChecked(True)
         page.issue_subject_input.setText("Cliente de prueba")

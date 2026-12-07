@@ -37,6 +37,8 @@ def test_mobile_admin_proxy_forwards_only_allowlisted_authenticated_requests(tmp
         captured["url"] = request.full_url
         captured["authorization"] = request.get_header("Authorization")
         captured["timeout"] = timeout
+        captured["method"] = request.get_method()
+        captured["body"] = request.data
         return Upstream()
 
     monkeypatch.setattr(public_license_gateway, "urlopen", fake_urlopen)
@@ -50,6 +52,29 @@ def test_mobile_admin_proxy_forwards_only_allowlisted_authenticated_requests(tmp
         assert captured["url"] == "http://127.0.0.1:8787/api/v1/admin/dashboard"
         assert captured["authorization"] == "Bearer mobile-session-token"
         assert captured["timeout"] == 12
+
+        profiles = client.get(
+            "/api/v1/mobile/admin/license-profiles",
+            params={"product_code": "eshokfix", "include_disabled": "false"},
+            headers={"Authorization": "Bearer mobile-session-token"},
+        )
+        assert profiles.status_code == 200
+        assert captured["url"] == (
+            "http://127.0.0.1:8787/api/v1/license-profiles"
+            "?product_code=eshokfix&include_disabled=false"
+        )
+
+        created = client.post(
+            "/api/v1/mobile/admin/license-profiles",
+            json={"product_code": "eshokfix", "code": "mobile-test"},
+            headers={"Authorization": "Bearer mobile-session-token"},
+        )
+        assert created.status_code == 200
+        assert captured["url"] == (
+            "http://127.0.0.1:8787/api/v1/license-profiles"
+        )
+        assert captured["method"] == "POST"
+        assert b'"code":"mobile-test"' in captured["body"]
 
         denied = client.get("/api/v1/mobile/admin/internal/database-dump")
         assert denied.status_code == 404

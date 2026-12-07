@@ -531,8 +531,10 @@ def initialize(path: Path) -> None:
                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'custom', 'active', ?, ?)""",
                     (
                         profile_id, legacy["product_id"], profile_code, profile_name,
-                        "Perfil creado automáticamente durante la migración v13. "
-                        "Conserva exactamente los límites y permisos de la licencia original.",
+                        (
+                            "Perfil creado automáticamente durante la migración v13. "
+                            "Conserva exactamente los límites y permisos de la licencia original."
+                        ),
                         license_mode, branch_limit, max_devices_total, devices_per_branch,
                         json.dumps(normalized_permissions, ensure_ascii=False),
                         json.dumps(features, ensure_ascii=False), now, now,

@@ -555,6 +555,8 @@ def create_public_license_app(
         re.compile(r"auth/(session|me|change-pin)\Z"),
         re.compile(r"server/status\Z"),
         re.compile(r"products\Z"),
+        re.compile(r"license-profiles\Z"),
+        re.compile(r"license-profiles/[A-Za-z0-9_-]+\Z"),
         re.compile(r"device-registrations\Z"),
         re.compile(r"device-registrations/[A-Za-z0-9_-]+/reject\Z"),
         re.compile(r"licenses\Z"),

@@ -515,7 +515,7 @@ def test_legacy_enterprise_license_migration_preserves_live_computech_access(tmp
     from eshok_app_manager.database import database, initialize
 
     client, settings = _setup(tmp_path)
-    headers, issued = _issue(client, branch_limit=2, devices_per_branch=2)
+    _headers, issued = _issue(client, branch_limit=2, devices_per_branch=2)
     identity = _device_proof(client, "computech-primary", "primary_activation")
     activated = client.post(
         "/api/v1/licenses/activate-primary",

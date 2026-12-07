@@ -19,6 +19,12 @@ class LicenseCheckResult {
     this.permissions = const [],
     this.offlineValidUntil,
     this.message,
+    this.licenseMode,
+    this.profileName,
+    this.maxBranches,
+    this.maxDevicesTotal,
+    this.maxDevicesPerBranch,
+    this.features = const [],
   });
 
   final LicenseStatus status;
@@ -28,8 +34,22 @@ class LicenseCheckResult {
   final List<String> permissions;
   final DateTime? offlineValidUntil;
   final String? message;
+  final String? licenseMode;
+  final String? profileName;
+  final int? maxBranches;
+  final int? maxDevicesTotal;
+  final int? maxDevicesPerBranch;
+  final List<String> features;
 
   bool get canUse => status == LicenseStatus.active;
+
+  /// Older licenses without explicit module entitlements remain unrestricted.
+  bool get hasModuleEntitlements =>
+      features.any((feature) => feature.startsWith('module.'));
+
+  /// Module checks are enforced only when the signed lease declares modules.
+  bool allowsModule(String module) =>
+      !hasModuleEntitlements || features.contains('module.$module');
 }
 
 class LicenseClientException implements Exception {

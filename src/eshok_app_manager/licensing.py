@@ -800,6 +800,7 @@ class LicenseAuthority:
                 "license_mode": license_mode,
                 "max_devices_total": max_devices_total,
                 "features": features,
+                "license_profile_name": profile_name,
                 **({"license_profile_code": profile_code} if profile_code else {}),
                 "issued_at": issued_at,
                 "not_before": start_iso,

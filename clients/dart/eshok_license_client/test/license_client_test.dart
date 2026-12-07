@@ -100,6 +100,19 @@ class FakeLicenseTransport implements LicenseTransport {
 }
 
 void main() {
+  test('module entitlements preserve legacy access and restrict explicit modules', () {
+    const legacy = LicenseCheckResult(status: LicenseStatus.active);
+    expect(legacy.hasModuleEntitlements, isFalse);
+    expect(legacy.allowsModule('pos'), isTrue);
+
+    const restricted = LicenseCheckResult(
+      status: LicenseStatus.active,
+      features: ['lectura.sync', 'module.pos'],
+    );
+    expect(restricted.allowsModule('pos'), isTrue);
+    expect(restricted.allowsModule('inventory'), isFalse);
+  });
+
   late MemoryLicenseStore store;
   late FakeLicenseTransport transport;
   late DateTime currentTime;

@@ -68,13 +68,12 @@ class LecturaService:
         # Legacy fallback is deliberately narrow: multi-device or multi-branch
         # limits were the previous enterprise entitlement for Lectura. A
         # single-device license without recorded sync history remains local-only.
-        if not features and row["profile_snapshot_json"] is None:
-            if (
-                int(row["branch_limit"] or 1) > 1
-                or int(row["devices_per_branch"] or 1) > 1
-                or int(row["max_devices_total"] or row["max_activations"] or 1) > 1
-            ):
-                features = ["lectura.sync"]
+        if not features and row["profile_snapshot_json"] is None and (
+            int(row["branch_limit"] or 1) > 1
+            or int(row["devices_per_branch"] or 1) > 1
+            or int(row["max_devices_total"] or row["max_activations"] or 1) > 1
+        ):
+            features = ["lectura.sync"]
         if "lectura.sync" not in features:
             raise LicenseAuthorityError(
                 403,

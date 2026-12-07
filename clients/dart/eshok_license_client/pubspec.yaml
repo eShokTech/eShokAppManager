@@ -1,6 +1,6 @@
 name: eshok_license_client
 description: Reusable Ed25519 activation and offline-verification client for eShok products.
-version: 0.1.0
+version: 0.1.1
 publish_to: "none"
 
 environment:

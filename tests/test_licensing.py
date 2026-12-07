@@ -462,6 +462,7 @@ def test_license_profiles_are_reusable_and_issued_licenses_keep_a_frozen_snapsho
     assert issued["features"] == ["lectura.sync"]
     assert issued["license_document"]["license_mode"] == "multi_device"
     assert issued["license_document"]["max_devices_total"] == 6
+    assert issued["license_document"]["license_profile_name"] == "Multidispositivo 6"
 
     updated = client.put(
         f"/api/v1/license-profiles/{profile['id']}",

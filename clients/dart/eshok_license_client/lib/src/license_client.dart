@@ -632,6 +632,14 @@ class LicenseClient {
       permissions: artifacts.permissions,
       offlineValidUntil: artifacts.offlineValidUntil,
       message: message,
+      licenseMode: _stringValue(artifacts.licenseDocument['license_mode']),
+      profileName: _stringValue(artifacts.licenseDocument['license_profile_name']),
+      maxBranches: _integerValue(artifacts.licenseDocument['branch_limit']),
+      maxDevicesTotal: _integerValue(artifacts.licenseDocument['max_devices_total']),
+      maxDevicesPerBranch: _integerValue(
+        artifacts.licenseDocument['devices_per_branch'],
+      ),
+      features: _stringList(artifacts.licenseDocument['features']),
     );
   }
 
@@ -677,6 +685,17 @@ class LicenseClient {
 
   static String? _stringValue(Object? value) {
     return value is String && value.isNotEmpty ? value : null;
+  }
+
+  static List<String> _stringList(Object? value) {
+    if (value is! List) return const [];
+    return value.whereType<String>().where((item) => item.isNotEmpty).toList();
+  }
+
+  static int? _integerValue(Object? value) {
+    if (value is int) return value;
+    if (value is num && value.isFinite) return value.toInt();
+    return null;
   }
 
   static DateTime _parseTimestamp(Object? value, String field) {
