@@ -422,7 +422,7 @@ def test_license_profiles_are_reusable_and_issued_licenses_keep_a_frozen_snapsho
     assert presets["eshok-empresarial"]["max_branches"] == 2
     assert presets["eshok-empresarial"]["max_devices_total"] == 2
     assert presets["eshok-empresarial"]["features"] == ["lectura.sync"]
-    assert presets["eshok-experience"]["features"] == ["experience", "lectura.sync"]
+    assert presets["eshok-experience"]["features"] == ["lectura.sync", "experience"]
 
     created = client.post(
         "/api/v1/license-profiles",

@@ -710,7 +710,6 @@ class LicenseAuthority:
         if not normalized_subject:
             normalized_subject = "Sin etiqueta"
 
-        selected_profile_defaults = selected_profile is not None
         if selected_profile is not None:
             branch_limit = int(selected_profile["max_branches"])
             devices_per_branch = int(selected_profile["max_devices_per_branch"])
@@ -805,6 +804,21 @@ class LicenseAuthority:
         features = sorted({
             str(feature).strip().lower() for feature in features if str(feature).strip()
         })
+
+        profile_snapshot = {
+            "schema_version": 1,
+            "source": profile_snapshot_source,
+            "profile_id": selected_profile["id"] if selected_profile else None,
+            "profile_code": profile_code,
+            "profile_name": profile_name,
+            "license_mode": license_mode,
+            "max_branches": branch_limit,
+            "max_devices_total": max_devices_total,
+            "max_devices_per_branch": devices_per_branch,
+            "permissions": normalized_permissions,
+            "features": features,
+            "preserves_legacy_limits": True,
+        }
 
         license_id = str(uuid.uuid4())
         # Organization identity is independent from the license record and key.
