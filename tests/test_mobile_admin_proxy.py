@@ -50,6 +50,7 @@ def test_mobile_admin_proxy_forwards_only_allowlisted_authenticated_requests(tmp
         assert response.status_code == 200
         assert response.json() == {"licenses": {"total": 3}}
         assert captured["url"] == "http://127.0.0.1:8787/api/v1/admin/dashboard"
+        dashboard_url = captured["url"]
         assert captured["authorization"] == "Bearer mobile-session-token"
         assert captured["timeout"] == 12
 
@@ -78,7 +79,10 @@ def test_mobile_admin_proxy_forwards_only_allowlisted_authenticated_requests(tmp
 
         denied = client.get("/api/v1/mobile/admin/internal/database-dump")
         assert denied.status_code == 404
-        assert captured["url"].endswith("/admin/dashboard")
+        # A denied path must not trigger an upstream request or overwrite the
+        # last successfully forwarded URL.
+        assert captured["url"] == "http://127.0.0.1:8787/api/v1/license-profiles"
+        assert dashboard_url.endswith("/admin/dashboard")
 
 
 def test_mobile_admin_proxy_requires_local_upstream_and_preserves_upstream_errors(tmp_path, monkeypatch):
