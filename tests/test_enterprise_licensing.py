@@ -562,7 +562,8 @@ def test_legacy_enterprise_license_migration_preserves_live_computech_access(tmp
         after = connection.execute(
             """SELECT license_code_hash, document_json, signature, organization_id,
                       max_activations, branch_limit, devices_per_branch,
-                      license_mode, max_devices_total, profile_snapshot_json
+                      license_profile_id, license_mode, max_devices_total,
+                      profile_snapshot_json
                FROM licenses WHERE id = ?""",
             (issued["id"],),
         ).fetchone()

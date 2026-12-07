@@ -168,8 +168,9 @@ def test_desktop_login_opens_admin_workspace_and_logout_returns_to_login(
     assert window.workspace_content.currentWidget() is window.license_page
     window.show_section("lectura")
     assert window.workspace_content.currentWidget() is window.lectura_page
-    assert window.lectura_page.companies_table.rowCount() == 1
-    assert window.lectura_page.list_metric_values["companies"].text() == "1"
+    assert window.lectura_page.companies_table.rowCount() == 2
+    assert window.lectura_page.list_metric_values["companies"].text() == "2"
+    assert window.lectura_page.companies_table.item(1, 0).text() == "Licencia individual"
     window.lectura_page.open_company("license-multi")
     assert window.lectura_page.metric_values["operations"].text() == "1"
     assert window.lectura_page.devices_table.rowCount() == 1

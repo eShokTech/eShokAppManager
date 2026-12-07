@@ -539,7 +539,7 @@ def test_app_manager_admin_can_inspect_lectura_delivery_and_filter_operations(tm
         assert data["conflicts"] == 0
         waiting_row = next(
             item for item in data["licenses"]
-            if item["license_id"] == waiting["license_id"]
+            if item["license_id"] == waiting["id"]
         )
         assert waiting_row["operation_count"] == 0
         assert waiting_row["branch_limit"] == 3
