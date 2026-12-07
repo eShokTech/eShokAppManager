@@ -250,8 +250,20 @@ class AppManagerClient:
         result = self._request("GET", "/api/v1/admin/dashboard", token=token)
         return self._expect_object(result, "resumen administrativo")
 
-    def lectura_overview(self, token: str) -> dict[str, Any]:
-        result = self._request("GET", "/api/v1/lectura/overview", token=token)
+    def lectura_overview(
+        self,
+        token: str,
+        *,
+        license_id: str | None = None,
+    ) -> dict[str, Any]:
+        from urllib.parse import urlencode
+
+        query = f"?{urlencode({'license_id': license_id})}" if license_id else ""
+        result = self._request(
+            "GET",
+            f"/api/v1/lectura/overview{query}",
+            token=token,
+        )
         return self._expect_object(result, "estado de Lectura eShok")
 
     def list_lectura_operations(

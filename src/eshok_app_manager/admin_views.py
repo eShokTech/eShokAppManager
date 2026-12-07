@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QTableWidget,
     QTableWidgetItem,
+    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -289,7 +290,7 @@ class AuditPage(QWidget):
 
 
 class LecturaPage(QWidget):
-    """Live server-side view of operations received and acknowledged by mobile devices."""
+    """Company-first Lectura monitor with isolated diagnostics per multi-branch license."""
 
     def __init__(
         self,
@@ -300,18 +301,22 @@ class LecturaPage(QWidget):
         super().__init__(parent)
         self.client = client
         self.token = token
+        self._overview: dict[str, Any] = {}
+        self._companies: dict[str, dict[str, Any]] = {}
+        self._selected_company: dict[str, Any] | None = None
         self.metric_values: dict[str, QLabel] = {}
+        self.list_metric_values: dict[str, QLabel] = {}
 
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(26, 23, 26, 20)
-        layout.setSpacing(12)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(26, 23, 26, 20)
+        root.setSpacing(14)
 
         heading = QHBoxLayout()
         title_column = QVBoxLayout()
         title = QLabel("Lectura eShok")
         title.setObjectName("pageTitle")
         subtitle = QLabel(
-            "Operaciones recibidas por App Manager y confirmaciones de descarga de cada dispositivo."
+            "Empresas con licencia multisucursal que ya están sincronizando información."
         )
         subtitle.setObjectName("mutedText")
         title_column.addWidget(title)
@@ -322,24 +327,31 @@ class LecturaPage(QWidget):
         self.refresh_button.setObjectName("primaryButton")
         self.refresh_button.clicked.connect(self.refresh)
         heading.addWidget(self.refresh_button)
-        layout.addLayout(heading)
+        root.addLayout(heading)
 
-        metric_grid = QGridLayout()
-        metric_grid.setHorizontalSpacing(10)
-        metric_grid.setVerticalSpacing(10)
-        metric_specs = (
-            ("operations", "OPERACIONES RECIBIDAS", "#6C4AB6"),
-            ("licenses", "EMPRESAS CON ACTIVIDAD", "#3978BD"),
-            ("devices", "DISPOSITIVOS EN LÍNEA", "#29966F"),
-            ("pending", "CAMBIOS POR RECOGER", "#B77A2D"),
-            ("conflicts", "CONFLICTOS DETECTADOS", "#B65E69"),
-        )
-        for index, (key, caption, color) in enumerate(metric_specs):
+        self.page_stack = QStackedWidget()
+        root.addWidget(self.page_stack, 1)
+        self._build_company_list_page()
+        self._build_company_detail_page()
+        self.page_stack.setCurrentWidget(self.company_list_page)
+
+    def _metric_grid(
+        self,
+        specs: tuple[tuple[str, str, str], ...],
+        target: dict[str, QLabel],
+        columns: int,
+    ) -> QWidget:
+        container = QWidget()
+        grid = QGridLayout(container)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setHorizontalSpacing(12)
+        grid.setVerticalSpacing(10)
+        for index, (key, caption, color) in enumerate(specs):
             card = QFrame()
             card.setObjectName("adminMetricCard")
             card_layout = QVBoxLayout(card)
-            card_layout.setContentsMargins(13, 10, 13, 10)
-            card_layout.setSpacing(3)
+            card_layout.setContentsMargins(15, 12, 15, 12)
+            card_layout.setSpacing(4)
             caption_label = QLabel(caption)
             caption_label.setObjectName("metricCaption")
             caption_label.setWordWrap(True)
@@ -348,11 +360,106 @@ class LecturaPage(QWidget):
             value_label.setStyleSheet(f"color: {color};")
             card_layout.addWidget(caption_label)
             card_layout.addWidget(value_label)
-            metric_grid.addWidget(card, 0, index)
-            self.metric_values[key] = value_label
-        layout.addLayout(metric_grid)
+            grid.addWidget(card, index // columns, index % columns)
+            target[key] = value_label
+        return container
 
-        devices_card, devices_layout = _surface_card("Dispositivos y entrega de cambios")
+    def _build_company_list_page(self) -> None:
+        self.company_list_page = QWidget()
+        layout = QVBoxLayout(self.company_list_page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(13)
+
+        layout.addWidget(self._metric_grid(
+            (
+                ("companies", "EMPRESAS MULTISUCURSAL", "#6C4AB6"),
+                ("branches", "SUCURSALES ACTIVAS", "#3978BD"),
+                ("devices", "DISPOSITIVOS AUTORIZADOS", "#29966F"),
+                ("operations", "OPERACIONES RECIBIDAS", "#B77A2D"),
+            ),
+            self.list_metric_values,
+            4,
+        ))
+
+        card, card_layout = _surface_card("Empresas que utilizan Lectura eShok")
+        intro = QLabel(
+            "Solo aparecen licencias activas configuradas para más de una sucursal y con actividad de sincronización."
+        )
+        intro.setObjectName("mutedText")
+        intro.setWordWrap(True)
+        card_layout.addWidget(intro)
+
+        self.companies_table = QTableWidget(0, 6)
+        self.companies_table.setHorizontalHeaderLabels(
+            [
+                "Empresa",
+                "Producto",
+                "Sucursales activas",
+                "Dispositivos",
+                "Operaciones",
+                "Último movimiento",
+            ]
+        )
+        DashboardPage._configure_table(self.companies_table)
+        self.companies_table.setMinimumHeight(250)
+        self.companies_table.itemDoubleClicked.connect(
+            lambda _item: self.open_selected_company()
+        )
+        card_layout.addWidget(self.companies_table, 1)
+
+        actions = QHBoxLayout()
+        self.list_feedback = QLabel("")
+        self.list_feedback.setObjectName("mutedText")
+        self.list_feedback.setWordWrap(True)
+        actions.addWidget(self.list_feedback, 1)
+        self.open_company_button = QPushButton("Abrir empresa")
+        self.open_company_button.setObjectName("primaryButton")
+        self.open_company_button.setEnabled(False)
+        self.open_company_button.clicked.connect(self.open_selected_company)
+        actions.addWidget(self.open_company_button)
+        card_layout.addLayout(actions)
+        self.companies_table.itemSelectionChanged.connect(
+            lambda: self.open_company_button.setEnabled(
+                bool(self.companies_table.selectionModel().selectedRows())
+            )
+        )
+        layout.addWidget(card, 1)
+        self.page_stack.addWidget(self.company_list_page)
+
+    def _build_company_detail_page(self) -> None:
+        self.company_detail_page = QWidget()
+        layout = QVBoxLayout(self.company_detail_page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(12)
+
+        heading = QHBoxLayout()
+        self.back_button = QPushButton("← Empresas")
+        self.back_button.clicked.connect(self.show_company_list)
+        heading.addWidget(self.back_button, alignment=Qt.AlignmentFlag.AlignTop)
+        title_column = QVBoxLayout()
+        self.detail_title = QLabel("Empresa")
+        self.detail_title.setObjectName("pageTitle")
+        self.detail_subtitle = QLabel("")
+        self.detail_subtitle.setObjectName("mutedText")
+        self.detail_subtitle.setWordWrap(True)
+        title_column.addWidget(self.detail_title)
+        title_column.addWidget(self.detail_subtitle)
+        heading.addLayout(title_column, 1)
+        layout.addLayout(heading)
+
+        layout.addWidget(self._metric_grid(
+            (
+                ("operations", "OPERACIONES RECIBIDAS", "#6C4AB6"),
+                ("branches", "SUCURSALES ACTIVAS", "#3978BD"),
+                ("devices", "DISPOSITIVOS EN LÍNEA", "#29966F"),
+                ("pending", "CAMBIOS POR RECOGER", "#B77A2D"),
+                ("conflicts", "CONFLICTOS DETECTADOS", "#B65E69"),
+            ),
+            self.metric_values,
+            5,
+        ))
+
+        devices_card, devices_layout = _surface_card("Sucursales y dispositivos activos")
         self.devices_table = QTableWidget(0, 7)
         self.devices_table.setHorizontalHeaderLabels(
             [
@@ -366,28 +473,31 @@ class LecturaPage(QWidget):
             ]
         )
         DashboardPage._configure_table(self.devices_table)
-        self.devices_table.setMaximumHeight(255)
+        self.devices_table.setMinimumHeight(180)
         devices_layout.addWidget(self.devices_table)
+        self.revoked_history_label = QLabel("")
+        self.revoked_history_label.setObjectName("mutedText")
+        self.revoked_history_label.setWordWrap(True)
+        devices_layout.addWidget(self.revoked_history_label)
         layout.addWidget(devices_card)
 
-        operations_card, operations_layout = _surface_card("Últimas operaciones recibidas")
+        operations_card, operations_layout = _surface_card("Últimas operaciones de esta empresa")
         filters = QHBoxLayout()
-        self.license_filter = QLineEdit()
-        self.license_filter.setPlaceholderText("Filtrar por ID de licencia")
         self.entity_filter = QLineEdit()
-        self.entity_filter.setPlaceholderText("Tipo de entidad, por ejemplo crm.client")
-        self.filter_button = QPushButton("Aplicar filtros")
-        self.filter_button.clicked.connect(self.refresh)
-        filters.addWidget(self.license_filter, 1)
+        self.entity_filter.setPlaceholderText(
+            "Filtrar por entidad, por ejemplo crm.client o catalog.product"
+        )
+        self.filter_button = QPushButton("Aplicar filtro")
+        self.filter_button.clicked.connect(self.refresh_company_detail)
+        self.entity_filter.returnPressed.connect(self.refresh_company_detail)
         filters.addWidget(self.entity_filter, 1)
         filters.addWidget(self.filter_button)
         operations_layout.addLayout(filters)
-        self.operations_table = QTableWidget(0, 8)
+        self.operations_table = QTableWidget(0, 7)
         self.operations_table.setHorizontalHeaderLabels(
             [
                 "Secuencia",
                 "Fecha",
-                "Empresa",
                 "Sucursal",
                 "Dispositivo",
                 "Entidad",
@@ -397,44 +507,182 @@ class LecturaPage(QWidget):
         )
         DashboardPage._configure_table(self.operations_table)
         operations_layout.addWidget(self.operations_table, 1)
+        self.detail_feedback = QLabel("")
+        self.detail_feedback.setObjectName("mutedText")
+        self.detail_feedback.setWordWrap(True)
+        operations_layout.addWidget(self.detail_feedback)
         layout.addWidget(operations_card, 1)
+        self.page_stack.addWidget(self.company_detail_page)
 
-        self.feedback_label = QLabel("")
-        self.feedback_label.setObjectName("errorText")
-        self.feedback_label.setWordWrap(True)
-        layout.addWidget(self.feedback_label)
+    @staticmethod
+    def _is_multi_branch_company(item: dict[str, Any]) -> bool:
+        try:
+            branch_limit = int(item.get("branch_limit", 1))
+            active_devices = int(item.get("active_devices", 0))
+        except (TypeError, ValueError):
+            return False
+        return (
+            branch_limit > 1
+            and active_devices > 0
+            and item.get("license_status", "active") == "active"
+            and not item.get("revoked_at")
+        )
 
     def refresh(self) -> None:
         self.refresh_button.setEnabled(False)
-        self.filter_button.setEnabled(False)
+        self.open_company_button.setEnabled(False)
         try:
             overview = self.client.lectura_overview(self.token)
+        except APIError as exc:
+            self.list_feedback.setText(str(exc))
+            self.refresh_button.setEnabled(True)
+            return
+
+        self._overview = overview
+        licenses = [
+            item for item in overview.get("licenses", [])
+            if isinstance(item, dict) and self._is_multi_branch_company(item)
+        ]
+        self._companies = {
+            str(item.get("license_id")): item
+            for item in licenses
+            if item.get("license_id")
+        }
+        self.companies_table.setRowCount(len(licenses))
+        for row, company in enumerate(licenses):
+            active_branches = int(company.get("active_branches", 0) or 0)
+            branch_limit = int(company.get("branch_limit", 1) or 1)
+            values = (
+                str(company.get("subject") or "Empresa sin nombre"),
+                str(company.get("product_name") or company.get("product_code") or "eShokFix"),
+                f"{active_branches} / {branch_limit}",
+                str(company.get("active_devices", 0)),
+                str(company.get("operation_count", 0)),
+                _format_datetime(company.get("last_operation_at")),
+            )
+            for column, value in enumerate(values):
+                item = QTableWidgetItem(value)
+                if column == 0:
+                    item.setToolTip(
+                        f"Licencia: {company.get('license_id', '—')}\n"
+                        f"Empresa: {company.get('organization_id', '—')}"
+                    )
+                self.companies_table.setItem(row, column, item)
+            self.companies_table.item(row, 0).setData(
+                Qt.ItemDataRole.UserRole,
+                str(company.get("license_id")),
+            )
+
+        self.list_metric_values["companies"].setText(str(len(licenses)))
+        self.list_metric_values["branches"].setText(
+            str(sum(int(item.get("active_branches", 0) or 0) for item in licenses))
+        )
+        self.list_metric_values["devices"].setText(
+            str(sum(int(item.get("active_devices", 0) or 0) for item in licenses))
+        )
+        self.list_metric_values["operations"].setText(
+            str(sum(int(item.get("operation_count", 0) or 0) for item in licenses))
+        )
+        if not licenses:
+            self.list_feedback.setText(
+                "Todavía no hay empresas multisucursal activas con operaciones de Lectura. "
+                "Las licencias de una sola sucursal no aparecen en este monitor."
+            )
+        else:
+            self.list_feedback.setText(
+                f"{len(licenses)} empresa(s) multisucursal con actividad. "
+                "Abre una empresa para consultar su estado y diagnóstico independiente."
+            )
+
+        if self._selected_company is not None:
+            selected_id = str(self._selected_company.get("license_id") or "")
+            refreshed = self._companies.get(selected_id)
+            if refreshed is not None:
+                self._selected_company = refreshed
+                self.refresh_company_detail()
+            else:
+                self.show_company_list()
+
+        self.refresh_button.setEnabled(True)
+
+    def open_selected_company(self) -> None:
+        rows = self.companies_table.selectionModel().selectedRows()
+        if not rows:
+            return
+        item = self.companies_table.item(rows[0].row(), 0)
+        license_id = item.data(Qt.ItemDataRole.UserRole) if item else None
+        if license_id:
+            self.open_company(str(license_id))
+
+    def open_company(self, license_id: str) -> None:
+        company = self._companies.get(license_id)
+        if company is None:
+            return
+        self._selected_company = company
+        self.entity_filter.clear()
+        self.page_stack.setCurrentWidget(self.company_detail_page)
+        self.refresh_company_detail()
+
+    def show_company_list(self) -> None:
+        self._selected_company = None
+        self.page_stack.setCurrentWidget(self.company_list_page)
+
+    def refresh_company_detail(self) -> None:
+        company = self._selected_company
+        if company is None:
+            return
+        self.filter_button.setEnabled(False)
+        try:
+            overview = self.client.lectura_overview(
+                self.token,
+                license_id=str(company["license_id"]),
+            )
             operations = self.client.list_lectura_operations(
                 self.token,
-                limit=150,
-                license_id=self.license_filter.text().strip() or None,
+                limit=200,
+                license_id=str(company["license_id"]),
                 entity_type=self.entity_filter.text().strip() or None,
             )
         except APIError as exc:
-            self.feedback_label.setText(str(exc))
-            self.refresh_button.setEnabled(True)
+            self.detail_feedback.setText(str(exc))
             self.filter_button.setEnabled(True)
             return
 
-        devices = overview.get("devices", [])
-        pending_total = sum(int(item.get("pending_changes", 0)) for item in devices)
-        online_total = sum(
-            1 for item in devices if item.get("connection_state") == "online"
+        devices = [
+            item for item in overview.get("devices", [])
+            if item.get("license_id") == company.get("license_id")
+        ]
+        active_devices = [
+            item for item in devices
+            if not item.get("revoked_at") and item.get("branch_status") == "active"
+        ]
+        historical_devices = [
+            item for item in devices
+            if item.get("revoked_at") or item.get("branch_status") != "active"
+        ]
+        self.detail_title.setText(str(company.get("subject") or "Empresa"))
+        self.detail_subtitle.setText(
+            f"{company.get('product_name') or 'eShokFix'} · "
+            f"Licencia {company.get('license_id')} · "
+            f"Identidad de empresa {company.get('organization_id') or '—'}"
         )
-        self.metric_values["operations"].setText(str(overview.get("total_operations", 0)))
-        self.metric_values["licenses"].setText(str(overview.get("active_licenses", 0)))
+
+        pending_total = sum(int(item.get("pending_changes", 0) or 0) for item in active_devices)
+        online_total = sum(
+            1 for item in active_devices if item.get("connection_state") == "online"
+        )
+        self.metric_values["operations"].setText(str(company.get("operation_count", 0)))
+        self.metric_values["branches"].setText(
+            f"{company.get('active_branches', 0)} / {company.get('branch_limit', 1)}"
+        )
         self.metric_values["devices"].setText(str(online_total))
         self.metric_values["pending"].setText(str(pending_total))
-        self.metric_values["conflicts"].setText(str(overview.get("conflicts", 0)))
+        self.metric_values["conflicts"].setText(
+            str(overview.get("conflicts", 0))
+        )
 
-        self.devices_table.setRowCount(len(devices))
-        for row, device in enumerate(devices):
-            state = str(device.get("connection_state", "idle")).upper()
+        self.devices_table.setRowCount(len(active_devices))
+        for row, device in enumerate(active_devices):
             cursor = (
                 f"{device.get('acknowledged_cursor', 0)} / "
                 f"{device.get('server_cursor', 0)}"
@@ -442,11 +690,7 @@ class LecturaPage(QWidget):
             values = (
                 str(device.get("branch_name") or "—"),
                 str(device.get("device_label") or device.get("device_id") or "—"),
-                {
-                    "ONLINE": "EN LÍNEA",
-                    "REVOKED": "REVOCADO",
-                    "DISABLED": "SUCURSAL INACTIVA",
-                }.get(state, "SIN ACTIVIDAD"),
+                "EN LÍNEA" if device.get("connection_state") == "online" else "SIN ACTIVIDAD",
                 _format_datetime(device.get("last_push_at")),
                 _format_datetime(device.get("last_pull_at")),
                 cursor,
@@ -458,13 +702,18 @@ class LecturaPage(QWidget):
                     item.setToolTip(value)
                 self.devices_table.setItem(row, column, item)
 
+        self.revoked_history_label.setText(
+            f"Historial: {len(historical_devices)} dispositivo(s) revocado(s) o pertenecientes "
+            "a sucursales deshabilitadas. Se conservan para auditoría, pero no aparecen "
+            "como dispositivos activos ni se contabilizan en pendientes."
+        )
+
         self.operations_table.setRowCount(len(operations))
         for row, operation in enumerate(operations):
             conflict = operation.get("conflict_with_sequence")
             values = (
                 str(operation.get("sequence", "—")),
                 _format_datetime(operation.get("created_at")),
-                str(operation.get("subject") or operation.get("license_id") or "—"),
                 str(operation.get("branch_name") or "—"),
                 str(operation.get("device_label") or "—"),
                 f"{operation.get('entity_type', '—')} · {operation.get('entity_id', '—')}",
@@ -473,24 +722,17 @@ class LecturaPage(QWidget):
             )
             for column, value in enumerate(values):
                 item = QTableWidgetItem(value)
-                if column in {2, 4, 5}:
+                if column in {2, 3, 4}:
                     item.setToolTip(value)
                 self.operations_table.setItem(row, column, item)
 
-        last_operation = _format_datetime(overview.get("last_operation_at"))
-        if int(overview.get("total_operations", 0)) == 0:
-            self.feedback_label.setText(
-                "Lectura está listo, pero todavía no ha recibido operaciones de ningún móvil. "
-                "Revisa que el gateway HTTPS en el servidor sea el que aparece en las invitaciones."
-            )
-        else:
-            self.feedback_label.setText(
-                f"Última operación recibida: {last_operation} · "
-                f"Cursor global: {overview.get('server_cursor', 0)} · "
-                f"Actualizado: {_format_datetime(overview.get('server_time'))}"
-            )
-        self.refresh_button.setEnabled(True)
+        self.detail_feedback.setText(
+            f"Cursor global de la empresa: {company.get('server_cursor', 0)} · "
+            f"Actualizado: {_format_datetime(overview.get('server_time'))} · "
+            f"Operaciones mostradas: {len(operations)}"
+        )
         self.filter_button.setEnabled(True)
+
 
 
 class _TailscaleSetupWorker(QThread):

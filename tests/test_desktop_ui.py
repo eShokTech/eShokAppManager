@@ -70,18 +70,63 @@ def test_desktop_login_opens_admin_workspace_and_logout_returns_to_login(
             "conflicts": 0,
             "last_operation_at": "2026-12-05T19:00:00+00:00",
             "server_time": "2026-12-05T19:00:01+00:00",
-            "licenses": [],
+            "licenses": [
+                {
+                    "license_id": "license-multi",
+                    "organization_id": "organization-computech",
+                    "subject": "Computech",
+                    "product_name": "eShokFix",
+                    "branch_limit": 4,
+                    "devices_per_branch": 3,
+                    "active_branches": 2,
+                    "active_devices": 2,
+                    "operation_count": 1,
+                    "server_cursor": 1,
+                    "last_operation_at": "2026-12-05T19:00:00+00:00",
+                    "license_status": "active",
+                    "revoked_at": None,
+                },
+                {
+                    "license_id": "license-single",
+                    "organization_id": "organization-single",
+                    "subject": "Licencia individual",
+                    "product_name": "eShokFix",
+                    "branch_limit": 1,
+                    "devices_per_branch": 1,
+                    "active_branches": 1,
+                    "active_devices": 1,
+                    "operation_count": 1,
+                    "server_cursor": 1,
+                    "last_operation_at": "2026-12-05T19:00:00+00:00",
+                    "license_status": "active",
+                    "revoked_at": None,
+                },
+            ],
             "devices": [
                 {
                     "device_id": "device-1",
+                    "license_id": "license-multi",
                     "device_label": "Principal",
                     "branch_name": "Principal",
+                    "branch_status": "active",
                     "connection_state": "online",
                     "acknowledged_cursor": 1,
                     "server_cursor": 1,
                     "pending_changes": 0,
                     "last_push_at": "2026-12-05T19:00:00+00:00",
                     "last_pull_at": "2026-12-05T19:00:01+00:00",
+                },
+                {
+                    "device_id": "device-revoked",
+                    "license_id": "license-multi",
+                    "device_label": "Teléfono retirado",
+                    "branch_name": "Principal",
+                    "branch_status": "active",
+                    "revoked_at": "2026-12-05T19:00:00+00:00",
+                    "connection_state": "revoked",
+                    "acknowledged_cursor": 0,
+                    "server_cursor": 1,
+                    "pending_changes": 1,
                 },
             ],
         }
@@ -122,9 +167,13 @@ def test_desktop_login_opens_admin_workspace_and_logout_returns_to_login(
     assert window.workspace_content.currentWidget() is window.license_page
     window.show_section("lectura")
     assert window.workspace_content.currentWidget() is window.lectura_page
+    assert window.lectura_page.companies_table.rowCount() == 1
+    assert window.lectura_page.list_metric_values["companies"].text() == "1"
+    window.lectura_page.open_company("license-multi")
     assert window.lectura_page.metric_values["operations"].text() == "1"
     assert window.lectura_page.devices_table.rowCount() == 1
     assert window.lectura_page.operations_table.rowCount() == 1
+    assert "1 dispositivo(s) revocado(s)" in window.lectura_page.revoked_history_label.text()
     window.show_section("events")
     assert window.workspace_content.currentWidget() is window.audit_page
     window.show_section("settings")
@@ -429,3 +478,60 @@ def test_enterprise_license_form_requires_the_phone_device_id(
         assert "ID EQ" in page.feedback_label.text()
     finally:
         page.close()
+
+
+def test_lectura_company_list_excludes_single_branch_and_revoked_licenses(
+    qapp: QApplication,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+) -> None:
+    window = create_window(monkeypatch, tmp_path)
+    page = window.lectura_page
+    assert page is not None
+    page.client.lectura_overview = Mock(return_value={
+        "total_operations": 8,
+        "server_cursor": 8,
+        "active_licenses": 3,
+        "conflicts": 0,
+        "last_operation_at": "2026-12-07T12:00:00+00:00",
+        "server_time": "2026-12-07T12:00:01+00:00",
+        "licenses": [
+            {
+                "license_id": "multi-active",
+                "organization_id": "org-a",
+                "subject": "Computech",
+                "branch_limit": 4,
+                "active_branches": 2,
+                "active_devices": 3,
+                "operation_count": 8,
+                "license_status": "active",
+            },
+            {
+                "license_id": "single",
+                "organization_id": "org-b",
+                "subject": "Licencia individual",
+                "branch_limit": 1,
+                "active_branches": 1,
+                "active_devices": 1,
+                "operation_count": 2,
+                "license_status": "active",
+            },
+            {
+                "license_id": "revoked",
+                "organization_id": "org-c",
+                "subject": "Empresa revocada",
+                "branch_limit": 4,
+                "active_branches": 0,
+                "active_devices": 0,
+                "operation_count": 4,
+                "license_status": "revoked",
+                "revoked_at": "2026-12-07T11:00:00+00:00",
+            },
+        ],
+        "devices": [],
+    })
+    page.refresh()
+    assert page.companies_table.rowCount() == 1
+    assert page.companies_table.item(0, 0).text() == "Computech"
+    assert page.list_metric_values["companies"].text() == "1"
+    window.close()

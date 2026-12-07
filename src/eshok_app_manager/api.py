@@ -1113,6 +1113,7 @@ def create_app(
 
     @app.get("/api/v1/lectura/overview")
     def lectura_overview(
+        license_id: str | None = Query(default=None, max_length=64),
         account: dict[str, Any] = Depends(administrator),  # noqa: B008
     ) -> dict[str, Any]:
         now = utc_now()
@@ -1129,8 +1130,16 @@ def create_app(
             licenses = connection.execute(
                 """SELECT
                        l.id AS license_id,
+                       l.organization_id,
                        l.subject,
                        l.expires_at,
+                       l.not_before,
+                       l.revoked_at,
+                       l.branch_limit,
+                       l.devices_per_branch,
+                       p.code AS product_code,
+                       p.name AS product_name,
+                       p.status AS product_status,
                        COALESCE(o.operation_count, 0) AS operation_count,
                        COALESCE(o.server_cursor, 0) AS server_cursor,
                        o.last_operation_at,
@@ -1141,6 +1150,7 @@ def create_app(
                         WHERE d.license_id = l.id AND d.revoked_at IS NULL
                           AND b.status = 'active') AS active_devices
                    FROM licenses l
+                   JOIN products p ON p.id = l.product_id
                    LEFT JOIN (
                        SELECT license_id, COUNT(*) AS operation_count,
                               MAX(sequence) AS server_cursor,
@@ -1149,40 +1159,58 @@ def create_app(
                    ) o ON o.license_id = l.id
                    WHERE COALESCE(o.operation_count, 0) > 0
                    ORDER BY o.last_operation_at DESC
-                   LIMIT 100"""
+                   LIMIT 500"""
             ).fetchall()
-            devices = connection.execute(
-                """SELECT
-                       d.id AS device_id,
-                       d.license_id,
-                       l.subject,
-                       d.branch_id,
-                       b.name AS branch_name,
-                       b.role AS branch_role,
-                       b.status AS branch_status,
-                       d.device_label,
-                       d.revoked_at,
-                       d.last_validated_at,
-                       COALESCE(c.acknowledged_sequence, 0) AS acknowledged_cursor,
-                       c.last_push_at,
-                       c.last_pull_at,
-                       COALESCE((SELECT MAX(o.sequence) FROM lectura_operations o
-                                 WHERE o.license_id = d.license_id), 0) AS server_cursor,
-                       (SELECT COUNT(*) FROM lectura_operations o
-                        WHERE o.license_id = d.license_id
-                          AND o.sequence > COALESCE(c.acknowledged_sequence, 0)
-                          AND o.device_id <> d.id) AS pending_changes
-                   FROM license_devices d
-                   JOIN licenses l ON l.id = d.license_id
-                   JOIN license_branches b ON b.id = d.branch_id
-                   LEFT JOIN lectura_device_cursors c
-                     ON c.license_id = d.license_id AND c.device_id = d.id
-                   ORDER BY COALESCE(c.last_pull_at, c.last_push_at, d.last_validated_at) DESC
-                   LIMIT 300"""
-            ).fetchall()
+            if license_id:
+                devices = connection.execute(
+                    """SELECT
+                           d.id AS device_id,
+                           d.license_id,
+                           l.subject,
+                           d.branch_id,
+                           b.name AS branch_name,
+                           b.role AS branch_role,
+                           b.status AS branch_status,
+                           d.device_label,
+                           d.revoked_at,
+                           d.last_validated_at,
+                           COALESCE(c.acknowledged_sequence, 0) AS acknowledged_cursor,
+                           c.last_push_at,
+                           c.last_pull_at,
+                           COALESCE((SELECT MAX(o.sequence) FROM lectura_operations o
+                                     WHERE o.license_id = d.license_id), 0) AS server_cursor,
+                           (SELECT COUNT(*) FROM lectura_operations o
+                            WHERE o.license_id = d.license_id
+                              AND o.sequence > COALESCE(c.acknowledged_sequence, 0)
+                              AND o.device_id <> d.id) AS pending_changes
+                       FROM license_devices d
+                       JOIN licenses l ON l.id = d.license_id
+                       JOIN license_branches b ON b.id = d.branch_id
+                       LEFT JOIN lectura_device_cursors c
+                         ON c.license_id = d.license_id AND c.device_id = d.id
+                       WHERE d.license_id = ?
+                       ORDER BY COALESCE(c.last_pull_at, c.last_push_at, d.last_validated_at) DESC
+                       LIMIT 10000""",
+                    (license_id,),
+                ).fetchall()
+            else:
+                # The company list does not need a global device roster.
+                # Fetch device rows only after an administrator opens one company.
+                devices = []
             last_operation = connection.execute(
                 "SELECT MAX(created_at) FROM lectura_operations"
             ).fetchone()[0]
+
+        license_rows = []
+        for row in licenses:
+            value = dict(row)
+            value["license_status"] = app.state.license_authority._status(
+                value,
+                str(value.get("product_status") or "active"),
+                iso_datetime(now),
+            )
+            license_rows.append(value)
+
         device_rows = []
         for row in devices:
             value = dict(row)
@@ -1215,7 +1243,7 @@ def create_app(
             "active_licenses": int(totals["active_licenses"] or 0),
             "conflicts": int(totals["conflicts"] or 0),
             "last_operation_at": last_operation,
-            "licenses": [dict(row) for row in licenses],
+            "licenses": license_rows,
             "devices": device_rows,
             "server_time": iso_datetime(now),
         }
