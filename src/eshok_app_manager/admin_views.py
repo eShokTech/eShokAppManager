@@ -316,7 +316,7 @@ class LecturaPage(QWidget):
         title = QLabel("Lectura eShok")
         title.setObjectName("pageTitle")
         subtitle = QLabel(
-            "Empresas con licencia multisucursal que ya están sincronizando información."
+            "Supervisa licencias, sucursales, dispositivos y operaciones, incluso antes del primer envío."
         )
         subtitle.setObjectName("mutedText")
         title_column.addWidget(title)
@@ -381,15 +381,15 @@ class LecturaPage(QWidget):
             4,
         ))
 
-        card, card_layout = _surface_card("Empresas que utilizan Lectura eShok")
+        card, card_layout = _surface_card("Licencias y actividad de Lectura eShok")
         intro = QLabel(
-            "Solo aparecen licencias activas configuradas para más de una sucursal y con actividad de sincronización."
+            "Todas las licencias activas aparecen aquí, incluso si todavía no han enviado su primera operación."
         )
         intro.setObjectName("mutedText")
         intro.setWordWrap(True)
         card_layout.addWidget(intro)
 
-        self.companies_table = QTableWidget(0, 6)
+        self.companies_table = QTableWidget(0, 7)
         self.companies_table.setHorizontalHeaderLabels(
             [
                 "Empresa",
@@ -397,6 +397,7 @@ class LecturaPage(QWidget):
                 "Sucursales activas",
                 "Dispositivos",
                 "Operaciones",
+                "Estado de Lectura",
                 "Último movimiento",
             ]
         )
@@ -515,18 +516,34 @@ class LecturaPage(QWidget):
         self.page_stack.addWidget(self.company_detail_page)
 
     @staticmethod
-    def _is_multi_branch_company(item: dict[str, Any]) -> bool:
-        try:
-            branch_limit = int(item.get("branch_limit", 1))
-            active_devices = int(item.get("active_devices", 0))
-        except (TypeError, ValueError):
-            return False
+    def _is_active_license(item: dict[str, Any]) -> bool:
         return (
-            branch_limit > 1
-            and active_devices > 0
-            and item.get("license_status", "active") == "active"
+            item.get("license_status", "active") == "active"
             and not item.get("revoked_at")
         )
+
+    @staticmethod
+    def _license_sync_status(
+        company: dict[str, Any],
+        devices: list[dict[str, Any]],
+    ) -> str:
+        active_devices = int(company.get("active_devices", 0) or 0)
+        operation_count = int(company.get("operation_count", 0) or 0)
+        if active_devices <= 0:
+            return "SIN DISPOSITIVOS"
+        if operation_count <= 0:
+            return "SIN OPERACIONES"
+
+        license_id = str(company.get("license_id") or "")
+        recent_devices = [
+            device for device in devices
+            if str(device.get("license_id") or "") == license_id
+            and not device.get("revoked_at")
+            and device.get("branch_status") == "active"
+        ]
+        if any(device.get("connection_state") == "online" for device in recent_devices):
+            return "ACTIVIDAD RECIENTE"
+        return "CON HISTORIAL"
 
     def refresh(self) -> None:
         self.refresh_button.setEnabled(False)
@@ -541,7 +558,7 @@ class LecturaPage(QWidget):
         self._overview = overview
         licenses = [
             item for item in overview.get("licenses", [])
-            if isinstance(item, dict) and self._is_multi_branch_company(item)
+            if isinstance(item, dict) and self._is_active_license(item)
         ]
         self._companies = {
             str(item.get("license_id")): item
@@ -552,12 +569,20 @@ class LecturaPage(QWidget):
         for row, company in enumerate(licenses):
             active_branches = int(company.get("active_branches", 0) or 0)
             branch_limit = int(company.get("branch_limit", 1) or 1)
+            sync_status = self._license_sync_status(
+                company,
+                [
+                    device for device in overview.get("devices", [])
+                    if isinstance(device, dict)
+                ],
+            )
             values = (
                 str(company.get("subject") or "Empresa sin nombre"),
                 str(company.get("product_name") or company.get("product_code") or "eShokFix"),
                 f"{active_branches} / {branch_limit}",
                 str(company.get("active_devices", 0)),
                 str(company.get("operation_count", 0)),
+                sync_status,
                 _format_datetime(company.get("last_operation_at")),
             )
             for column, value in enumerate(values):
@@ -567,6 +592,13 @@ class LecturaPage(QWidget):
                         f"Licencia: {company.get('license_id', '—')}\n"
                         f"Empresa: {company.get('organization_id', '—')}"
                     )
+                elif column == 5:
+                    item.setToolTip({
+                        "SIN DISPOSITIVOS": "La licencia está activa, pero no tiene dispositivos autorizados en sucursales activas.",
+                        "SIN OPERACIONES": "Hay dispositivos autorizados, pero App Manager todavía no ha recibido operaciones de Lectura.",
+                        "ACTIVIDAD RECIENTE": "Al menos un dispositivo registró actividad en los últimos 90 segundos.",
+                        "CON HISTORIAL": "La empresa ya tiene operaciones registradas, pero ningún dispositivo reportó actividad en los últimos 90 segundos.",
+                    }.get(sync_status, sync_status))
                 self.companies_table.setItem(row, column, item)
             self.companies_table.item(row, 0).setData(
                 Qt.ItemDataRole.UserRole,
@@ -581,17 +613,24 @@ class LecturaPage(QWidget):
             str(sum(int(item.get("active_devices", 0) or 0) for item in licenses))
         )
         self.list_metric_values["operations"].setText(
-            str(sum(int(item.get("operation_count", 0) or 0) for item in licenses))
+            str(overview.get("total_operations", 0))
+        )
+        waiting_first_operation = sum(
+            1 for item in licenses
+            if int(item.get("active_devices", 0) or 0) > 0
+            and int(item.get("operation_count", 0) or 0) == 0
         )
         if not licenses:
             self.list_feedback.setText(
-                "Todavía no hay empresas multisucursal activas con operaciones de Lectura. "
-                "Las licencias de una sola sucursal no aparecen en este monitor."
+                "La consulta al servidor fue correcta, pero no hay licencias activas para mostrar. "
+                "Revisa el apartado Licencias."
             )
         else:
             self.list_feedback.setText(
-                f"{len(licenses)} empresa(s) multisucursal con actividad. "
-                "Abre una empresa para consultar su estado y diagnóstico independiente."
+                f"Consulta correcta · {len(licenses)} licencia(s) activa(s) · "
+                f"{overview.get('total_operations', 0)} operación(es) registradas · "
+                f"{waiting_first_operation} esperando su primera operación · "
+                f"Servidor: {_format_datetime(overview.get('server_time'))}"
             )
 
         if self._selected_company is not None:

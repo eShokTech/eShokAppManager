@@ -1160,8 +1160,7 @@ def create_app(
                                   AS conflict_count
                        FROM lectura_operations GROUP BY license_id
                    ) o ON o.license_id = l.id
-                   WHERE COALESCE(o.operation_count, 0) > 0
-                   ORDER BY o.last_operation_at DESC
+                    ORDER BY o.last_operation_at DESC
                    LIMIT 500"""
             ).fetchall()
             device_limit = 10000 if license_id else 300

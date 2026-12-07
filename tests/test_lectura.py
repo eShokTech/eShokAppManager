@@ -473,6 +473,10 @@ def test_app_manager_admin_can_inspect_lectura_delivery_and_filter_operations(tm
         "eshokfix", "Computech", 1, ["use"], None, None, "owner",
         branch_limit=1, devices_per_branch=1,
     )
+    waiting = authority.issue_license(
+        "eshokfix", "Sucursal todavía sin sincronizar", 1, ["use"], None, None, "owner",
+        branch_limit=3, devices_per_branch=2,
+    )
 
     with TestClient(create_public_license_app(settings, key_store=key_store)) as gateway:
         primary, _ = _activate_pair_single_branch(gateway, issued["license_key"])
@@ -508,6 +512,12 @@ def test_app_manager_admin_can_inspect_lectura_delivery_and_filter_operations(tm
         assert data["server_cursor"] == pushed.json()["sequence"]
         assert data["active_licenses"] == 1
         assert data["conflicts"] == 0
+        waiting_row = next(
+            item for item in data["licenses"]
+            if item["license_id"] == waiting["license_id"]
+        )
+        assert waiting_row["operation_count"] == 0
+        assert waiting_row["branch_limit"] == 3
         assert len(data["devices"]) == 1
         assert data["devices"][0]["device_label"] == "Principal"
 

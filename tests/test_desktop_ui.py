@@ -481,7 +481,7 @@ def test_enterprise_license_form_requires_the_phone_device_id(
         page.close()
 
 
-def test_lectura_company_list_excludes_single_branch_and_revoked_licenses(
+def test_lectura_monitor_shows_active_licenses_before_first_sync_and_single_branch(
     qapp: QApplication,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path,
@@ -489,8 +489,8 @@ def test_lectura_company_list_excludes_single_branch_and_revoked_licenses(
     window = create_window(monkeypatch, tmp_path)
     page = LecturaPage(window.client, "session-token")
     page.client.lectura_overview = Mock(return_value={
-        "total_operations": 8,
-        "server_cursor": 8,
+        "total_operations": 14,
+        "server_cursor": 14,
         "active_licenses": 3,
         "conflicts": 0,
         "last_operation_at": "2026-12-07T12:00:00+00:00",
@@ -517,8 +517,28 @@ def test_lectura_company_list_excludes_single_branch_and_revoked_licenses(
                 "license_status": "active",
             },
             {
-                "license_id": "revoked",
+                "license_id": "waiting",
                 "organization_id": "org-c",
+                "subject": "Sucursal sin primer envío",
+                "branch_limit": 4,
+                "active_branches": 2,
+                "active_devices": 2,
+                "operation_count": 0,
+                "license_status": "active",
+            },
+            {
+                "license_id": "empty",
+                "organization_id": "org-d",
+                "subject": "Empresa sin dispositivos",
+                "branch_limit": 2,
+                "active_branches": 1,
+                "active_devices": 0,
+                "operation_count": 0,
+                "license_status": "active",
+            },
+            {
+                "license_id": "revoked",
+                "organization_id": "org-e",
                 "subject": "Empresa revocada",
                 "branch_limit": 4,
                 "active_branches": 0,
@@ -528,10 +548,48 @@ def test_lectura_company_list_excludes_single_branch_and_revoked_licenses(
                 "revoked_at": "2026-12-07T11:00:00+00:00",
             },
         ],
-        "devices": [],
+        "devices": [
+            {
+                "license_id": "multi-active",
+                "device_id": "device-a",
+                "branch_status": "active",
+                "connection_state": "online",
+            },
+            {
+                "license_id": "single",
+                "device_id": "device-b",
+                "branch_status": "active",
+                "connection_state": "idle",
+            },
+            {
+                "license_id": "waiting",
+                "device_id": "device-c",
+                "branch_status": "active",
+                "connection_state": "idle",
+            },
+        ],
     })
-    page.refresh()
-    assert page.companies_table.rowCount() == 1
-    assert page.companies_table.item(0, 0).text() == "Computech"
-    assert page.list_metric_values["companies"].text() == "1"
-    window.close()
+    try:
+        page.refresh()
+        assert page.companies_table.rowCount() == 4
+        assert [
+            page.companies_table.item(row, 0).text()
+            for row in range(page.companies_table.rowCount())
+        ] == [
+            "Computech",
+            "Licencia individual",
+            "Sucursal sin primer envío",
+            "Empresa sin dispositivos",
+        ]
+        assert page.companies_table.item(0, 5).text() == "ACTIVIDAD RECIENTE"
+        assert page.companies_table.item(1, 5).text() == "CON HISTORIAL"
+        assert page.companies_table.item(2, 5).text() == "SIN OPERACIONES"
+        assert page.companies_table.item(3, 5).text() == "SIN DISPOSITIVOS"
+        assert page.list_metric_values["companies"].text() == "4"
+        assert page.list_metric_values["branches"].text() == "6"
+        assert page.list_metric_values["devices"].text() == "6"
+        assert page.list_metric_values["operations"].text() == "14"
+        assert "esperando su primera operación" in page.list_feedback.text()
+    finally:
+        window.close()
+
