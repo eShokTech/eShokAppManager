@@ -1143,6 +1143,7 @@ def create_app(
                        COALESCE(o.operation_count, 0) AS operation_count,
                        COALESCE(o.server_cursor, 0) AS server_cursor,
                        o.last_operation_at,
+                       COALESCE(o.conflict_count, 0) AS conflict_count,
                        (SELECT COUNT(*) FROM license_branches b
                         WHERE b.license_id = l.id AND b.status = 'active') AS active_branches,
                        (SELECT COUNT(*) FROM license_devices d
@@ -1154,7 +1155,9 @@ def create_app(
                    LEFT JOIN (
                        SELECT license_id, COUNT(*) AS operation_count,
                               MAX(sequence) AS server_cursor,
-                              MAX(created_at) AS last_operation_at
+                              MAX(created_at) AS last_operation_at,
+                              SUM(CASE WHEN conflict_with_sequence IS NOT NULL THEN 1 ELSE 0 END)
+                                  AS conflict_count
                        FROM lectura_operations GROUP BY license_id
                    ) o ON o.license_id = l.id
                    WHERE COALESCE(o.operation_count, 0) > 0

@@ -678,7 +678,7 @@ class LecturaPage(QWidget):
         self.metric_values["devices"].setText(str(online_total))
         self.metric_values["pending"].setText(str(pending_total))
         self.metric_values["conflicts"].setText(
-            str(overview.get("conflicts", 0))
+            str(company.get("conflict_count", 0))
         )
 
         self.devices_table.setRowCount(len(active_devices))
