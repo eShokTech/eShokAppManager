@@ -83,6 +83,8 @@ class LicenseManagerPage(QWidget):
         self.token = token
         self.on_back = on_back
         self.products: list[dict[str, Any]] = []
+        self.profiles: list[dict[str, Any]] = []
+        self.selected_profile_id: str | None = None
         self.licenses: list[dict[str, Any]] = []
         self.license_offset = 0
         self.more_licenses_available = False
@@ -114,6 +116,7 @@ class LicenseManagerPage(QWidget):
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
         )
         self.tabs.addTab(self._build_licenses_tab(), "Licencias")
+        self.tabs.addTab(self._build_profiles_tab(), "Perfiles")
         self.tabs.addTab(self._build_products_tab(), "Productos")
         layout.addWidget(self.tabs, 1)
 
@@ -360,6 +363,11 @@ class LicenseManagerPage(QWidget):
         self.issue_activations_input.setValue(1)
         self.issue_permissions_input = QLineEdit("use,updates")
         self.issue_permissions_input.setPlaceholderText("use,updates")
+        self.issue_profile_label = QLabel("Perfil de licencia")
+        self.issue_profile_input = QComboBox()
+        self.issue_profile_input.currentIndexChanged.connect(
+            self.apply_selected_issue_profile
+        )
         self.issue_sale_note_input = QTextEdit()
         self.issue_sale_note_input.setPlaceholderText(
             "Nota de venta: forma de pago, folio, referencia o acuerdo (opcional)"
@@ -400,11 +408,13 @@ class LicenseManagerPage(QWidget):
         issue_grid.addWidget(self.issue_branch_limit_input, 3, 1)
         issue_grid.addWidget(self.issue_devices_per_branch_label, 2, 2)
         issue_grid.addWidget(self.issue_devices_per_branch_input, 3, 2)
-        issue_grid.addWidget(QLabel("Permisos"), 4, 0)
-        issue_grid.addWidget(self.issue_permissions_input, 5, 0, 1, 2)
+        issue_grid.addWidget(self.issue_profile_label, 4, 0)
+        issue_grid.addWidget(self.issue_profile_input, 5, 0, 1, 2)
         issue_grid.addWidget(self.issue_no_expiry_input, 4, 2)
-        issue_grid.addWidget(QLabel("Válida hasta"), 6, 0)
-        issue_grid.addWidget(self.issue_expiry_input, 7, 0)
+        issue_grid.addWidget(QLabel("Permisos"), 6, 0)
+        issue_grid.addWidget(QLabel("Válida hasta"), 6, 2)
+        issue_grid.addWidget(self.issue_permissions_input, 7, 0, 1, 2)
+        issue_grid.addWidget(self.issue_expiry_input, 7, 2)
         issue_grid.addWidget(QLabel("Nota de venta"), 8, 0)
         issue_grid.addWidget(self.issue_sale_note_input, 9, 0, 1, 3)
         issue_grid.addWidget(self.issue_payment_confirmed_input, 10, 0, 1, 3)
@@ -454,12 +464,15 @@ class LicenseManagerPage(QWidget):
         activation_layout.addWidget(self.activation_copy_status)
         self.activation_panel.hide()
 
-        self.license_table = QTableWidget(0, 8)
+        self.license_table = QTableWidget(0, 11)
         self.license_table.setObjectName("licenseTable")
         self.license_table.setHorizontalHeaderLabels(
             [
                 "Cliente / empresa",
                 "Producto",
+                "Perfil",
+                "Modalidad",
+                "Capacidad",
                 "Estado",
                 "Dispositivo principal",
                 "Creada",
@@ -481,7 +494,7 @@ class LicenseManagerPage(QWidget):
         self.license_table.setAlternatingRowColors(True)
         self.license_table.setShowGrid(False)
         self.license_table.verticalHeader().setDefaultSectionSize(42)
-        self.license_table.setColumnHidden(6, True)
+        self.license_table.setColumnHidden(9, True)
         self.license_table.horizontalHeader().setSectionResizeMode(
             QHeaderView.ResizeMode.Stretch
         )
@@ -851,6 +864,115 @@ class LicenseManagerPage(QWidget):
         layout.addWidget(self.product_table, 1)
         return page
 
+    def _build_profiles_tab(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(8, 14, 8, 8)
+        layout.setSpacing(10)
+
+        form_card, form_layout = self._card("Constructor de perfiles")
+        description = QLabel(
+            "Define modalidades reutilizables. Cambiar un perfil no modifica licencias ya emitidas: cada licencia conserva su propia configuración."
+        )
+        description.setObjectName("mutedText")
+        description.setWordWrap(True)
+        form_layout.addWidget(description)
+
+        grid = QGridLayout()
+        self.profile_product_input = QComboBox()
+        self.profile_code_input = QLineEdit()
+        self.profile_code_input.setMaxLength(64)
+        self.profile_code_input.setPlaceholderText("ej. computech-preservada")
+        self.profile_name_input = QLineEdit()
+        self.profile_name_input.setMaxLength(120)
+        self.profile_name_input.setPlaceholderText("Nombre comercial del perfil")
+        self.profile_description_input = QLineEdit()
+        self.profile_description_input.setMaxLength(1000)
+        self.profile_description_input.setPlaceholderText("Descripción y alcance")
+        self.profile_mode_input = QComboBox()
+        for label, value in (
+            ("Individual", "single_device"),
+            ("Multidispositivo", "multi_device"),
+            ("Multisucursal", "multi_branch"),
+            ("Personalizada", "custom"),
+            ("Estándar (otros productos)", "standard"),
+        ):
+            self.profile_mode_input.addItem(label, value)
+        self.profile_branches_input = QSpinBox()
+        self.profile_branches_input.setRange(1, 100)
+        self.profile_branches_input.setValue(1)
+        self.profile_total_devices_input = QSpinBox()
+        self.profile_total_devices_input.setRange(1, 100)
+        self.profile_total_devices_input.setValue(1)
+        self.profile_devices_per_branch_input = QSpinBox()
+        self.profile_devices_per_branch_input.setRange(1, 100)
+        self.profile_devices_per_branch_input.setValue(1)
+        self.profile_permissions_input = QLineEdit("use,updates")
+        self.profile_permissions_input.setPlaceholderText("use,updates")
+        self.profile_features_input = QLineEdit()
+        self.profile_features_input.setPlaceholderText("lectura.sync,pos,inventory")
+        self.profile_status_input = QComboBox()
+        self.profile_status_input.addItem("Activo", "active")
+        self.profile_status_input.addItem("Deshabilitado", "disabled")
+
+        grid.addWidget(QLabel("Producto"), 0, 0)
+        grid.addWidget(QLabel("Código interno"), 0, 1)
+        grid.addWidget(QLabel("Nombre del perfil"), 0, 2)
+        grid.addWidget(self.profile_product_input, 1, 0)
+        grid.addWidget(self.profile_code_input, 1, 1)
+        grid.addWidget(self.profile_name_input, 1, 2)
+        grid.addWidget(QLabel("Descripción"), 2, 0, 1, 3)
+        grid.addWidget(self.profile_description_input, 3, 0, 1, 3)
+        grid.addWidget(QLabel("Modalidad"), 4, 0)
+        grid.addWidget(QLabel("Sucursales máximas"), 4, 1)
+        grid.addWidget(QLabel("Dispositivos totales"), 4, 2)
+        grid.addWidget(self.profile_mode_input, 5, 0)
+        grid.addWidget(self.profile_branches_input, 5, 1)
+        grid.addWidget(self.profile_total_devices_input, 5, 2)
+        grid.addWidget(QLabel("Dispositivos por sucursal"), 6, 0)
+        grid.addWidget(QLabel("Permisos"), 6, 1)
+        grid.addWidget(QLabel("Funciones / capacidades"), 6, 2)
+        grid.addWidget(self.profile_devices_per_branch_input, 7, 0)
+        grid.addWidget(self.profile_permissions_input, 7, 1)
+        grid.addWidget(self.profile_features_input, 7, 2)
+        grid.addWidget(QLabel("Estado"), 8, 0)
+        grid.addWidget(self.profile_status_input, 9, 0)
+
+        actions = QHBoxLayout()
+        self.profile_reset_button = QPushButton("Nuevo perfil")
+        self.profile_reset_button.clicked.connect(self.reset_profile_form)
+        self.profile_save_button = QPushButton("Crear perfil")
+        self.profile_save_button.setObjectName("primaryButton")
+        self.profile_save_button.clicked.connect(self.save_license_profile)
+        actions.addStretch(1)
+        actions.addWidget(self.profile_reset_button)
+        actions.addWidget(self.profile_save_button)
+        form_layout.addLayout(grid)
+        form_layout.addLayout(actions)
+        layout.addWidget(form_card)
+
+        table_card, table_layout = self._card("Perfiles disponibles y configuraciones preservadas")
+        self.profiles_table = QTableWidget(0, 9)
+        self.profiles_table.setHorizontalHeaderLabels(
+            [
+                "Nombre", "Producto", "Modalidad", "Sucursales",
+                "Dispositivos", "Por sucursal", "Capacidades", "Origen", "Estado",
+            ]
+        )
+        self.profiles_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.profiles_table.verticalHeader().setVisible(False)
+        self.profiles_table.horizontalHeader().setSectionResizeMode(
+            QHeaderView.ResizeMode.Stretch
+        )
+        self.profiles_table.setMinimumHeight(220)
+        self.profiles_table.itemSelectionChanged.connect(self.edit_selected_profile)
+        table_layout.addWidget(self.profiles_table, 1)
+        layout.addWidget(table_card, 1)
+        self.profile_mode_input.currentIndexChanged.connect(
+            self.adjust_profile_mode_defaults
+        )
+        return page
+
     def _build_pending_device_tab(self) -> QWidget:
         page = QWidget()
         layout = QVBoxLayout(page)
@@ -1145,6 +1267,227 @@ class LicenseManagerPage(QWidget):
         self.issue_branch_limit_input.setVisible(enterprise_mode)
         self.issue_devices_per_branch_label.setVisible(enterprise_mode)
         self.issue_devices_per_branch_input.setVisible(enterprise_mode)
+        self.issue_profile_label.setVisible(enterprise_mode)
+        self.issue_profile_input.setVisible(enterprise_mode)
+        self.populate_issue_profiles()
+        self.apply_selected_issue_profile()
+
+    def populate_profiles(self) -> None:
+        if not hasattr(self, "profiles_table"):
+            return
+        self.profiles_table.blockSignals(True)
+        self.profiles_table.setRowCount(len(self.profiles))
+        mode_labels = {
+            "standard": "Estándar",
+            "single_device": "Individual",
+            "multi_device": "Multidispositivo",
+            "multi_branch": "Multisucursal",
+            "custom": "Personalizada",
+        }
+        for row, profile in enumerate(self.profiles):
+            values = (
+                str(profile.get("name") or "Perfil"),
+                str(profile.get("product_name") or profile.get("product_code") or "—"),
+                mode_labels.get(str(profile.get("license_mode")), "Personalizada"),
+                str(profile.get("max_branches", 1)),
+                str(profile.get("max_devices_total", 1)),
+                str(profile.get("max_devices_per_branch", 1)),
+                ", ".join(profile.get("features", [])) or "Sin módulos adicionales",
+                "Conservado" if profile.get("profile_kind") == "custom" else "Plantilla",
+                "Activo" if profile.get("status") == "active" else "Deshabilitado",
+            )
+            for column, value in enumerate(values):
+                item = QTableWidgetItem(value)
+                if column == 0:
+                    item.setData(Qt.ItemDataRole.UserRole, profile.get("id"))
+                    item.setToolTip(str(profile.get("code") or ""))
+                self.profiles_table.setItem(row, column, item)
+        self.profiles_table.blockSignals(False)
+
+    def populate_profile_products(self) -> None:
+        current = self.profile_product_input.currentData()
+        self.profile_product_input.clear()
+        for product in self.products:
+            self.profile_product_input.addItem(
+                f"{product.get('name', product.get('code'))} ({product.get('code')})",
+                product.get("code"),
+            )
+        if current:
+            index = self.profile_product_input.findData(current)
+            if index >= 0:
+                self.profile_product_input.setCurrentIndex(index)
+        if self.profile_product_input.currentIndex() < 0:
+            index = self.profile_product_input.findData("eshokfix")
+            if index >= 0:
+                self.profile_product_input.setCurrentIndex(index)
+
+    def edit_selected_profile(self) -> None:
+        rows = self.profiles_table.selectionModel().selectedRows()
+        if not rows:
+            return
+        first = self.profiles_table.item(rows[0].row(), 0)
+        profile_id = first.data(Qt.ItemDataRole.UserRole) if first else None
+        profile = next((item for item in self.profiles if item.get("id") == profile_id), None)
+        if profile is None:
+            return
+        self.selected_profile_id = str(profile_id)
+        self.profile_product_input.setCurrentIndex(
+            max(0, self.profile_product_input.findData(profile.get("product_code")))
+        )
+        self.profile_code_input.setText(str(profile.get("code") or ""))
+        self.profile_code_input.setReadOnly(True)
+        self.profile_name_input.setText(str(profile.get("name") or ""))
+        self.profile_description_input.setText(str(profile.get("description") or ""))
+        self.profile_mode_input.setCurrentIndex(
+            max(0, self.profile_mode_input.findData(profile.get("license_mode")))
+        )
+        self.profile_branches_input.setValue(int(profile.get("max_branches", 1)))
+        self.profile_total_devices_input.setValue(int(profile.get("max_devices_total", 1)))
+        self.profile_devices_per_branch_input.setValue(
+            int(profile.get("max_devices_per_branch", 1))
+        )
+        self.profile_permissions_input.setText(",".join(profile.get("permissions", [])))
+        self.profile_features_input.setText(",".join(profile.get("features", [])))
+        self.profile_status_input.setCurrentIndex(
+            max(0, self.profile_status_input.findData(profile.get("status")))
+        )
+        self.profile_status_input.setEnabled(True)
+        self.profile_save_button.setText("Guardar cambios")
+        self.profile_code_input.setToolTip(
+            "El código interno identifica el perfil y no se puede cambiar."
+        )
+
+    def reset_profile_form(self) -> None:
+        self.selected_profile_id = None
+        self.profiles_table.clearSelection()
+        self.profile_product_input.setCurrentIndex(
+            max(0, self.profile_product_input.findData("eshokfix"))
+        )
+        self.profile_code_input.clear()
+        self.profile_code_input.setReadOnly(False)
+        self.profile_code_input.setToolTip("")
+        self.profile_name_input.clear()
+        self.profile_description_input.clear()
+        self.profile_mode_input.setCurrentIndex(
+            max(0, self.profile_mode_input.findData("single_device"))
+        )
+        self.profile_branches_input.setValue(1)
+        self.profile_total_devices_input.setValue(1)
+        self.profile_devices_per_branch_input.setValue(1)
+        self.profile_permissions_input.setText("use,updates")
+        self.profile_features_input.clear()
+        self.profile_status_input.setCurrentIndex(0)
+        self.profile_save_button.setText("Crear perfil")
+
+    def adjust_profile_mode_defaults(self, _index: int = 0) -> None:
+        mode = self.profile_mode_input.currentData()
+        if mode == "single_device":
+            self.profile_branches_input.setValue(1)
+            self.profile_total_devices_input.setValue(1)
+            self.profile_devices_per_branch_input.setValue(1)
+        elif mode == "multi_device":
+            self.profile_branches_input.setValue(1)
+            if self.profile_total_devices_input.value() < 2:
+                self.profile_total_devices_input.setValue(4)
+            self.profile_devices_per_branch_input.setValue(
+                self.profile_total_devices_input.value()
+            )
+            self.profile_features_input.setText("lectura.sync")
+        elif mode == "multi_branch":
+            if self.profile_branches_input.value() < 2:
+                self.profile_branches_input.setValue(4)
+            if self.profile_total_devices_input.value() < 2:
+                self.profile_total_devices_input.setValue(8)
+            if self.profile_devices_per_branch_input.value() < 2:
+                self.profile_devices_per_branch_input.setValue(2)
+            self.profile_features_input.setText("lectura.sync")
+
+    def save_license_profile(self) -> None:
+        product_code = str(self.profile_product_input.currentData() or "").strip()
+        code = self.profile_code_input.text().strip()
+        name = self.profile_name_input.text().strip()
+        if not product_code or not code or not name:
+            self._set_feedback("Selecciona el producto e indica el código y nombre del perfil.", error=True)
+            return
+        permissions = [
+            item.strip() for item in self.profile_permissions_input.text().split(",")
+            if item.strip()
+        ]
+        features = [
+            item.strip() for item in self.profile_features_input.text().split(",")
+            if item.strip()
+        ]
+        if not permissions:
+            self._set_feedback("El perfil debe incluir al menos un permiso.", error=True)
+            return
+        arguments = {
+            "name": name,
+            "description": self.profile_description_input.text().strip(),
+            "license_mode": str(self.profile_mode_input.currentData()),
+            "max_branches": self.profile_branches_input.value(),
+            "max_devices_total": self.profile_total_devices_input.value(),
+            "max_devices_per_branch": self.profile_devices_per_branch_input.value(),
+            "permissions": permissions,
+            "features": features,
+        }
+        self.profile_save_button.setEnabled(False)
+        try:
+            if self.selected_profile_id:
+                self.client.update_license_profile(
+                    self.token, self.selected_profile_id,
+                    **arguments, status=str(self.profile_status_input.currentData()),
+                )
+            else:
+                self.client.create_license_profile(
+                    self.token, product_code=product_code, code=code, **arguments,
+                )
+        except APIError as exc:
+            self._set_feedback(str(exc), error=True)
+        else:
+            self.selected_profile_id = None
+            self.refresh_all(silent=True)
+            self.reset_profile_form()
+            self._set_feedback(
+                "Perfil guardado. Las licencias ya emitidas conservan su configuración original."
+            )
+        finally:
+            self.profile_save_button.setEnabled(True)
+
+    def populate_issue_profiles(self) -> None:
+        current_id = self.issue_profile_input.currentData()
+        product_code = str(self.issue_product_input.currentData() or "").strip().lower()
+        self.issue_profile_input.blockSignals(True)
+        self.issue_profile_input.clear()
+        self.issue_profile_input.addItem("Configuración manual", None)
+        if product_code == "eshokfix":
+            for profile in self.profiles:
+                if (
+                    str(profile.get("product_code") or "").lower() != product_code
+                    or profile.get("status") != "active"
+                ):
+                    continue
+                self.issue_profile_input.addItem(
+                    f"{profile.get('name')} · {profile.get('max_devices_total')} dispositivos",
+                    profile.get("id"),
+                )
+        index = self.issue_profile_input.findData(current_id)
+        self.issue_profile_input.setCurrentIndex(index if index >= 0 else 0)
+        self.issue_profile_input.blockSignals(False)
+
+    def apply_selected_issue_profile(self, _index: int = 0) -> None:
+        profile_id = self.issue_profile_input.currentData()
+        profile = next((item for item in self.profiles if item.get("id") == profile_id), None)
+        locked = profile is not None
+        self.issue_branch_limit_input.setEnabled(not locked)
+        self.issue_devices_per_branch_input.setEnabled(not locked)
+        self.issue_permissions_input.setEnabled(not locked)
+        if profile is None:
+            return
+        self.issue_branch_limit_input.setValue(int(profile.get("max_branches", 1)))
+        self.issue_devices_per_branch_input.setValue(
+            int(profile.get("max_devices_per_branch", 1))
+        )
+        self.issue_permissions_input.setText(",".join(profile.get("permissions", [])))
 
     def _set_feedback(self, message: str, error: bool = False) -> None:
         self.feedback_label.setText(message)
@@ -1159,7 +1502,20 @@ class LicenseManagerPage(QWidget):
             self._set_feedback(str(exc), error=True)
             return
 
+        try:
+            loaded_profiles = self.client.list_license_profiles(
+                self.token,
+                include_disabled=True,
+            )
+            self.profiles = (
+                loaded_profiles if isinstance(loaded_profiles, list) else []
+            )
+        except (APIError, AttributeError, TypeError) as exc:
+            self.profiles = []
+            self._set_feedback(f"No se pudieron cargar los perfiles de licencia: {exc}", error=True)
         self.populate_products()
+        self.populate_profile_products()
+        self.populate_profiles()
         self.populate_issue_products()
         self.load_licenses(reset=True, silent=True)
         self._update_overview_metrics()
@@ -1241,6 +1597,18 @@ class LicenseManagerPage(QWidget):
             values = (
                 str(license_data.get("subject") or "Sin etiqueta"),
                 str(license_data.get("product_name") or license_data.get("product_code") or "—"),
+                str(license_data.get("license_profile_name") or "Configuración manual"),
+                {
+                    "standard": "Estándar",
+                    "single_device": "Individual",
+                    "multi_device": "Multidispositivo",
+                    "multi_branch": "Multisucursal",
+                    "custom": "Personalizada",
+                }.get(str(license_data.get("license_mode")), "—"),
+                (
+                    f"{license_data.get('max_devices_total', license_data.get('max_activations', 1))} dispositivos · "
+                    f"{license_data.get('branch_limit', 1)} sucursal(es)"
+                ),
                 _STATUS_LABELS.get(status, status.capitalize()),
                 str(license_data.get("device_label") or "Sin activar"),
                 _format_datetime(license_data.get("issued_at")),
@@ -1255,11 +1623,11 @@ class LicenseManagerPage(QWidget):
                 item = QTableWidgetItem(value)
                 if column == 0:
                     item.setData(Qt.ItemDataRole.UserRole, license_data.get("id"))
-                if column in {6, 7}:
+                if column in {9, 10}:
                     item.setToolTip(
-                        str(license_data.get("id") if column == 6 else fingerprint or "—")
+                        str(license_data.get("id") if column == 9 else fingerprint or "—")
                     )
-                if column == 2 and status == "revoked":
+                if column == 5 and status == "revoked":
                     item.setForeground(Qt.GlobalColor.red)
                 self.license_table.setItem(row, column, item)
             if license_data.get("id") == selected_id:
@@ -1508,6 +1876,10 @@ class LicenseManagerPage(QWidget):
                 sale_note=self.issue_sale_note_input.toPlainText().strip(),
                 payment_confirmed=True,
                 device_code=device_code or None,
+                license_profile_id=(
+                    str(self.issue_profile_input.currentData())
+                    if self.issue_profile_input.currentData() else None
+                ),
             )
         except APIError as exc:
             self._set_feedback(str(exc), error=True)
@@ -1524,6 +1896,10 @@ class LicenseManagerPage(QWidget):
         self.issue_subject_input.clear()
         self.issue_device_code_input.clear()
         self.issue_sale_note_input.clear()
+        self.issue_profile_input.setCurrentIndex(0)
+        self.issue_branch_limit_input.setValue(1)
+        self.issue_devices_per_branch_input.setValue(1)
+        self.issue_permissions_input.setText("use,updates")
         self.issue_payment_confirmed_input.setChecked(False)
         if isinstance(activation_code, str) and activation_code:
             self.activation_code_input.setText(activation_code)

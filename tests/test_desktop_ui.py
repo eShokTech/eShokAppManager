@@ -298,9 +298,9 @@ def test_license_details_show_and_copy_license_id_for_existing_licenses(
         # The API returns IDs for all rows, including licenses issued before
         # this UI enhancement. They must render without changing stored data.
         assert page.license_table.rowCount() == 2
-        assert page.license_table.item(0, 6).text() == new_license_id
-        assert page.license_table.item(1, 6).text() == existing_license_id
-        assert page.license_table.item(1, 6).toolTip() == existing_license_id
+        assert page.license_table.item(0, 9).text() == new_license_id
+        assert page.license_table.item(1, 9).text() == existing_license_id
+        assert page.license_table.item(1, 9).toolTip() == existing_license_id
 
         page.license_table.selectRow(1)
         page.show_license_details()
@@ -436,8 +436,8 @@ def test_license_overview_uses_compact_table_and_live_summary_metrics(
         assert page.overview_metrics["attention"].text() == "1"
         assert page.overview_metrics["products"].text() == "1"
         assert page.overview_metrics["container"].parentWidget() is page
-        assert not page.license_table.isColumnHidden(4)
-        assert page.license_table.isColumnHidden(6)
+        assert not page.license_table.isColumnHidden(5)
+        assert page.license_table.isColumnHidden(9)
         assert page.license_table.minimumHeight() >= 260
         assert (
             page.license_table.sizePolicy().verticalPolicy()
@@ -463,9 +463,10 @@ def test_enterprise_license_form_requires_the_phone_device_id(
 
     page = LicenseManagerPage(client, "session-token", lambda: None)
     try:
-        assert page.tabs.count() == 2
+        assert page.tabs.count() == 3
         assert [page.tabs.tabText(i) for i in range(page.tabs.count())] == [
             "Licencias",
+            "Perfiles",
             "Productos",
         ]
         page.toggle_issue_form()

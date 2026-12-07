@@ -367,6 +367,7 @@ class AppManagerClient:
         sale_note: str = "",
         payment_confirmed: bool = False,
         device_code: str | None = None,
+        license_profile_id: str | None = None,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "product_code": product_code,
@@ -382,6 +383,8 @@ class AppManagerClient:
             payload["devices_per_branch"] = devices_per_branch
             if device_code is not None:
                 payload["device_code"] = device_code.strip().upper()
+            if license_profile_id:
+                payload["license_profile_id"] = license_profile_id
         if not_before is not None:
             payload["not_before"] = not_before
         if expires_at is not None:
@@ -393,6 +396,92 @@ class AppManagerClient:
             token=token,
         )
         return self._expect_object(result, "licencia")
+
+    def list_license_profiles(
+        self,
+        token: str,
+        product_code: str | None = None,
+        *,
+        include_disabled: bool = True,
+    ) -> list[dict[str, Any]]:
+        from urllib.parse import urlencode
+
+        query: dict[str, Any] = {"include_disabled": str(include_disabled).lower()}
+        if product_code and product_code.strip():
+            query["product_code"] = product_code.strip()
+        result = self._request(
+            "GET",
+            f"/api/v1/license-profiles?{urlencode(query)}",
+            token=token,
+        )
+        return self._expect_list(result, "perfiles de licencia")
+
+    def create_license_profile(
+        self,
+        token: str,
+        *,
+        product_code: str,
+        code: str,
+        name: str,
+        description: str,
+        license_mode: str,
+        max_branches: int,
+        max_devices_total: int,
+        max_devices_per_branch: int,
+        permissions: list[str],
+        features: list[str],
+    ) -> dict[str, Any]:
+        result = self._request(
+            "POST",
+            "/api/v1/license-profiles",
+            payload={
+                "product_code": product_code,
+                "code": code,
+                "name": name,
+                "description": description,
+                "license_mode": license_mode,
+                "max_branches": max_branches,
+                "max_devices_total": max_devices_total,
+                "max_devices_per_branch": max_devices_per_branch,
+                "permissions": permissions,
+                "features": features,
+            },
+            token=token,
+        )
+        return self._expect_object(result, "perfil de licencia")
+
+    def update_license_profile(
+        self,
+        token: str,
+        profile_id: str,
+        *,
+        name: str,
+        description: str,
+        license_mode: str,
+        max_branches: int,
+        max_devices_total: int,
+        max_devices_per_branch: int,
+        permissions: list[str],
+        features: list[str],
+        status: str,
+    ) -> dict[str, Any]:
+        result = self._request(
+            "PUT",
+            f"/api/v1/license-profiles/{quote(profile_id, safe='')}",
+            payload={
+                "name": name,
+                "description": description,
+                "license_mode": license_mode,
+                "max_branches": max_branches,
+                "max_devices_total": max_devices_total,
+                "max_devices_per_branch": max_devices_per_branch,
+                "permissions": permissions,
+                "features": features,
+                "status": status,
+            },
+            token=token,
+        )
+        return self._expect_object(result, "perfil de licencia")
 
     def get_license(self, token: str, license_id: str) -> dict[str, Any]:
         result = self._request(

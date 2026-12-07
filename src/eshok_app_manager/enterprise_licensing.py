@@ -513,7 +513,8 @@ class EnterpriseLicenseService:
             """SELECT d.*, b.role AS branch_role, b.status AS branch_status,
                       l.subject, l.revoked_at AS license_revoked_at, l.not_before,
                       l.expires_at, p.status AS product_status, p.offline_grace_days,
-                      l.branch_limit, l.devices_per_branch, l.id AS license_id
+                      l.branch_limit, l.devices_per_branch, l.max_devices_total,
+                      l.max_activations, l.id AS license_id
                FROM license_devices d
                JOIN license_branches b ON b.id = d.branch_id
                JOIN licenses l ON l.id = d.license_id
@@ -534,6 +535,103 @@ class EnterpriseLicenseService:
         if state != "active":
             raise LicenseAuthorityError(403, "LICENSE_NOT_ACTIVE", "La licencia no está activa.")
         return row
+
+
+    @staticmethod
+    def _license_device_usage(
+        connection,
+        license_id: str,
+        now: str,
+        *,
+        exclude_request_id: str | None = None,
+        exclude_invitation_id: str | None = None,
+    ) -> dict[str, int]:
+        active_devices = int(connection.execute(
+            """SELECT COUNT(*) FROM license_devices
+               WHERE license_id = ? AND revoked_at IS NULL""",
+            (license_id,),
+        ).fetchone()[0])
+        if exclude_request_id:
+            pending_requests = int(connection.execute(
+                """SELECT COUNT(*) FROM license_access_requests
+                   WHERE license_id = ? AND id != ?
+                     AND status = 'pending' AND expires_at > ?""",
+                (license_id, exclude_request_id, now),
+            ).fetchone()[0])
+        else:
+            pending_requests = int(connection.execute(
+                """SELECT COUNT(*) FROM license_access_requests
+                   WHERE license_id = ? AND status = 'pending' AND expires_at > ?""",
+                (license_id, now),
+            ).fetchone()[0])
+        if exclude_invitation_id:
+            pending_invitations = int(connection.execute(
+                """SELECT COUNT(*) FROM license_invitations
+                   WHERE license_id = ? AND id != ?
+                     AND used_at IS NULL AND revoked_at IS NULL AND expires_at > ?""",
+                (license_id, exclude_invitation_id, now),
+            ).fetchone()[0])
+        else:
+            pending_invitations = int(connection.execute(
+                """SELECT COUNT(*) FROM license_invitations
+                   WHERE license_id = ? AND used_at IS NULL
+                     AND revoked_at IS NULL AND expires_at > ?""",
+                (license_id, now),
+            ).fetchone()[0])
+        return {
+            "active_devices": active_devices,
+            "pending_requests": pending_requests,
+            "pending_invitations": pending_invitations,
+        }
+
+    @staticmethod
+    def _license_device_limit(license_row) -> int:
+        row = dict(license_row)
+        return max(
+            1,
+            int(
+                row.get("max_devices_total")
+                or row.get("max_activations")
+                or (
+                    int(row.get("branch_limit") or 1)
+                    * int(row.get("devices_per_branch") or 1)
+                )
+            ),
+        )
+
+    def _ensure_license_device_capacity(
+        self,
+        connection,
+        license_row,
+        now: str,
+        *,
+        exclude_request_id: str | None = None,
+        exclude_invitation_id: str | None = None,
+    ) -> dict[str, int]:
+        row = dict(license_row)
+        license_id = str(row.get("license_id") or row.get("id") or "")
+        usage = self._license_device_usage(
+            connection,
+            license_id,
+            now,
+            exclude_request_id=exclude_request_id,
+            exclude_invitation_id=exclude_invitation_id,
+        )
+        reserved = (
+            usage["active_devices"]
+            + usage["pending_requests"]
+            + usage["pending_invitations"]
+        )
+        limit = self._license_device_limit(row)
+        if reserved >= limit:
+            raise LicenseAuthorityError(
+                409,
+                "LICENSE_DEVICE_LIMIT_REACHED",
+                f"La licencia alcanzó su límite total de {limit} dispositivos autorizados o reservados.",
+            )
+        usage["device_limit"] = limit
+        usage["available_total_seats"] = max(0, limit - reserved)
+        return usage
 
     def _license_by_key(self, product_code: str, license_key: str):
         if product_code.strip().lower() != "eshokfix":
@@ -607,6 +705,17 @@ class EnterpriseLicenseService:
             str(license_document.get("device_code") or "").strip().upper()
             if isinstance(license_document, dict) else ""
         )
+        try:
+            profile_snapshot = json.loads(
+                license_row.get("profile_snapshot_json") or "{}"
+            )
+        except (TypeError, json.JSONDecodeError):
+            profile_snapshot = {}
+        if not isinstance(profile_snapshot, dict):
+            profile_snapshot = {}
+        profile_features = profile_snapshot.get("features", [])
+        if not isinstance(profile_features, list):
+            profile_features = []
         payload = {
             "schema_version": 1,
             "document_type": "eshok_enterprise_device_lease",
@@ -629,6 +738,21 @@ class EnterpriseLicenseService:
             "device_metadata": device_metadata,
             "branch_limit": int(license_row["branch_limit"]),
             "devices_per_branch": int(license_row["devices_per_branch"]),
+            "license_mode": str(
+                license_row.get("license_mode")
+                or profile_snapshot.get("license_mode")
+                or "multi_branch"
+            ),
+            "max_devices_total": int(
+                license_row.get("max_devices_total")
+                or license_row.get("max_activations")
+                or int(license_row["branch_limit"]) * int(license_row["devices_per_branch"])
+            ),
+            "license_profile_id": license_row.get("license_profile_id"),
+            "license_profile_name": profile_snapshot.get("profile_name"),
+            "features": [
+                value for value in profile_features if isinstance(value, str)
+            ],
             "license_not_before": license_row.get("not_before") or iso(instant),
             "license_expires_at": license_row.get("expires_at"),
             "offline_grace_days": int(license_row.get("offline_grace_days", 0)),
@@ -1037,6 +1161,7 @@ class EnterpriseLicenseService:
                     409, "DEVICE_REQUEST_ALREADY_PENDING",
                     "Este equipo ya tiene una solicitud de acceso pendiente.",
                 )
+            self._ensure_license_device_capacity(connection, license_row, now)
 
             connection.execute(
                 """UPDATE license_branches SET status = 'expired'
@@ -1191,22 +1316,43 @@ class EnterpriseLicenseService:
                           (SELECT COUNT(*) FROM license_access_requests r
                            WHERE r.branch_id = b.id AND r.status = 'pending'
                              AND r.expires_at > ?)
-                              AS pending_requests
+                              AS pending_requests,
+                          (SELECT COUNT(*) FROM license_invitations i
+                           WHERE i.branch_id = b.id AND i.used_at IS NULL
+                             AND i.revoked_at IS NULL AND i.expires_at > ?)
+                              AS pending_invitations
                    FROM license_branches b
                    WHERE b.license_id = ? AND b.status = 'active'
                    ORDER BY CASE b.role WHEN 'primary' THEN 0 ELSE 1 END,
                             b.created_at""",
-                (now, primary["license_id"]),
+                (now, now, primary["license_id"]),
             ).fetchall()
+            global_usage = self._license_device_usage(
+                connection, str(primary["license_id"]), now
+            )
+            global_limit = self._license_device_limit(primary)
+            global_available = max(
+                0,
+                global_limit
+                - global_usage["active_devices"]
+                - global_usage["pending_requests"]
+                - global_usage["pending_invitations"],
+            )
         return [
             {
                 **dict(row),
                 "device_limit": int(primary["devices_per_branch"]),
-                "available_seats": max(
-                    0,
-                    int(primary["devices_per_branch"])
-                    - int(row["active_devices"])
-                    - int(row["pending_requests"]),
+                "global_device_limit": global_limit,
+                "global_available_seats": global_available,
+                "available_seats": min(
+                    global_available,
+                    max(
+                        0,
+                        int(primary["devices_per_branch"])
+                        - int(row["active_devices"])
+                        - int(row["pending_requests"])
+                        - int(row["pending_invitations"]),
+                    ),
                 ),
             }
             for row in rows
@@ -1473,11 +1619,26 @@ class EnterpriseLicenseService:
                      AND expires_at > ?""",
                 (branch["id"], request_id, now),
             ).fetchone()[0]
-            if active_devices + other_pending >= int(primary["devices_per_branch"]):
+            pending_invites = connection.execute(
+                """SELECT COUNT(*) FROM license_invitations
+                   WHERE branch_id = ? AND used_at IS NULL AND revoked_at IS NULL
+                     AND expires_at > ?""",
+                (branch["id"], now),
+            ).fetchone()[0]
+            if (
+                active_devices + other_pending + pending_invites
+                >= int(primary["devices_per_branch"])
+            ):
                 raise LicenseAuthorityError(
                     409, "DEVICE_LIMIT_REACHED",
                     "La sucursal elegida alcanzó su límite de dispositivos.",
                 )
+            self._ensure_license_device_capacity(
+                connection,
+                primary,
+                now,
+                exclude_request_id=request_id,
+            )
 
             device_id = str(uuid.uuid4())
             connection.execute(
@@ -1600,6 +1761,8 @@ class EnterpriseLicenseService:
                           l.not_before AS license_not_before,
                           l.expires_at AS license_expires_at,
                           l.permissions_json, l.branch_limit, l.devices_per_branch,
+                          l.max_devices_total, l.max_activations,
+                          l.license_profile_id, l.license_mode, l.profile_snapshot_json,
                           p.offline_grace_days, p.status AS product_status
                    FROM license_access_requests r
                    JOIN license_branches b ON b.id = r.branch_id
@@ -1673,7 +1836,8 @@ class EnterpriseLicenseService:
                 """SELECT d.*, l.subject, l.revoked_at, l.expires_at, l.not_before,
                           p.status AS product_status, p.offline_grace_days,
                           l.revoked_at AS license_revoked_at,
-                          l.branch_limit, l.devices_per_branch, l.id AS license_id,
+                          l.branch_limit, l.devices_per_branch, l.max_devices_total,
+                          l.max_activations, l.id AS license_id,
                           b.role AS creator_branch_role, b.status AS creator_branch_status
                    FROM license_devices d
                    JOIN license_branches b ON b.id = d.branch_id
@@ -1694,6 +1858,7 @@ class EnterpriseLicenseService:
                     403, "PRIMARY_DEVICE_REQUIRED",
                     "Las invitaciones empresariales solo se generan desde un dispositivo principal activo.",
                 )
+            self._ensure_license_device_capacity(connection, creator, now)
             if branch_id:
                 branch = connection.execute(
                     "SELECT * FROM license_branches WHERE id = ? AND license_id = ?",
@@ -1712,7 +1877,15 @@ class EnterpriseLicenseService:
                          AND expires_at > ?""",
                     (branch_id, now),
                 ).fetchone()[0]
-                if active_devices + pending_invites >= creator["devices_per_branch"]:
+                pending_requests = connection.execute(
+                    """SELECT COUNT(*) FROM license_access_requests
+                       WHERE branch_id = ? AND status = 'pending' AND expires_at > ?""",
+                    (branch_id, now),
+                ).fetchone()[0]
+                if (
+                    active_devices + pending_invites + pending_requests
+                    >= creator["devices_per_branch"]
+                ):
                     raise LicenseAuthorityError(409, "DEVICE_LIMIT_REACHED", "La sucursal ya alcanzó el límite de dispositivos.")
                 branch_data = dict(branch)
             else:
@@ -1793,7 +1966,8 @@ class EnterpriseLicenseService:
                 """SELECT i.*, b.branch_code, b.name AS branch_name, b.role,
                           b.status AS branch_status, l.subject, l.organization_id,
                           l.revoked_at AS license_revoked_at, l.max_activations,
-                          l.branch_limit, l.devices_per_branch,
+                          l.branch_limit, l.devices_per_branch, l.max_devices_total,
+                          l.license_profile_id, l.license_mode, l.profile_snapshot_json,
                           l.not_before, l.expires_at AS license_expires_at,
                           p.status AS product_status,
                           p.offline_grace_days
@@ -1828,8 +2002,28 @@ class EnterpriseLicenseService:
                    WHERE branch_id = ? AND revoked_at IS NULL""",
                 (invite["branch_id"],),
             ).fetchone()[0]
-            if active_devices >= invite["devices_per_branch"]:
+            pending_requests = connection.execute(
+                """SELECT COUNT(*) FROM license_access_requests
+                   WHERE branch_id = ? AND status = 'pending' AND expires_at > ?""",
+                (invite["branch_id"], now),
+            ).fetchone()[0]
+            other_pending_invitations = connection.execute(
+                """SELECT COUNT(*) FROM license_invitations
+                   WHERE branch_id = ? AND id != ? AND used_at IS NULL
+                     AND revoked_at IS NULL AND expires_at > ?""",
+                (invite["branch_id"], invite["id"], now),
+            ).fetchone()[0]
+            if (
+                active_devices + pending_requests + other_pending_invitations
+                >= invite["devices_per_branch"]
+            ):
                 raise LicenseAuthorityError(409, "DEVICE_LIMIT_REACHED", "La sucursal ya alcanzó el límite de dispositivos.")
+            self._ensure_license_device_capacity(
+                connection,
+                invite,
+                now,
+                exclude_invitation_id=str(invite["id"]),
+            )
             device_id = str(uuid.uuid4())
             connection.execute(
                 """INSERT INTO license_devices
@@ -1903,7 +2097,9 @@ class EnterpriseLicenseService:
                           b.status AS branch_status, l.subject, l.organization_id,
                           l.revoked_at AS license_revoked_at,
                           l.not_before, l.expires_at, l.branch_limit,
-                          l.devices_per_branch, l.permissions_json,
+                          l.devices_per_branch, l.max_devices_total, l.max_activations,
+                          l.license_profile_id, l.license_mode, l.profile_snapshot_json,
+                          l.permissions_json,
                           p.offline_grace_days, p.status AS product_status,
                           p.name AS product_name
                    FROM license_devices d

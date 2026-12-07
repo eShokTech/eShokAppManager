@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 import os
 from datetime import UTC, datetime, timedelta
 
@@ -338,8 +339,155 @@ def test_database_records_phase_three_migration(licensing_client):
         ]
         user_version = connection.execute("PRAGMA user_version").fetchone()[0]
 
-    assert versions == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
-    assert user_version == 12
+    assert versions == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+    assert user_version == 13
+
+
+
+
+def test_license_profile_migration_preserves_legacy_capacity_and_signed_data(licensing_client):
+    from eshok_app_manager.database import initialize
+
+    client, headers, _key_store, settings = licensing_client
+    create_product(client, headers)
+    issued = issue_license(
+        client,
+        headers,
+        max_activations=6,
+        branch_limit=3,
+        devices_per_branch=2,
+    )
+
+    with database(settings.database_path) as connection:
+        original = connection.execute(
+            """SELECT license_code_hash, document_json, signature, organization_id,
+                      max_activations, branch_limit, devices_per_branch
+               FROM licenses WHERE id = ?""",
+            (issued["id"],),
+        ).fetchone()
+        connection.execute(
+            """UPDATE licenses
+               SET license_mode = NULL,
+                   max_devices_total = NULL,
+                   profile_snapshot_json = NULL
+               WHERE id = ?""",
+            (issued["id"],),
+        )
+
+    initialize(settings.database_path)
+
+    with database(settings.database_path) as connection:
+        migrated = connection.execute(
+            """SELECT license_code_hash, document_json, signature, organization_id,
+                      max_activations, branch_limit, devices_per_branch,
+                      license_profile_id, license_mode, max_devices_total,
+                      profile_snapshot_json
+               FROM licenses WHERE id = ?""",
+            (issued["id"],),
+        ).fetchone()
+
+    assert migrated["license_code_hash"] == original["license_code_hash"]
+    assert migrated["document_json"] == original["document_json"]
+    assert migrated["signature"] == original["signature"]
+    assert migrated["organization_id"] == original["organization_id"]
+    assert migrated["max_activations"] == 6
+    assert migrated["branch_limit"] == 3
+    assert migrated["devices_per_branch"] == 2
+    assert migrated["license_profile_id"]
+    assert migrated["license_mode"] == "multi_branch"
+    assert migrated["max_devices_total"] == 6
+    snapshot = json.loads(migrated["profile_snapshot_json"])
+    assert snapshot["source"] == "legacy_migration_v13"
+    assert snapshot["max_branches"] == 3
+    assert snapshot["max_devices_total"] == 6
+    assert snapshot["max_devices_per_branch"] == 2
+    assert snapshot["permissions"] == ["updates", "use"]
+    assert snapshot["features"] == ["lectura.sync"]
+
+
+def test_license_profiles_are_reusable_and_issued_licenses_keep_a_frozen_snapshot(
+    licensing_client,
+):
+    client, headers, _key_store, _settings = licensing_client
+    create_product(client, headers)
+
+    seeded = client.get("/api/v1/license-profiles?product_code=eshokfix", headers=headers)
+    assert seeded.status_code == 200, seeded.text
+    assert {item["code"] for item in seeded.json()} >= {
+        "individual", "multidispositivo-4", "multisucursal-4x2"
+    }
+
+    created = client.post(
+        "/api/v1/license-profiles",
+        headers=headers,
+        json={
+            "product_code": "eshokfix",
+            "code": "multidispositivo-6",
+            "name": "Multidispositivo 6",
+            "description": "Una ubicación con seis terminales.",
+            "license_mode": "multi_device",
+            "max_branches": 1,
+            "max_devices_total": 6,
+            "max_devices_per_branch": 6,
+            "permissions": ["use", "updates"],
+            "features": ["lectura.sync"],
+        },
+    )
+    assert created.status_code == 201, created.text
+    profile = created.json()
+    assert profile["max_devices_total"] == 6
+    assert profile["features"] == ["lectura.sync"]
+
+    issued_response = client.post(
+        "/api/v1/licenses",
+        headers=headers,
+        json={
+            "product_code": "eshokfix",
+            "subject": "Empresa multidispositivo de prueba",
+            "permissions": ["use"],
+            "branch_limit": 1,
+            "devices_per_branch": 1,
+            "license_profile_id": profile["id"],
+            "payment_confirmed": True,
+        },
+    )
+    assert issued_response.status_code == 201, issued_response.text
+    issued = issued_response.json()
+    assert issued["max_activations"] == 6
+    assert issued["branch_limit"] == 1
+    assert issued["devices_per_branch"] == 6
+    assert issued["license_profile_id"] == profile["id"]
+    assert issued["license_mode"] == "multi_device"
+    assert issued["max_devices_total"] == 6
+    assert issued["features"] == ["lectura.sync"]
+    assert issued["license_document"]["license_mode"] == "multi_device"
+    assert issued["license_document"]["max_devices_total"] == 6
+
+    updated = client.put(
+        f"/api/v1/license-profiles/{profile['id']}",
+        headers=headers,
+        json={
+            "name": "Multidispositivo 6 actualizado",
+            "description": "Versión nueva del perfil para próximas emisiones.",
+            "license_mode": "multi_device",
+            "max_branches": 1,
+            "max_devices_total": 6,
+            "max_devices_per_branch": 6,
+            "permissions": ["use", "updates"],
+            "features": ["lectura.sync"],
+            "status": "active",
+        },
+    )
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["name"] == "Multidispositivo 6 actualizado"
+
+    details = client.get(
+        f"/api/v1/licenses/{issued['id']}",
+        headers=headers,
+    )
+    assert details.status_code == 200
+    assert details.json()["license_profile_name"] == "Multidispositivo 6"
+    assert details.json()["max_devices_total"] == 6
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows DPAPI and NTFS ACL are Windows-specific")

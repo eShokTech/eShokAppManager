@@ -316,7 +316,7 @@ def test_lectura_rejects_invalid_or_revoked_device_and_bad_operations(tmp_path):
     authority.create_product("eshokfix", "eShokFix", 7, "owner")
     issued = authority.issue_license(
         "eshokfix", "Cliente", 1, ["use"], None, None, "owner",
-        branch_limit=1, devices_per_branch=1,
+        branch_limit=1, devices_per_branch=2,
     )
     app = create_public_license_app(settings, key_store=key_store)
 
@@ -367,6 +367,31 @@ def _activate_pair_single_branch(client: TestClient, license_key: str):
     )
     assert primary.status_code == 200, primary.text
     return primary.json(), None
+
+
+
+def test_single_device_license_cannot_use_lectura_without_feature(tmp_path):
+    settings = Settings(data_dir=tmp_path)
+    key_store = Ed25519KeyStore(tmp_path / "keys", protector=TestProtector())
+    initialize(settings.database_path)
+    authority = LicenseAuthority(settings.database_path, key_store)
+    authority.create_product("eshokfix", "eShokFix", 7, "owner")
+    issued = authority.issue_license(
+        "eshokfix", "Cliente individual", 1, ["use", "updates"],
+        None, None, "owner", branch_limit=1, devices_per_branch=1,
+    )
+
+    with TestClient(create_public_license_app(settings, key_store=key_store)) as client:
+        primary, _ = _activate_pair_single_branch(client, issued["license_key"])
+        status = client.post(
+            "/api/v1/lectura/status",
+            json={
+                "activation_token": primary["activation_token"],
+                "installation_id": "lectura-primary",
+            },
+        )
+        assert status.status_code == 403
+        assert status.json()["detail"]["code"] == "LICENSE_FEATURE_NOT_ENABLED"
 
 def test_lectura_tracks_device_delivery_acknowledgements_and_status(tmp_path):
     settings = Settings(data_dir=tmp_path)
@@ -471,7 +496,7 @@ def test_app_manager_admin_can_inspect_lectura_delivery_and_filter_operations(tm
     authority.create_product("eshokfix", "eShokFix", 7, "owner")
     issued = authority.issue_license(
         "eshokfix", "Computech", 1, ["use"], None, None, "owner",
-        branch_limit=1, devices_per_branch=1,
+        branch_limit=1, devices_per_branch=2,
     )
     waiting = authority.issue_license(
         "eshokfix", "Sucursal todavía sin sincronizar", 1, ["use"], None, None, "owner",

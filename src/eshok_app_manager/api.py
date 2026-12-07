@@ -40,6 +40,31 @@ class ProductCreateRequest(BaseModel):
     offline_grace_days: int = Field(default=7, ge=0, le=30)
 
 
+class LicenseProfileCreateRequest(BaseModel):
+    product_code: str = Field(min_length=2, max_length=64)
+    code: str = Field(min_length=2, max_length=64)
+    name: str = Field(min_length=1, max_length=120)
+    description: str = Field(default="", max_length=1000)
+    license_mode: str = Field(pattern=r"^(single_device|multi_device|multi_branch|custom|standard)$")
+    max_branches: int = Field(default=1, ge=1, le=100)
+    max_devices_total: int = Field(default=1, ge=1, le=100)
+    max_devices_per_branch: int = Field(default=1, ge=1, le=100)
+    permissions: list[str] = Field(default_factory=lambda: ["use", "updates"], max_length=50)
+    features: list[str] = Field(default_factory=list, max_length=50)
+
+
+class LicenseProfileUpdateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    description: str = Field(default="", max_length=1000)
+    license_mode: str = Field(pattern=r"^(single_device|multi_device|multi_branch|custom|standard)$")
+    max_branches: int = Field(default=1, ge=1, le=100)
+    max_devices_total: int = Field(default=1, ge=1, le=100)
+    max_devices_per_branch: int = Field(default=1, ge=1, le=100)
+    permissions: list[str] = Field(default_factory=lambda: ["use", "updates"], max_length=50)
+    features: list[str] = Field(default_factory=list, max_length=50)
+    status: str = Field(default="active", pattern=r"^(active|disabled)$")
+
+
 class LicenseCreateRequest(BaseModel):
     product_code: str = Field(min_length=2, max_length=64)
     subject: str = Field(default="Sin etiqueta", max_length=160)
@@ -57,6 +82,7 @@ class LicenseCreateRequest(BaseModel):
         max_length=24,
         pattern=r"^EQ-[A-Fa-f0-9]{10}-[A-Fa-f0-9]{10}$",
     )
+    license_profile_id: str | None = Field(default=None, min_length=1, max_length=64)
 
 
 class LicenseActivationRequest(BaseModel):
@@ -621,6 +647,66 @@ def create_app(
         safe_offset = max(offset, 0)
         return rows[safe_offset:safe_offset + safe_limit]
 
+    @app.get("/api/v1/license-profiles")
+    def list_license_profiles(
+        product_code: str | None = Query(default=None, max_length=64),
+        include_disabled: bool = True,
+        account: dict[str, Any] = Depends(administrator),  # noqa: B008
+    ) -> list[dict[str, Any]]:
+        return app.state.license_authority.list_license_profiles(
+            product_code,
+            include_disabled=include_disabled,
+        )
+
+    @app.post("/api/v1/license-profiles", status_code=status.HTTP_201_CREATED)
+    def create_license_profile(
+        payload: LicenseProfileCreateRequest,
+        account: dict[str, Any] = Depends(administrator),  # noqa: B008
+    ) -> dict[str, Any]:
+        try:
+            return app.state.license_authority.create_license_profile(
+                payload.product_code,
+                payload.code,
+                payload.name,
+                payload.description,
+                payload.license_mode,
+                payload.max_branches,
+                payload.max_devices_total,
+                payload.max_devices_per_branch,
+                payload.permissions,
+                payload.features,
+                account["username"],
+            )
+        except LicenseAuthorityError as exc:
+            raise authority_error(exc) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.put("/api/v1/license-profiles/{profile_id}")
+    def update_license_profile(
+        profile_id: str,
+        payload: LicenseProfileUpdateRequest,
+        account: dict[str, Any] = Depends(administrator),  # noqa: B008
+    ) -> dict[str, Any]:
+        try:
+            return app.state.license_authority.update_license_profile(
+                profile_id,
+                name=payload.name,
+                description=payload.description,
+                license_mode=payload.license_mode,
+                max_branches=payload.max_branches,
+                max_devices_total=payload.max_devices_total,
+                max_devices_per_branch=payload.max_devices_per_branch,
+                permissions=payload.permissions,
+                features=payload.features,
+                status=payload.status,
+                actor=account["username"],
+            )
+        except LicenseAuthorityError as exc:
+            raise authority_error(exc) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
     @app.post("/api/v1/licenses", status_code=status.HTTP_201_CREATED)
     def issue_license(
         payload: LicenseCreateRequest,
@@ -649,6 +735,7 @@ def create_app(
                 payload.sale_note,
                 payload.payment_confirmed,
                 payload.device_code,
+                payload.license_profile_id,
             )
         except LicenseAuthorityError as exc:
             raise authority_error(exc) from exc

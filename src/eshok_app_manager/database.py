@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import json
 import sqlite3
+import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -30,6 +32,33 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
     version INTEGER PRIMARY KEY,
     applied_at TEXT NOT NULL
 );
+"""
+
+LICENSE_PROFILE_SCHEMA = """
+CREATE TABLE IF NOT EXISTS license_profiles (
+    id TEXT PRIMARY KEY,
+    product_id TEXT NOT NULL REFERENCES products(id) ON DELETE RESTRICT,
+    code TEXT NOT NULL,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    license_mode TEXT NOT NULL CHECK (
+        license_mode IN ('standard', 'single_device', 'multi_device', 'multi_branch', 'custom')
+    ),
+    max_branches INTEGER NOT NULL CHECK (max_branches BETWEEN 1 AND 100),
+    max_devices_total INTEGER NOT NULL CHECK (max_devices_total BETWEEN 1 AND 100),
+    max_devices_per_branch INTEGER NOT NULL CHECK (max_devices_per_branch BETWEEN 1 AND 100),
+    permissions_json TEXT NOT NULL,
+    features_json TEXT NOT NULL DEFAULT '[]',
+    profile_kind TEXT NOT NULL DEFAULT 'template'
+        CHECK (profile_kind IN ('template', 'custom')),
+    status TEXT NOT NULL DEFAULT 'active'
+        CHECK (status IN ('active', 'disabled')),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(product_id, code)
+);
+CREATE INDEX IF NOT EXISTS idx_license_profiles_product_status
+    ON license_profiles(product_id, status);
 """
 
 LICENSE_SCHEMA = """
@@ -330,6 +359,7 @@ def initialize(path: Path) -> None:
 
         connection.executescript(SCHEMA)
         connection.executescript(LICENSE_SCHEMA)
+        connection.executescript(LICENSE_PROFILE_SCHEMA)
 
         # Phase 6: enterprise organization topology, branches and device seats.
         license_columns = {
@@ -366,6 +396,14 @@ def initialize(path: Path) -> None:
             )
         if "organization_id" not in license_columns:
             connection.execute("ALTER TABLE licenses ADD COLUMN organization_id TEXT")
+        if "license_profile_id" not in license_columns:
+            connection.execute("ALTER TABLE licenses ADD COLUMN license_profile_id TEXT")
+        if "license_mode" not in license_columns:
+            connection.execute("ALTER TABLE licenses ADD COLUMN license_mode TEXT")
+        if "max_devices_total" not in license_columns:
+            connection.execute("ALTER TABLE licenses ADD COLUMN max_devices_total INTEGER")
+        if "profile_snapshot_json" not in license_columns:
+            connection.execute("ALTER TABLE licenses ADD COLUMN profile_snapshot_json TEXT")
         # Existing installations used the license UUID as their organization
         # scope. Preserve that exact identity during migration so active devices
         # keep working; newly issued licenses receive a dedicated immutable UUID.
@@ -426,6 +464,155 @@ def initialize(path: Path) -> None:
         # Phase 8: append-only operation log for Lectura eShok.
         connection.executescript(LECTURA_SCHEMA)
         connection.executescript(ENTERPRISE_IDENTITY_SCHEMA)
+
+        # Phase 13: declarative license profiles. Existing signed documents,
+        # keys, organization IDs, device rows and sync history are deliberately
+        # left untouched. New descriptive fields are backfilled from the exact
+        # legacy limits already enforced by the enterprise activation flow.
+        now = datetime.now(UTC).isoformat()
+        legacy_licenses = connection.execute(
+            """SELECT l.id, l.product_id, l.subject, l.max_activations,
+                      l.branch_limit, l.devices_per_branch, l.permissions_json,
+                      l.license_profile_id,
+                      p.code AS product_code,
+                      EXISTS(
+                          SELECT 1 FROM lectura_operations o
+                          WHERE o.license_id = l.id
+                      ) AS has_lectura_operations
+               FROM licenses l
+               JOIN products p ON p.id = l.product_id
+               WHERE l.license_profile_id IS NULL
+                  OR l.license_mode IS NULL
+                  OR l.max_devices_total IS NULL
+                  OR l.profile_snapshot_json IS NULL"""
+        ).fetchall()
+        for legacy in legacy_licenses:
+            product_code = str(legacy["product_code"] or "").strip().lower()
+            branch_limit = max(1, int(legacy["branch_limit"] or 1))
+            devices_per_branch = max(1, int(legacy["devices_per_branch"] or 1))
+            max_devices_total = max(1, int(legacy["max_activations"] or 1))
+            if product_code != "eshokfix":
+                license_mode = "standard"
+                features = []
+            elif branch_limit > 1:
+                license_mode = "multi_branch"
+                features = ["lectura.sync"]
+            elif devices_per_branch > 1 or max_devices_total > 1:
+                license_mode = "multi_device"
+                features = ["lectura.sync"]
+            else:
+                license_mode = "single_device"
+                features = (
+                    ["lectura.sync"]
+                    if legacy["has_lectura_operations"] else []
+                )
+            try:
+                permissions = json.loads(legacy["permissions_json"] or "[]")
+            except (TypeError, json.JSONDecodeError):
+                permissions = []
+            if not isinstance(permissions, list):
+                permissions = []
+            normalized_permissions = sorted(
+                {str(item).strip() for item in permissions if str(item).strip()}
+            )
+            profile_id = legacy["license_profile_id"]
+            profile_code = None
+            profile_name = "Configuración heredada (preservada)"
+            if not profile_id:
+                profile_id = str(uuid.uuid4())
+                profile_code = f"legacy-{str(legacy['id']).replace('-', '')[:12].lower()}"
+                profile_name = f"Configuración preservada · {str(legacy['subject'] or 'Licencia')[:100]}"
+                connection.execute(
+                    """INSERT OR IGNORE INTO license_profiles(
+                           id, product_id, code, name, description, license_mode,
+                           max_branches, max_devices_total, max_devices_per_branch,
+                           permissions_json, features_json, profile_kind, status,
+                           created_at, updated_at
+                       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'custom', 'active', ?, ?)""",
+                    (
+                        profile_id, legacy["product_id"], profile_code, profile_name,
+                        "Perfil creado automáticamente durante la migración v13. "
+                        "Conserva exactamente los límites y permisos de la licencia original.",
+                        license_mode, branch_limit, max_devices_total, devices_per_branch,
+                        json.dumps(normalized_permissions, ensure_ascii=False),
+                        json.dumps(features, ensure_ascii=False), now, now,
+                    ),
+                )
+            snapshot = {
+                "schema_version": 1,
+                "source": "legacy_migration_v13",
+                "profile_id": profile_id,
+                "profile_code": profile_code,
+                "profile_name": profile_name,
+                "license_mode": license_mode,
+                "max_branches": branch_limit,
+                "max_devices_total": max_devices_total,
+                "max_devices_per_branch": devices_per_branch,
+                "permissions": normalized_permissions,
+                "features": features,
+                "preserves_legacy_limits": True,
+            }
+            connection.execute(
+                """UPDATE licenses
+                   SET license_profile_id = COALESCE(license_profile_id, ?),
+                       license_mode = COALESCE(license_mode, ?),
+                       max_devices_total = COALESCE(max_devices_total, ?),
+                       profile_snapshot_json = COALESCE(profile_snapshot_json, ?)
+                   WHERE id = ?""",
+                (
+                    profile_id,
+                    license_mode,
+                    max_devices_total,
+                    json.dumps(snapshot, ensure_ascii=False, sort_keys=True),
+                    legacy["id"],
+                ),
+            )
+
+        # Product defaults are templates for future sales only. They are not
+        # assigned to existing licenses, whose migrated snapshots remain exact.
+        products = connection.execute(
+            "SELECT id, code FROM products WHERE code = 'eshokfix' COLLATE NOCASE"
+        ).fetchall()
+        for product in products:
+            defaults = (
+                (
+                    "individual", "Individual",
+                    "Una empresa, una sucursal y un dispositivo.",
+                    "single_device", 1, 1, 1, ["use", "updates"], [],
+                ),
+                (
+                    "multidispositivo-4", "Multidispositivo",
+                    "Una empresa y una sucursal con hasta cuatro dispositivos compartiendo información.",
+                    "multi_device", 1, 4, 4, ["use", "updates"], ["lectura.sync"],
+                ),
+                (
+                    "multisucursal-4x2", "Multisucursal",
+                    "Hasta cuatro sucursales y dos dispositivos por sucursal, con un máximo de ocho dispositivos.",
+                    "multi_branch", 4, 8, 2, ["use", "updates"], ["lectura.sync"],
+                ),
+            )
+            for (
+                code, name, description, mode, branches, total_devices,
+                devices_per_branch, permissions, features,
+            ) in defaults:
+                profile_id = str(uuid.uuid5(
+                    uuid.NAMESPACE_URL,
+                    f"eshok-license-profile:{product['id']}:{code}",
+                ))
+                connection.execute(
+                    """INSERT OR IGNORE INTO license_profiles(
+                           id, product_id, code, name, description, license_mode,
+                           max_branches, max_devices_total, max_devices_per_branch,
+                           permissions_json, features_json, profile_kind, status,
+                           created_at, updated_at
+                       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'template', 'active', ?, ?)""",
+                    (
+                        profile_id, product["id"], code, name, description, mode,
+                        branches, total_devices, devices_per_branch,
+                        json.dumps(permissions, ensure_ascii=False),
+                        json.dumps(features, ensure_ascii=False), now, now,
+                    ),
+                )
 
 
         # Phase 9: cryptographic device identity and primary-device approvals.
@@ -523,7 +710,11 @@ def initialize(path: Path) -> None:
             "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (12, ?)",
             (applied_at,),
         )
-        connection.execute("PRAGMA user_version = 12")
+        connection.execute(
+            "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (13, ?)",
+            (applied_at,),
+        )
+        connection.execute("PRAGMA user_version = 13")
         connection.commit()
     finally:
         connection.close()

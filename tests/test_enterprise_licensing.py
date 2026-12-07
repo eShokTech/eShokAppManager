@@ -41,6 +41,7 @@ def _issue(
     branch_limit: int = 2,
     devices_per_branch: int = 2,
     device_code: str | None = None,
+    max_devices_total: int | None = None,
 ):
     login = client.post(
         "/api/v1/auth/session",
@@ -54,18 +55,38 @@ def _issue(
         json={"code": "eshokfix", "name": "eShokFix", "offline_grace_days": 7},
     )
     assert product.status_code == 201, product.text
+    license_payload = {
+        "product_code": "eshokfix",
+        "subject": "Computech",
+        "permissions": ["use", "updates"],
+        "branch_limit": branch_limit,
+        "devices_per_branch": devices_per_branch,
+        "payment_confirmed": True,
+        **({"device_code": device_code} if device_code else {}),
+    }
+    if max_devices_total is not None:
+        profile = client.post(
+            "/api/v1/license-profiles",
+            headers=headers,
+            json={
+                "product_code": "eshokfix",
+                "code": f"test-total-{max_devices_total}-{branch_limit}-{devices_per_branch}",
+                "name": "Perfil de capacidad total de prueba",
+                "description": "Configuración usada para probar la reserva global de dispositivos.",
+                "license_mode": "multi_branch" if branch_limit > 1 else "multi_device",
+                "max_branches": branch_limit,
+                "max_devices_total": max_devices_total,
+                "max_devices_per_branch": devices_per_branch,
+                "permissions": ["use", "updates"],
+                "features": ["lectura.sync"],
+            },
+        )
+        assert profile.status_code == 201, profile.text
+        license_payload["license_profile_id"] = profile.json()["id"]
     issued = client.post(
         "/api/v1/licenses",
         headers=headers,
-        json={
-            "product_code": "eshokfix",
-            "subject": "Computech",
-            "permissions": ["use", "updates"],
-            "branch_limit": branch_limit,
-            "devices_per_branch": devices_per_branch,
-            "payment_confirmed": True,
-            **({"device_code": device_code} if device_code else {}),
-        },
+        json=license_payload,
     )
     assert issued.status_code == 201, issued.text
     return headers, issued.json()
@@ -486,6 +507,204 @@ def _device_proof(
         },
         "device_fingerprint": challenge.json()["device_fingerprint"],
     }, private_key)
+
+
+
+
+def test_legacy_enterprise_license_migration_preserves_live_computech_access(tmp_path):
+    from eshok_app_manager.database import database, initialize
+
+    client, settings = _setup(tmp_path)
+    headers, issued = _issue(client, branch_limit=2, devices_per_branch=2)
+    identity = _device_proof(client, "computech-primary", "primary_activation")
+    activated = client.post(
+        "/api/v1/licenses/activate-primary",
+        json={
+            "product_code": "eshokfix",
+            "license_key": issued["license_key"],
+            "installation_id": "computech-primary",
+            "device_label": "Computech principal",
+            "branch_name": "Computech",
+            "device_public_key": identity["device_public_key"],
+            "device_challenge_id": identity["device_challenge_id"],
+            "device_signature": identity["device_signature"],
+            "device_metadata": identity["device_metadata"],
+            "approval_pin": "482951",
+        },
+    )
+    assert activated.status_code == 200, activated.text
+    activation_token = activated.json()["activation_token"]
+
+    with database(settings.database_path) as connection:
+        before = connection.execute(
+            """SELECT license_code_hash, document_json, signature, organization_id,
+                      max_activations, branch_limit, devices_per_branch
+               FROM licenses WHERE id = ?""",
+            (issued["id"],),
+        ).fetchone()
+        active_device_count = connection.execute(
+            "SELECT COUNT(*) FROM license_devices WHERE license_id = ? AND revoked_at IS NULL",
+            (issued["id"],),
+        ).fetchone()[0]
+        connection.execute(
+            """UPDATE licenses
+               SET license_profile_id = NULL,
+                   license_mode = NULL,
+                   max_devices_total = NULL,
+                   profile_snapshot_json = NULL
+               WHERE id = ?""",
+            (issued["id"],),
+        )
+
+    initialize(settings.database_path)
+
+    with database(settings.database_path) as connection:
+        after = connection.execute(
+            """SELECT license_code_hash, document_json, signature, organization_id,
+                      max_activations, branch_limit, devices_per_branch,
+                      license_mode, max_devices_total, profile_snapshot_json
+               FROM licenses WHERE id = ?""",
+            (issued["id"],),
+        ).fetchone()
+        device_count_after = connection.execute(
+            "SELECT COUNT(*) FROM license_devices WHERE license_id = ? AND revoked_at IS NULL",
+            (issued["id"],),
+        ).fetchone()[0]
+
+    assert after["license_code_hash"] == before["license_code_hash"]
+    assert after["document_json"] == before["document_json"]
+    assert after["signature"] == before["signature"]
+    assert after["organization_id"] == before["organization_id"]
+    assert after["max_activations"] == 4
+    assert after["branch_limit"] == 2
+    assert after["devices_per_branch"] == 2
+    assert after["license_profile_id"]
+    assert after["license_mode"] == "multi_branch"
+    assert after["max_devices_total"] == 4
+    assert device_count_after == active_device_count == 1
+    snapshot = json.loads(after["profile_snapshot_json"])
+    assert snapshot["source"] == "legacy_migration_v13"
+    assert snapshot["license_mode"] == "multi_branch"
+    assert snapshot["features"] == ["lectura.sync"]
+
+    # The existing primary token remains accepted after the metadata migration.
+    pending = client.post(
+        "/api/v1/licenses/access-requests/pending",
+        json={"activation_token": activation_token},
+    )
+    assert pending.status_code == 200, pending.text
+
+    validation = _device_proof(
+        client,
+        "computech-primary",
+        "device_validation",
+        private_key=identity.private_key,
+    )
+    verified = client.post(
+        "/api/v1/licenses/verify",
+        json={
+            "activation_token": activation_token,
+            "installation_id": "computech-primary",
+            "device_public_key": validation["device_public_key"],
+            "device_challenge_id": validation["device_challenge_id"],
+            "device_signature": validation["device_signature"],
+            "device_metadata": validation["device_metadata"],
+        },
+    )
+    assert verified.status_code == 200, verified.text
+    lease = verified.json()["lease"]["payload"]
+    assert lease["license_mode"] == "multi_branch"
+    assert lease["max_devices_total"] == 4
+    assert lease["features"] == ["lectura.sync"]
+
+
+def test_license_total_device_cap_reserves_pending_requests_and_appears_in_leases(tmp_path):
+    client, _settings = _setup(tmp_path)
+    _headers, issued = _issue(
+        client,
+        branch_limit=2,
+        devices_per_branch=2,
+        max_devices_total=2,
+    )
+    assert issued["license_mode"] == "multi_branch"
+    assert issued["max_devices_total"] == 2
+
+    primary_identity = _device_proof(
+        client, "capacity-primary", "primary_activation"
+    )
+    primary = client.post(
+        "/api/v1/licenses/activate-primary",
+        json={
+            "product_code": "eshokfix",
+            "license_key": issued["license_key"],
+            "installation_id": "capacity-primary",
+            "device_label": "Principal",
+            "branch_name": "Sucursal principal",
+            "device_public_key": primary_identity["device_public_key"],
+            "device_challenge_id": primary_identity["device_challenge_id"],
+            "device_signature": primary_identity["device_signature"],
+            "device_metadata": primary_identity["device_metadata"],
+            "approval_pin": "482951",
+        },
+    )
+    assert primary.status_code == 200, primary.text
+    activation_token = primary.json()["activation_token"]
+
+    secondary_identity = _device_proof(
+        client, "capacity-secondary", "access_request"
+    )
+    request = client.post(
+        "/api/v1/licenses/access-requests",
+        json={
+            "product_code": "eshokfix",
+            "license_key": issued["license_key"],
+            "installation_id": "capacity-secondary",
+            "device_label": "Segundo dispositivo",
+            "branch_name": "Segunda sucursal",
+            "device_public_key": secondary_identity["device_public_key"],
+            "device_challenge_id": secondary_identity["device_challenge_id"],
+            "device_signature": secondary_identity["device_signature"],
+            "device_metadata": secondary_identity["device_metadata"],
+        },
+    )
+    assert request.status_code == 200, request.text
+
+    overflow_identity = _device_proof(
+        client, "capacity-overflow", "access_request"
+    )
+    overflow = client.post(
+        "/api/v1/licenses/access-requests",
+        json={
+            "product_code": "eshokfix",
+            "license_key": issued["license_key"],
+            "installation_id": "capacity-overflow",
+            "device_label": "Tercer dispositivo",
+            "branch_name": "Tercera sucursal",
+            "device_public_key": overflow_identity["device_public_key"],
+            "device_challenge_id": overflow_identity["device_challenge_id"],
+            "device_signature": overflow_identity["device_signature"],
+            "device_metadata": overflow_identity["device_metadata"],
+        },
+    )
+    assert overflow.status_code == 409
+    assert overflow.json()["detail"]["code"] == "LICENSE_DEVICE_LIMIT_REACHED"
+
+    approved = client.post(
+        f"/api/v1/licenses/access-requests/{request.json()['request_id']}/approve",
+        json={"activation_token": activation_token, "approval_pin": "482951"},
+    )
+    assert approved.status_code == 200, approved.text
+    authorized = client.post(
+        f"/api/v1/licenses/access-requests/{request.json()['request_id']}/status",
+        json={"request_secret": request.json()["request_secret"]},
+    )
+    assert authorized.status_code == 200, authorized.text
+    secondary_lease = authorized.json()["lease"]["payload"]
+    assert secondary_lease["license_mode"] == "multi_branch"
+    assert secondary_lease["max_devices_total"] == 2
+    assert secondary_lease["features"] == ["lectura.sync"]
+
+    client.close()
 
 
 def test_device_identity_primary_and_secondary_approval_flow(tmp_path):

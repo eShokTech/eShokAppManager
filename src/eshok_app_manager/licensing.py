@@ -300,6 +300,9 @@ class LicenseAuthority:
                         now,
                     ),
                 )
+                self._seed_default_license_profiles(
+                    connection, product_id, normalized_code, now
+                )
                 self._event(
                     connection,
                     None,
@@ -336,6 +339,304 @@ class LicenseAuthority:
             ).fetchall()
         return [dict(row) for row in rows]
 
+
+    @staticmethod
+    def _profile_values(
+        row: sqlite3.Row | dict[str, Any],
+    ) -> dict[str, Any]:
+        value = dict(row)
+        for source, target in (
+            ("permissions_json", "permissions"),
+            ("features_json", "features"),
+        ):
+            try:
+                decoded = json.loads(value.get(source) or "[]")
+            except (TypeError, json.JSONDecodeError):
+                decoded = []
+            value[target] = decoded if isinstance(decoded, list) else []
+        return value
+
+    @staticmethod
+    def _seed_default_license_profiles(
+        connection: sqlite3.Connection,
+        product_id: str,
+        product_code: str,
+        now: str,
+    ) -> None:
+        if product_code.strip().lower() != "eshokfix":
+            return
+        defaults = (
+            (
+                "individual", "Individual",
+                "Una empresa, una sucursal y un dispositivo.",
+                "single_device", 1, 1, 1, ["use", "updates"], [],
+            ),
+            (
+                "multidispositivo-4", "Multidispositivo",
+                "Una empresa y una sucursal con hasta cuatro dispositivos compartiendo información.",
+                "multi_device", 1, 4, 4, ["use", "updates"], ["lectura.sync"],
+            ),
+            (
+                "multisucursal-4x2", "Multisucursal",
+                "Hasta cuatro sucursales y dos dispositivos por sucursal, con un máximo de ocho dispositivos.",
+                "multi_branch", 4, 8, 2, ["use", "updates"], ["lectura.sync"],
+            ),
+        )
+        for (
+            code, name, description, mode, branches, total_devices,
+            devices_per_branch, permissions, features,
+        ) in defaults:
+            profile_id = str(uuid.uuid5(
+                uuid.NAMESPACE_URL,
+                f"eshok-license-profile:{product_id}:{code}",
+            ))
+            connection.execute(
+                """INSERT OR IGNORE INTO license_profiles(
+                       id, product_id, code, name, description, license_mode,
+                       max_branches, max_devices_total, max_devices_per_branch,
+                       permissions_json, features_json, profile_kind, status,
+                       created_at, updated_at
+                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'template', 'active', ?, ?)""",
+                (
+                    profile_id, product_id, code, name, description, mode,
+                    branches, total_devices, devices_per_branch,
+                    json.dumps(permissions, ensure_ascii=False),
+                    json.dumps(features, ensure_ascii=False), now, now,
+                ),
+            )
+
+    def list_license_profiles(
+        self,
+        product_code: str | None = None,
+        *,
+        include_disabled: bool = True,
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        parameters: list[Any] = []
+        if product_code and product_code.strip():
+            clauses.append("p.code = ? COLLATE NOCASE")
+            parameters.append(product_code.strip())
+        if not include_disabled:
+            clauses.append("lp.status = 'active'")
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        with database(self.database_path) as connection:
+            rows = connection.execute(
+                f"""SELECT lp.*, p.code AS product_code, p.name AS product_name
+                    FROM license_profiles lp
+                    JOIN products p ON p.id = lp.product_id
+                    {where}
+                    ORDER BY p.code COLLATE NOCASE, lp.profile_kind, lp.name COLLATE NOCASE""",
+                parameters,
+            ).fetchall()
+        return [self._profile_values(row) for row in rows]
+
+    def get_license_profile(self, profile_id: str) -> dict[str, Any]:
+        with database(self.database_path) as connection:
+            row = connection.execute(
+                """SELECT lp.*, p.code AS product_code, p.name AS product_name
+                   FROM license_profiles lp
+                   JOIN products p ON p.id = lp.product_id
+                   WHERE lp.id = ?""",
+                (profile_id,),
+            ).fetchone()
+        if row is None:
+            raise LicenseAuthorityError(
+                404, "LICENSE_PROFILE_NOT_FOUND", "No se encontró el perfil de licencia."
+            )
+        return self._profile_values(row)
+
+    @staticmethod
+    def _validate_profile_configuration(
+        product_code: str,
+        code: str,
+        name: str,
+        license_mode: str,
+        max_branches: int,
+        max_devices_total: int,
+        max_devices_per_branch: int,
+        permissions: list[str],
+        features: list[str],
+    ) -> tuple[str, str, str, list[str], list[str]]:
+        normalized_code = code.strip().lower()
+        normalized_name = name.strip()
+        normalized_mode = license_mode.strip().lower()
+        if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{1,63}", normalized_code):
+            raise ValueError("El código del perfil debe tener entre 2 y 64 caracteres y usar letras, números, punto, guion o guion bajo.")
+        if not normalized_name or len(normalized_name) > 120:
+            raise ValueError("El nombre del perfil debe tener entre 1 y 120 caracteres.")
+        allowed_modes = {
+            "standard", "single_device", "multi_device", "multi_branch", "custom",
+        }
+        if normalized_mode not in allowed_modes:
+            raise ValueError("La modalidad de licencia no es válida.")
+        if not all(
+            1 <= int(value) <= 100
+            for value in (max_branches, max_devices_total, max_devices_per_branch)
+        ):
+            raise ValueError("Los límites de sucursales y dispositivos deben estar entre 1 y 100.")
+        normalized_product = product_code.strip().lower()
+        if normalized_product == "eshokfix":
+            if max_devices_total > max_branches * max_devices_per_branch:
+                raise ValueError("El total de dispositivos no puede superar la capacidad combinada de sucursales.")
+            if normalized_mode == "standard":
+                raise ValueError("eShokFix requiere una modalidad individual, multidispositivo, multisucursal o personalizada.")
+            if normalized_mode == "single_device" and (
+                max_branches != 1 or max_devices_total != 1 or max_devices_per_branch != 1
+            ):
+                raise ValueError("La modalidad individual debe permitir una sucursal y un dispositivo.")
+            if normalized_mode == "multi_device" and (
+                max_branches != 1 or max_devices_total < 2
+            ):
+                raise ValueError("La modalidad multidispositivo requiere una sucursal y al menos dos dispositivos.")
+            if normalized_mode == "multi_branch":
+                if max_branches < 2:
+                    raise ValueError("La modalidad multisucursal requiere al menos dos sucursales.")
+                if max_devices_total < max_branches:
+                    raise ValueError("La licencia multisucursal debe permitir al menos un dispositivo por sucursal.")
+        elif normalized_mode != "standard":
+            raise ValueError("Otros productos deben utilizar modalidad estándar.")
+        elif max_branches != 1 or max_devices_per_branch != 1:
+            raise ValueError("La modalidad estándar utiliza límites de sucursales y dispositivos iguales a uno.")
+        normalized_permissions = sorted({
+            str(value).strip() for value in permissions if str(value).strip()
+        })
+        normalized_features = sorted({
+            str(value).strip().lower() for value in features if str(value).strip()
+        })
+        if not normalized_permissions or len(normalized_permissions) > 50:
+            raise ValueError("El perfil debe incluir entre 1 y 50 permisos.")
+        if len(normalized_features) > 50 or any(
+            not re.fullmatch(r"[a-z0-9][a-z0-9._-]{1,63}", value)
+            for value in normalized_features
+        ):
+            raise ValueError("Las capacidades del perfil contienen una clave no válida.")
+        return (
+            normalized_code, normalized_name, normalized_mode,
+            normalized_permissions, normalized_features,
+        )
+
+    def create_license_profile(
+        self,
+        product_code: str,
+        code: str,
+        name: str,
+        description: str,
+        license_mode: str,
+        max_branches: int,
+        max_devices_total: int,
+        max_devices_per_branch: int,
+        permissions: list[str],
+        features: list[str],
+        actor: str,
+    ) -> dict[str, Any]:
+        product_code = product_code.strip().lower()
+        (
+            code, name, license_mode, permissions, features,
+        ) = self._validate_profile_configuration(
+            product_code, code, name, license_mode,
+            max_branches, max_devices_total, max_devices_per_branch,
+            permissions, features,
+        )
+        normalized_description = description.strip()[:1000]
+        profile_id = str(uuid.uuid4())
+        now = iso(utc_now())
+        with database(self.database_path) as connection:
+            product = connection.execute(
+                "SELECT id, status FROM products WHERE code = ? COLLATE NOCASE",
+                (product_code,),
+            ).fetchone()
+            if product is None:
+                raise LicenseAuthorityError(404, "PRODUCT_NOT_FOUND", "No se encontró el producto.")
+            if product["status"] != "active":
+                raise LicenseAuthorityError(409, "PRODUCT_DISABLED", "El producto está deshabilitado.")
+            try:
+                connection.execute(
+                    """INSERT INTO license_profiles(
+                           id, product_id, code, name, description, license_mode,
+                           max_branches, max_devices_total, max_devices_per_branch,
+                           permissions_json, features_json, profile_kind, status,
+                           created_at, updated_at
+                       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'template', 'active', ?, ?)""",
+                    (
+                        profile_id, product["id"], code, name, normalized_description,
+                        license_mode, max_branches, max_devices_total,
+                        max_devices_per_branch,
+                        json.dumps(permissions, ensure_ascii=False),
+                        json.dumps(features, ensure_ascii=False), now, now,
+                    ),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise LicenseAuthorityError(
+                    409, "LICENSE_PROFILE_CODE_EXISTS",
+                    "Ya existe un perfil con ese código para el producto.",
+                ) from exc
+            self._event(
+                connection, None, "license.profile_created", actor,
+                {
+                    "profile_id": profile_id, "product_code": product_code,
+                    "profile_code": code, "license_mode": license_mode,
+                },
+            )
+        return self.get_license_profile(profile_id)
+
+    def update_license_profile(
+        self,
+        profile_id: str,
+        *,
+        name: str,
+        description: str,
+        license_mode: str,
+        max_branches: int,
+        max_devices_total: int,
+        max_devices_per_branch: int,
+        permissions: list[str],
+        features: list[str],
+        status: str,
+        actor: str,
+    ) -> dict[str, Any]:
+        normalized_status = status.strip().lower()
+        if normalized_status not in {"active", "disabled"}:
+            raise ValueError("El estado del perfil debe ser active o disabled.")
+        with database(self.database_path) as connection:
+            current = connection.execute(
+                """SELECT lp.*, p.code AS product_code
+                   FROM license_profiles lp
+                   JOIN products p ON p.id = lp.product_id
+                   WHERE lp.id = ?""",
+                (profile_id,),
+            ).fetchone()
+            if current is None:
+                raise LicenseAuthorityError(
+                    404, "LICENSE_PROFILE_NOT_FOUND", "No se encontró el perfil de licencia."
+                )
+            (
+                _code, name, license_mode, permissions, features,
+            ) = self._validate_profile_configuration(
+                current["product_code"], current["code"], name, license_mode,
+                max_branches, max_devices_total, max_devices_per_branch,
+                permissions, features,
+            )
+            connection.execute(
+                """UPDATE license_profiles
+                   SET name = ?, description = ?, license_mode = ?,
+                       max_branches = ?, max_devices_total = ?,
+                       max_devices_per_branch = ?, permissions_json = ?,
+                       features_json = ?, status = ?, updated_at = ?
+                   WHERE id = ?""",
+                (
+                    name, description.strip()[:1000], license_mode,
+                    max_branches, max_devices_total, max_devices_per_branch,
+                    json.dumps(permissions, ensure_ascii=False),
+                    json.dumps(features, ensure_ascii=False),
+                    normalized_status, iso(utc_now()), profile_id,
+                ),
+            )
+            self._event(
+                connection, None, "license.profile_updated", actor,
+                {"profile_id": profile_id, "status": normalized_status},
+            )
+        return self.get_license_profile(profile_id)
+
     def issue_license(
         self,
         product_code: str,
@@ -350,8 +651,37 @@ class LicenseAuthority:
         sale_note: str = "",
         payment_confirmed: bool = True,
         device_code: str | None = None,
+        license_profile_id: str | None = None,
     ) -> dict[str, Any]:
         pair = self._key_pair()
+        selected_profile: dict[str, Any] | None = None
+        if license_profile_id:
+            with database(self.database_path) as connection:
+                profile_row = connection.execute(
+                    """SELECT lp.*, p.code AS product_code, p.status AS product_status
+                       FROM license_profiles lp
+                       JOIN products p ON p.id = lp.product_id
+                       WHERE lp.id = ?""",
+                    (license_profile_id,),
+                ).fetchone()
+            if profile_row is None:
+                raise LicenseAuthorityError(
+                    404, "LICENSE_PROFILE_NOT_FOUND", "No se encontró el perfil seleccionado."
+                )
+            selected_profile = self._profile_values(profile_row)
+            if selected_profile["product_code"].strip().lower() != product_code.strip().lower():
+                raise LicenseAuthorityError(
+                    422, "LICENSE_PROFILE_PRODUCT_MISMATCH",
+                    "El perfil seleccionado pertenece a otro producto.",
+                )
+            if selected_profile["status"] != "active" or selected_profile["product_status"] != "active":
+                raise LicenseAuthorityError(
+                    409, "LICENSE_PROFILE_DISABLED", "El perfil seleccionado está deshabilitado."
+                )
+            branch_limit = int(selected_profile["max_branches"])
+            devices_per_branch = int(selected_profile["max_devices_per_branch"])
+            max_activations = int(selected_profile["max_devices_total"])
+            permissions = list(selected_profile["permissions"])
         now = utc_now()
         start = not_before or now
         start_iso = iso(start)
@@ -376,16 +706,57 @@ class LicenseAuthority:
         if product_code.strip().lower() == "eshokfix":
             capacity = branch_limit * devices_per_branch
             if capacity > 100:
-                raise ValueError("La capacidad total de la licencia no puede superar 100 dispositivos.")
-            max_activations = capacity
+                raise ValueError("La capacidad de sucursales y dispositivos no puede superar 100 plazas.")
+            if selected_profile is not None:
+                if max_activations > capacity:
+                    raise ValueError("El total de dispositivos del perfil supera la capacidad por sucursal.")
+            else:
+                max_activations = capacity
         else:
             branch_limit = 1
             devices_per_branch = 1
-        normalized_permissions = sorted({permission.strip() for permission in permissions})
+        normalized_permissions = sorted({permission.strip() for permission in permissions if permission.strip()})
         if not normalized_subject:
             raise ValueError("El titular de la licencia es obligatorio.")
         if not normalized_permissions or any(not item for item in normalized_permissions):
             raise ValueError("La licencia debe incluir permisos válidos.")
+
+        if selected_profile is not None:
+            license_mode = str(selected_profile["license_mode"])
+            max_devices_total = int(selected_profile["max_devices_total"])
+            features = list(selected_profile["features"])
+            profile_code = str(selected_profile["code"])
+            profile_name = str(selected_profile["name"])
+            profile_snapshot_source = "profile_template"
+        else:
+            if product_code.strip().lower() != "eshokfix":
+                license_mode = "standard"
+            elif branch_limit > 1:
+                license_mode = "multi_branch"
+            elif devices_per_branch > 1 or max_activations > 1:
+                license_mode = "multi_device"
+            else:
+                license_mode = "single_device"
+            max_devices_total = max_activations
+            features = ["lectura.sync"] if license_mode in {"multi_device", "multi_branch"} else []
+            profile_code = None
+            profile_name = "Configuración personalizada"
+            profile_snapshot_source = "manual_issuance"
+
+        profile_snapshot = {
+            "schema_version": 1,
+            "source": profile_snapshot_source,
+            "profile_id": selected_profile["id"] if selected_profile else None,
+            "profile_code": profile_code,
+            "profile_name": profile_name,
+            "license_mode": license_mode,
+            "max_branches": branch_limit,
+            "max_devices_total": max_devices_total,
+            "max_devices_per_branch": devices_per_branch,
+            "permissions": normalized_permissions,
+            "features": features,
+            "preserves_legacy_limits": True,
+        }
 
         license_id = str(uuid.uuid4())
         # Organization identity is independent from the license record and key.
@@ -426,6 +797,10 @@ class LicenseAuthority:
                 "max_activations": max_activations,
                 "branch_limit": branch_limit,
                 "devices_per_branch": devices_per_branch,
+                "license_mode": license_mode,
+                "max_devices_total": max_devices_total,
+                "features": features,
+                **({"license_profile_code": profile_code} if profile_code else {}),
                 "issued_at": issued_at,
                 "not_before": start_iso,
                 "expires_at": expires_iso,
@@ -442,8 +817,9 @@ class LicenseAuthority:
                        subject, sale_note, payment_confirmed, payment_confirmed_at,
                        payment_confirmed_by, max_activations, permissions_json,
                        issued_at, not_before, expires_at, document_json, signature,
-                       key_id, branch_limit, devices_per_branch
-                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                       key_id, branch_limit, devices_per_branch,
+                       license_profile_id, license_mode, max_devices_total, profile_snapshot_json
+                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     license_id,
                     organization_id,
@@ -465,6 +841,10 @@ class LicenseAuthority:
                     pair.key_id,
                     branch_limit,
                     devices_per_branch,
+                    selected_profile["id"] if selected_profile else None,
+                    license_mode,
+                    max_devices_total,
+                    json.dumps(profile_snapshot, ensure_ascii=False, sort_keys=True),
                 ),
             )
             self._event(
@@ -477,6 +857,9 @@ class LicenseAuthority:
                     "max_activations": max_activations,
                     "branch_limit": branch_limit,
                     "devices_per_branch": devices_per_branch,
+                    "license_mode": license_mode,
+                    "max_devices_total": max_devices_total,
+                    "license_profile_id": selected_profile["id"] if selected_profile else None,
                     "payment_confirmed": True,
                     "payment_confirmed_by": actor,
                     **({"device_code": normalized_device_code} if normalized_device_code else {}),
@@ -786,7 +1169,8 @@ class LicenseAuthority:
         with database(self.database_path) as connection:
             rows = connection.execute(
                 """SELECT l.id, l.organization_id, l.subject, l.max_activations, l.branch_limit,
-                          l.devices_per_branch, l.issued_at, l.not_before,
+                          l.devices_per_branch, l.license_profile_id, l.license_mode,
+                          l.max_devices_total, l.profile_snapshot_json, l.issued_at, l.not_before,
                           l.expires_at, l.revoked_at,
                           p.code AS product_code, p.name AS product_name,
                           p.status AS product_status,
@@ -1283,6 +1667,24 @@ class LicenseAuthority:
             "max_activations": row["max_activations"],
             "branch_limit": row.get("branch_limit", 1),
             "devices_per_branch": row.get("devices_per_branch", 1),
+            "license_profile_id": row.get("license_profile_id"),
+            "license_mode": row.get("license_mode") or "standard",
+            "max_devices_total": row.get("max_devices_total") or row.get("max_activations", 1),
+            "profile_snapshot": (
+                json.loads(row["profile_snapshot_json"])
+                if isinstance(row.get("profile_snapshot_json"), str)
+                and row.get("profile_snapshot_json") else {}
+            ),
+            "license_profile_name": (
+                json.loads(row["profile_snapshot_json"]).get("profile_name")
+                if isinstance(row.get("profile_snapshot_json"), str)
+                and row.get("profile_snapshot_json") else None
+            ),
+            "features": (
+                json.loads(row["profile_snapshot_json"]).get("features", [])
+                if isinstance(row.get("profile_snapshot_json"), str)
+                and row.get("profile_snapshot_json") else []
+            ),
             "active_devices": row.get("active_devices", 0),
             "active_branches": row.get("active_branches", 0),
             "active_activations": row.get("active_activations", 0),

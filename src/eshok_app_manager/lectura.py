@@ -36,6 +36,8 @@ class LecturaService:
             row = connection.execute(
                 """SELECT d.*, b.status AS branch_status, l.revoked_at AS license_revoked_at,
                           l.expires_at, l.not_before, l.issued_at, l.subject,
+                          l.license_mode, l.max_devices_total, l.max_activations,
+                          l.branch_limit, l.devices_per_branch, l.profile_snapshot_json,
                           p.status AS product_status
                    FROM license_devices d
                    JOIN license_branches b ON b.id = d.branch_id
@@ -55,6 +57,29 @@ class LecturaService:
         if state != "active":
             raise LicenseAuthorityError(
                 403, f"LICENSE_{state.upper()}", "La licencia no permite sincronizar datos."
+            )
+        try:
+            snapshot = json.loads(row["profile_snapshot_json"] or "{}")
+        except (TypeError, json.JSONDecodeError):
+            snapshot = {}
+        features = snapshot.get("features", []) if isinstance(snapshot, dict) else []
+        if not isinstance(features, list):
+            features = []
+        # Legacy fallback is deliberately narrow: multi-device or multi-branch
+        # limits were the previous enterprise entitlement for Lectura. A
+        # single-device license without recorded sync history remains local-only.
+        if not features and row["profile_snapshot_json"] is None:
+            if (
+                int(row["branch_limit"] or 1) > 1
+                or int(row["devices_per_branch"] or 1) > 1
+                or int(row["max_devices_total"] or row["max_activations"] or 1) > 1
+            ):
+                features = ["lectura.sync"]
+        if "lectura.sync" not in features:
+            raise LicenseAuthorityError(
+                403,
+                "LICENSE_FEATURE_NOT_ENABLED",
+                "Esta licencia no incluye la capacidad de sincronización Lectura eShok.",
             )
         return dict(row)
 
