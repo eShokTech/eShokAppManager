@@ -38,7 +38,7 @@ from .database import database, initialize
 from .enterprise_identity import EnterpriseIdentityService, register_identity_routes
 from .enterprise_licensing import EnterpriseLicenseService
 from .key_store import Ed25519KeyStore
-from .lectura import LecturaService
+from .lectura import MAX_ATTACHMENT_BYTES, LecturaService
 from .licensing import LicenseAuthority, LicenseAuthorityError
 
 PUBLIC_GATEWAY_HOST = "127.0.0.1"
@@ -472,12 +472,87 @@ def create_public_license_app(
             )
         except LicenseAuthorityError as exc:
             raise raise_authority_error(exc) from exc
-        if not result["duplicate"]:
+        has_pending_attachment = (
+            operation.get("entity_type") == "service.evidence"
+            and isinstance(operation.get("payload"), dict)
+            and operation["payload"].get("has_file") is True
+        ) if isinstance(operation, dict) else False
+        if not result["duplicate"] and not has_pending_attachment:
             await notify_lectura(
                 str(result["license_id"]), int(result["sequence"]),
                 str(result["device_id"]),
             )
         return {key: value for key, value in result.items() if key not in {"license_id", "device_id"}}
+
+    @app.put("/api/v1/lectura/attachments/{operation_id}")
+    async def lectura_upload_attachment(operation_id: str, request: Request) -> dict[str, object]:
+        content_length = request.headers.get("content-length")
+        if content_length:
+            try:
+                if int(content_length) > MAX_ATTACHMENT_BYTES:
+                    raise HTTPException(status_code=413, detail={
+                        "code": "ATTACHMENT_TOO_LARGE",
+                        "message": "El archivo supera el límite de 20 MB.",
+                    })
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail="Content-Length inválido.") from exc
+
+        chunks: list[bytes] = []
+        received = 0
+        async for chunk in request.stream():
+            received += len(chunk)
+            if received > MAX_ATTACHMENT_BYTES:
+                raise HTTPException(status_code=413, detail={
+                    "code": "ATTACHMENT_TOO_LARGE",
+                    "message": "El archivo supera el límite de 20 MB.",
+                })
+            chunks.append(chunk)
+
+        try:
+            result = lectura.store_attachment(
+                activation_token=request.headers.get("x-activation-token", ""),
+                installation_id=request.headers.get("x-installation-id", ""),
+                operation_id=operation_id,
+                content=b"".join(chunks),
+                mime_type=request.headers.get("content-type", "application/octet-stream").split(";", 1)[0].strip().lower(),
+            )
+        except LicenseAuthorityError as exc:
+            raise raise_authority_error(exc) from exc
+
+        if not result["duplicate"]:
+            await notify_lectura(
+                str(result["license_id"]),
+                int(result["sequence"]),
+                str(result["device_id"]),
+            )
+        return {
+            key: value for key, value in result.items()
+            if key not in {"license_id", "device_id"}
+        }
+
+    @app.get("/api/v1/lectura/attachments/{operation_id}")
+    def lectura_download_attachment(operation_id: str, request: Request) -> Response:
+        try:
+            content, metadata = lectura.read_attachment(
+                activation_token=request.headers.get("x-activation-token", ""),
+                installation_id=request.headers.get("x-installation-id", ""),
+                operation_id=operation_id,
+            )
+        except LicenseAuthorityError as exc:
+            raise raise_authority_error(exc) from exc
+        from urllib.parse import quote
+
+        return Response(
+            content=content,
+            media_type=metadata["mime_type"],
+            headers={
+                "Cache-Control": "no-store",
+                "X-Content-SHA256": str(metadata["sha256"]),
+                "X-File-Size": str(metadata["file_size"]),
+                "X-File-Name": quote(str(metadata["file_name"]), safe=""),
+                "Content-Disposition": "attachment",
+            },
+        )
 
     @app.post("/api/v1/lectura/changes")
     def lectura_pull(payload: dict[str, object]) -> dict[str, object]:
