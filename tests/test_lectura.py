@@ -570,3 +570,132 @@ def test_app_manager_admin_can_inspect_lectura_delivery_and_filter_operations(tm
         )
         assert no_match.status_code == 200
         assert no_match.json() == []
+
+
+def test_lectura_evidence_attachments_are_authenticated_and_cursor_safe(tmp_path):
+    import hashlib
+
+    settings = Settings(data_dir=tmp_path)
+    key_store = Ed25519KeyStore(tmp_path / "keys", protector=TestProtector())
+    initialize(settings.database_path)
+    authority = LicenseAuthority(settings.database_path, key_store)
+    authority.create_product("eshokfix", "eShokFix", 7, "owner")
+    issued = authority.issue_license(
+        "eshokfix", "Cliente evidencia", 1, ["use", "updates"],
+        None, None, "owner", branch_limit=2, devices_per_branch=2,
+    )
+
+    with TestClient(create_public_license_app(settings, key_store=key_store)) as client:
+        primary, secondary = _activate_pair(client, issued["license_key"])
+        operation_id = str(uuid.uuid4())
+        content = b"\xff\xd8\xffeShok evidence payload"
+        digest = hashlib.sha256(content).hexdigest()
+        operation = {
+            "operation_id": operation_id,
+            "entity_type": "service.evidence",
+            "entity_id": "evidence-remote-001",
+            "action": "upsert",
+            "base_sequence": 0,
+            "payload": {
+                "attachment_id": operation_id,
+                "order_remote_id": "remote-order-001",
+                "caption": "Estado al recibir",
+                "kind": "photo",
+                "created_at": "2026-12-07T18:00:00Z",
+                "has_file": True,
+                "file_name": "estado-inicial.jpg",
+                "mime_type": "image/jpeg",
+                "file_size": len(content),
+                "sha256": digest,
+            },
+        }
+        pushed = client.post(
+            "/api/v1/lectura/operations",
+            json={
+                "activation_token": primary["activation_token"],
+                "installation_id": "lectura-primary",
+                "operation": operation,
+            },
+        )
+        assert pushed.status_code == 200, pushed.text
+        sequence = pushed.json()["sequence"]
+
+        # A receiver cannot move beyond an evidence item until its binary is ready.
+        waiting = client.post(
+            "/api/v1/lectura/changes",
+            json={
+                "activation_token": secondary["activation_token"],
+                "installation_id": "lectura-secondary",
+                "after": 0,
+            },
+        )
+        assert waiting.status_code == 200, waiting.text
+        assert waiting.json()["changes"] == []
+        assert waiting.json()["next_cursor"] == 0
+        assert waiting.json()["has_more"] is True
+
+        upload_headers = {
+            "X-Activation-Token": primary["activation_token"],
+            "X-Installation-ID": "lectura-primary",
+            "Content-Type": "image/jpeg",
+        }
+        uploaded = client.put(
+            f"/api/v1/lectura/attachments/{operation_id}",
+            content=content,
+            headers=upload_headers,
+        )
+        assert uploaded.status_code == 200, uploaded.text
+        assert uploaded.json()["stored"] is True
+        assert uploaded.json()["duplicate"] is False
+        assert uploaded.json()["sequence"] == sequence
+
+        duplicate = client.put(
+            f"/api/v1/lectura/attachments/{operation_id}",
+            content=content,
+            headers=upload_headers,
+        )
+        assert duplicate.status_code == 200, duplicate.text
+        assert duplicate.json()["duplicate"] is True
+
+        delivered = client.post(
+            "/api/v1/lectura/changes",
+            json={
+                "activation_token": secondary["activation_token"],
+                "installation_id": "lectura-secondary",
+                "after": 0,
+            },
+        )
+        assert delivered.status_code == 200, delivered.text
+        assert delivered.json()["next_cursor"] == sequence
+        assert len(delivered.json()["changes"]) == 1
+        assert delivered.json()["changes"][0]["payload"]["sha256"] == digest
+
+        download_headers = {
+            "X-Activation-Token": secondary["activation_token"],
+            "X-Installation-ID": "lectura-secondary",
+        }
+        downloaded = client.get(
+            f"/api/v1/lectura/attachments/{operation_id}",
+            headers=download_headers,
+        )
+        assert downloaded.status_code == 200, downloaded.text
+        assert downloaded.content == content
+        assert downloaded.headers["x-content-sha256"] == digest
+        assert downloaded.headers["x-file-size"] == str(len(content))
+
+        tampered = client.put(
+            f"/api/v1/lectura/attachments/{operation_id}",
+            content=b"tampered",
+            headers=upload_headers,
+        )
+        assert tampered.status_code == 422
+        assert tampered.json()["detail"]["code"] == "ATTACHMENT_SIZE_MISMATCH"
+
+        unauthorized = client.get(
+            f"/api/v1/lectura/attachments/{operation_id}",
+            headers={
+                "X-Activation-Token": "invalid-token",
+                "X-Installation-ID": "lectura-secondary",
+            },
+        )
+        assert unauthorized.status_code == 401
