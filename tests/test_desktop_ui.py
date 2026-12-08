@@ -689,3 +689,33 @@ def test_lectura_monitor_shows_active_licenses_before_first_sync_and_single_bran
     finally:
         window.close()
 
+
+def test_license_creation_is_embedded_and_commercial_label_is_not_a_window(
+    qapp: QApplication,
+) -> None:
+    client = Mock()
+    client.list_products.return_value = [
+        {
+            "code": "eshokfix",
+            "name": "eShokFix",
+            "status": "active",
+            "offline_grace_days": 7,
+        }
+    ]
+    client.list_license_profiles.return_value = []
+    client.list_licenses.return_value = []
+
+    page = LicenseManagerPage(client, "session-token", lambda: None)
+    try:
+        assert page.license_views.indexOf(page.issue_form_page) >= 0
+        assert page.issue_profile_label.parentWidget() is not None
+        assert not page.issue_profile_label.isWindow()
+        assert not hasattr(page, "issue_dialog")
+
+        page.toggle_issue_form()
+        assert page.license_views.currentWidget() is page.issue_form_page
+
+        page.show_license_list()
+        assert page.license_views.currentWidget() is page.license_list_page
+    finally:
+        page.close()
