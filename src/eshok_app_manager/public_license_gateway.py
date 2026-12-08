@@ -519,12 +519,13 @@ def create_public_license_app(
         except LicenseAuthorityError as exc:
             raise raise_authority_error(exc) from exc
 
-        if not result["duplicate"]:
-            await notify_lectura(
-                str(result["license_id"]),
-                int(result["sequence"]),
-                str(result["device_id"]),
-            )
+        # Notify again on an idempotent retry too. The first upload may
+        # have completed while the HTTP response was lost.
+        await notify_lectura(
+            str(result["license_id"]),
+            int(result["sequence"]),
+            str(result["device_id"]),
+        )
         return {
             key: value for key, value in result.items()
             if key not in {"license_id", "device_id"}
