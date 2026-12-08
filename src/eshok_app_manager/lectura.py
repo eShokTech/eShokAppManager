@@ -5,13 +5,18 @@ import hashlib
 import json
 import re
 import uuid
+import hashlib
+from pathlib import Path
 from typing import Any
 
 from .database import database
 from .licensing import LicenseAuthority, LicenseAuthorityError, iso, utc_now
 
 MAX_OPERATION_BYTES = 256 * 1024
+MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024
+_ALLOWED_ATTACHMENT_TYPES = {"image/jpeg", "image/png", "image/webp", "application/pdf", "application/octet-stream"}
 ENTITY_TYPE = re.compile(r"^[a-z][a-z0-9_.-]{0,63}$")
+_SHA256 = re.compile(r"^[a-f0-9]{64}$")
 
 
 def _token_hash(value: str) -> str:
@@ -24,6 +29,7 @@ class LecturaService:
     def __init__(self, database_path, authority: LicenseAuthority) -> None:
         self.database_path = database_path
         self.authority = authority
+        self.attachment_directory = Path(database_path).parent / "lectura_attachments"
 
     def authorize_device(self, activation_token: str, installation_id: str) -> dict[str, Any]:
         token = activation_token.strip()
@@ -226,6 +232,172 @@ class LecturaService:
             "license_id": device["license_id"], "device_id": device["id"],
         }
 
+    def _attachment_operation(
+        self,
+        activation_token: str,
+        installation_id: str,
+        operation_id: str,
+    ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+        try:
+            normalized_id = str(uuid.UUID(operation_id.strip()))
+        except (ValueError, TypeError, AttributeError) as exc:
+            raise LicenseAuthorityError(
+                422, "INVALID_ATTACHMENT_ID", "El adjunto necesita un UUID de operación válido."
+            ) from exc
+
+        device = self.authorize_device(activation_token, installation_id)
+        with database(self.database_path) as connection:
+            row = connection.execute(
+                """SELECT sequence, license_id, device_id, entity_type, action, payload_json
+                   FROM lectura_operations
+                   WHERE license_id = ? AND operation_id = ?""",
+                (device["license_id"], normalized_id),
+            ).fetchone()
+        if row is None or row["entity_type"] != "service.evidence" or row["action"] != "upsert":
+            raise LicenseAuthorityError(
+                404, "ATTACHMENT_OPERATION_NOT_FOUND",
+                "No existe una operación de evidencia autorizada para este adjunto.",
+            )
+        try:
+            payload = json.loads(row["payload_json"])
+        except (TypeError, json.JSONDecodeError) as exc:
+            raise LicenseAuthorityError(
+                409, "ATTACHMENT_METADATA_INVALID", "Los metadatos del adjunto no son válidos."
+            ) from exc
+        if not isinstance(payload, dict) or payload.get("has_file") is not True:
+            raise LicenseAuthorityError(
+                409, "ATTACHMENT_NOT_REQUIRED", "La evidencia no declara un archivo para transferir."
+            )
+        if payload.get("attachment_id") != normalized_id:
+            raise LicenseAuthorityError(
+                409, "ATTACHMENT_ID_MISMATCH", "El identificador del adjunto no coincide con la operación."
+            )
+        file_name = payload.get("file_name")
+        mime_type = payload.get("mime_type")
+        file_size = payload.get("file_size")
+        expected_hash = payload.get("sha256")
+        if (
+            not isinstance(file_name, str)
+            or not file_name.strip()
+            or len(file_name) > 180
+            or file_name in {".", ".."}
+            or "/" in file_name
+            or "\\" in file_name
+            or Path(file_name).name != file_name
+            or not isinstance(mime_type, str)
+            or mime_type not in _ALLOWED_ATTACHMENT_TYPES
+            or isinstance(file_size, bool)
+            or not isinstance(file_size, int)
+            or not 1 <= file_size <= MAX_ATTACHMENT_BYTES
+            or not isinstance(expected_hash, str)
+            or not _SHA256.fullmatch(expected_hash)
+        ):
+            raise LicenseAuthorityError(
+                422, "ATTACHMENT_METADATA_INVALID", "Los metadatos del archivo no cumplen el contrato."
+            )
+        return dict(device), dict(row), payload
+
+    def store_attachment(
+        self,
+        activation_token: str,
+        installation_id: str,
+        operation_id: str,
+        content: bytes,
+        mime_type: str,
+    ) -> dict[str, Any]:
+        device, row, payload = self._attachment_operation(
+            activation_token, installation_id, operation_id
+        )
+        if not isinstance(content, bytes) or not 1 <= len(content) <= MAX_ATTACHMENT_BYTES:
+            raise LicenseAuthorityError(
+                413, "ATTACHMENT_TOO_LARGE", "El archivo debe tener entre 1 byte y 20 MB."
+            )
+        if mime_type != payload["mime_type"]:
+            raise LicenseAuthorityError(
+                415, "ATTACHMENT_TYPE_MISMATCH", "El tipo de contenido no coincide con la evidencia."
+            )
+        if len(content) != payload["file_size"]:
+            raise LicenseAuthorityError(
+                422, "ATTACHMENT_SIZE_MISMATCH", "El tamaño del archivo no coincide con sus metadatos."
+            )
+        actual_hash = hashlib.sha256(content).hexdigest()
+        if actual_hash != payload["sha256"]:
+            raise LicenseAuthorityError(
+                422, "ATTACHMENT_HASH_MISMATCH", "La huella SHA-256 del archivo no coincide."
+            )
+
+        operation_uuid = str(uuid.UUID(operation_id))
+        target_directory = self.attachment_directory / str(device["license_id"])
+        target_directory.mkdir(parents=True, exist_ok=True)
+        target = target_directory / f"{operation_uuid}.bin"
+        if target.exists():
+            existing = target.read_bytes()
+            if (
+                len(existing) == len(content)
+                and hashlib.sha256(existing).hexdigest() == actual_hash
+            ):
+                return {
+                    "stored": True,
+                    "duplicate": True,
+                    "sequence": int(row["sequence"]),
+                    "license_id": str(row["license_id"]),
+                    "device_id": str(row["device_id"]),
+                    "file_name": payload["file_name"],
+                    "file_size": len(content),
+                    "sha256": actual_hash,
+                }
+            raise LicenseAuthorityError(
+                409, "ATTACHMENT_IMMUTABLE", "El adjunto ya existe y no puede reemplazarse."
+            )
+
+        temporary = target_directory / f".{operation_uuid}.{uuid.uuid4().hex}.tmp"
+        try:
+            temporary.write_bytes(content)
+            temporary.replace(target)
+        finally:
+            temporary.unlink(missing_ok=True)
+        return {
+            "stored": True,
+            "duplicate": False,
+            "sequence": int(row["sequence"]),
+            "license_id": str(row["license_id"]),
+            "device_id": str(row["device_id"]),
+            "file_name": payload["file_name"],
+            "file_size": len(content),
+            "sha256": actual_hash,
+        }
+
+    def read_attachment(
+        self,
+        activation_token: str,
+        installation_id: str,
+        operation_id: str,
+    ) -> tuple[bytes, dict[str, Any]]:
+        device, row, payload = self._attachment_operation(
+            activation_token, installation_id, operation_id
+        )
+        operation_uuid = str(uuid.UUID(operation_id))
+        target = self.attachment_directory / str(device["license_id"]) / f"{operation_uuid}.bin"
+        if not target.is_file():
+            raise LicenseAuthorityError(
+                404, "ATTACHMENT_NOT_READY", "El archivo todavía no terminó de sincronizarse."
+            )
+        content = target.read_bytes()
+        if (
+            len(content) != payload["file_size"]
+            or hashlib.sha256(content).hexdigest() != payload["sha256"]
+        ):
+            raise LicenseAuthorityError(
+                409, "ATTACHMENT_CORRUPTED", "El archivo almacenado no superó la verificación de integridad."
+            )
+        return content, {
+            "sequence": int(row["sequence"]),
+            "file_name": payload["file_name"],
+            "mime_type": payload["mime_type"],
+            "file_size": len(content),
+            "sha256": payload["sha256"],
+        }
+
     def device_status(
         self, activation_token: str, installation_id: str,
     ) -> dict[str, Any]:
@@ -307,8 +479,37 @@ class LecturaService:
                    ORDER BY sequence ASC LIMIT ?""",
                 (device["license_id"], after, limit),
             ).fetchall()
-        # Advance over every scanned row, including operations created by this
-        # device. Only remote operations are returned to the caller.
+        # An evidence operation with a photo/document is not deliverable until
+        # its immutable binary attachment has been committed and verified.
+        # Keep the cursor immediately before that operation so the receiver
+        # retries it after the sender completes or retries the upload.
+        ready_rows = []
+        scanned_cursor = after
+        for row in rows:
+            if row["entity_type"] == "service.evidence" and row["action"] == "upsert":
+                try:
+                    operation_payload = json.loads(row["payload_json"])
+                except (TypeError, json.JSONDecodeError):
+                    operation_payload = {}
+                if isinstance(operation_payload, dict) and operation_payload.get("has_file") is True:
+                    operation_uuid = str(uuid.UUID(row["operation_id"]))
+                    attachment = (
+                        self.attachment_directory
+                        / str(row["license_id"])
+                        / f"{operation_uuid}.bin"
+                    )
+                    expected_size = operation_payload.get("file_size")
+                    if (
+                        not attachment.is_file()
+                        or not isinstance(expected_size, int)
+                        or attachment.stat().st_size != expected_size
+                    ):
+                        break
+            ready_rows.append(row)
+            scanned_cursor = int(row["sequence"])
+
+        # Advance over every ready row, including operations created by this
+        # device. An unavailable attachment blocks only the cursor after it.
         changes = [
             {
                 "sequence": int(row["sequence"]),
@@ -324,10 +525,9 @@ class LecturaService:
                 "conflict_with_sequence": row["conflict_with_sequence"],
                 "created_at": row["created_at"],
             }
-            for row in rows
+            for row in ready_rows
             if row["device_id"] != device["id"]
         ]
-        scanned_cursor = int(rows[-1]["sequence"]) if rows else after
         return {
             "service": "lectura-eshok",
             "changes": changes,
