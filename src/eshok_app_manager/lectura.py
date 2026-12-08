@@ -471,7 +471,7 @@ class LecturaService:
                 (device["license_id"], device["id"], after, now),
             )
             rows = connection.execute(
-                """SELECT sequence, branch_id, device_id, operation_id, entity_type,
+                """SELECT sequence, license_id, branch_id, device_id, operation_id, entity_type,
                           entity_id, action, payload_json, base_sequence,
                           conflict_with_sequence, created_at
                    FROM lectura_operations
