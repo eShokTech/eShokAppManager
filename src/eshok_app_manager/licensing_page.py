@@ -398,7 +398,7 @@ class LicenseManagerPage(QWidget):
         toolbar.addWidget(self.issue_toggle_button)
         layout.addLayout(toolbar)
 
-        self._build_issue_dialog()
+        self._build_issue_page()
 
         self.activation_panel, activation_layout = self._card(
             "Clave de licencia · se muestra una sola vez"
@@ -762,7 +762,7 @@ class LicenseManagerPage(QWidget):
             "Define la nueva fecha de vencimiento de esta licencia.")
         self.revoke_page = self._build_internal_page("Bloquear licencia", self.revoke_panel,
             "El bloqueo se aplicará en la siguiente validación online del cliente.")
-        for internal_page in (self.license_list_page, self.activation_page,
+        for internal_page in (self.license_list_page, self.issue_form_page, self.activation_page,
                               self.details_page, self.reissue_page, self.inline_action_page,
                               self.renew_page, self.revoke_page):
             self.license_views.addWidget(internal_page)
@@ -770,19 +770,23 @@ class LicenseManagerPage(QWidget):
         self._action_return_page = self.license_list_page
         return page
 
-    def _build_issue_dialog(self) -> None:
-        """Build a focused, modal license-sale flow."""
-        self.issue_dialog = QDialog(self)
-        self.issue_dialog.setWindowTitle("Crear licencia eShok")
-        self.issue_dialog.setModal(True)
-        self.issue_dialog.setMinimumSize(680, 640)
-        self.issue_dialog.resize(780, 760)
-
-        root = QVBoxLayout(self.issue_dialog)
-        root.setContentsMargins(20, 18, 20, 16)
+    def _build_issue_page(self) -> None:
+        """Build the license-sale flow as an in-app screen, not a top-level window."""
+        self.issue_form_page = QWidget(self.license_views)
+        self.issue_form_page.setObjectName("issueFormPage")
+        self.issue_form_page.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
+        )
+        root = QVBoxLayout(self.issue_form_page)
+        root.setContentsMargins(16, 12, 16, 14)
         root.setSpacing(12)
-        heading = QVBoxLayout()
-        heading.setSpacing(3)
+        heading = QHBoxLayout()
+        heading.setSpacing(10)
+        back_button = QPushButton("‹  Volver a licencias")
+        back_button.setObjectName("backButton")
+        back_button.clicked.connect(self.show_previous_license_view)
+        title_column = QVBoxLayout()
+        title_column.setSpacing(3)
         title = QLabel("Crear licencia")
         title.setObjectName("pageTitle")
         subtitle = QLabel(
@@ -791,8 +795,10 @@ class LicenseManagerPage(QWidget):
         )
         subtitle.setObjectName("mutedText")
         subtitle.setWordWrap(True)
-        heading.addWidget(title)
-        heading.addWidget(subtitle)
+        title_column.addWidget(title)
+        title_column.addWidget(subtitle)
+        heading.addWidget(back_button, 0, Qt.AlignmentFlag.AlignVCenter)
+        heading.addLayout(title_column, 1)
         root.addLayout(heading)
 
         scroll = QScrollArea()
@@ -859,12 +865,12 @@ class LicenseManagerPage(QWidget):
         type_grid = QGridLayout()
         type_grid.setHorizontalSpacing(12)
         type_grid.addWidget(QLabel("Modalidad de creación"), 0, 0)
-        type_grid.addWidget(QLabel("Licencia predefinida"), 0, 1)
         self.issue_type_input = QComboBox()
         self.issue_type_input.addItem("Predefinida", "predefined")
         self.issue_type_input.addItem("Personalizada", "custom")
         self.issue_type_input.currentIndexChanged.connect(self.apply_issue_type_mode)
-        self.issue_profile_label = QLabel("Paquete comercial")
+        self.issue_profile_label = QLabel("Licencia predefinida")
+        type_grid.addWidget(self.issue_profile_label, 0, 1)
         self.issue_profile_input = QComboBox()
         self.issue_profile_input.currentIndexChanged.connect(
             self.apply_selected_issue_profile
@@ -992,15 +998,15 @@ class LicenseManagerPage(QWidget):
         actions = QHBoxLayout()
         actions.addStretch(1)
         cancel = QPushButton("Cancelar")
-        cancel.clicked.connect(self.issue_dialog.reject)
+        cancel.clicked.connect(self.show_license_list)
         self.issue_button = QPushButton("Generar licencia")
         self.issue_button.setObjectName("primaryButton")
         self.issue_button.clicked.connect(self.issue_license)
         actions.addWidget(cancel)
         actions.addWidget(self.issue_button)
         root.addLayout(actions)
-        self.issue_dialog.setStyleSheet(self.styleSheet() + """
-            QDialog { background: #F7F5FA; }
+        self.issue_form_page.setStyleSheet(self.styleSheet() + """
+            QWidget#issueFormPage { background: #F7F5FA; }
             QFrame#metricCard {
                 background: #FFFFFF;
                 border: 1px solid #E8E2EF;
@@ -1922,7 +1928,8 @@ class LicenseManagerPage(QWidget):
         if str(self.issue_product_input.currentData() or "").lower() == "eshokfix":
             self.issue_type_input.setCurrentIndex(0)
             self.update_license_mode()
-        self.issue_dialog.exec()
+        self.license_views.setCurrentWidget(self.issue_form_page)
+        self.issue_subject_input.setFocus()
     def create_product(self) -> None:
         code = self.product_code_input.text().strip()
         name = self.product_name_input.text().strip()
@@ -2113,7 +2120,6 @@ class LicenseManagerPage(QWidget):
         self.issue_device_code_input.clear()
         self.issue_sale_note_input.clear()
         self.issue_payment_confirmed_input.setChecked(False)
-        self.issue_dialog.accept()
         if isinstance(activation_code, str) and activation_code:
             self.activation_code_input.setText(activation_code)
             self.activation_device_code_label.setText(
