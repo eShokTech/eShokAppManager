@@ -495,6 +495,12 @@ def create_app(
                 (now, release_id),
             )
             connection.execute(
+                """UPDATE app_update_assignments
+                   SET is_active = 0, ended_at = ?
+                   WHERE release_id = ? AND is_active = 1""",
+                (now, release_id),
+            )
+            connection.execute(
                 """INSERT INTO license_events
                    (id, license_id, event_type, actor, details_json, created_at)
                    VALUES (?, NULL, 'app.update.archived', ?, ?, ?)""",
@@ -519,7 +525,9 @@ def create_app(
                    FROM license_devices d
                    JOIN license_branches b ON b.id = d.branch_id
                    JOIN licenses l ON l.id = d.license_id
+                   JOIN products p ON p.id = l.product_id
                    WHERE d.revoked_at IS NULL AND b.status = 'active'
+                     AND l.revoked_at IS NULL AND p.status = 'active'
                    ORDER BY l.subject COLLATE NOCASE, b.name COLLATE NOCASE, d.device_label"""
             ).fetchall()
             groups = connection.execute(
@@ -576,9 +584,19 @@ def create_app(
             if release["status"] != "active":
                 raise HTTPException(status_code=409, detail="No puedes asignar una versión archivada.")
             if target_type == "license":
-                exists = connection.execute("SELECT 1 FROM licenses WHERE id = ?", (target_id,)).fetchone()
+                exists = connection.execute(
+                    "SELECT 1 FROM licenses WHERE id = ? AND revoked_at IS NULL",
+                    (target_id,),
+                ).fetchone()
             elif target_type == "device":
-                exists = connection.execute("SELECT 1 FROM license_devices WHERE id = ? AND revoked_at IS NULL", (target_id,)).fetchone()
+                exists = connection.execute(
+                    """SELECT 1 FROM license_devices d
+                       JOIN license_branches b ON b.id = d.branch_id
+                       JOIN licenses l ON l.id = d.license_id
+                       WHERE d.id = ? AND d.revoked_at IS NULL
+                         AND b.status = 'active' AND l.revoked_at IS NULL""",
+                    (target_id,),
+                ).fetchone()
             elif target_type == "group":
                 exists = connection.execute("SELECT 1 FROM app_update_groups WHERE id = ? AND archived_at IS NULL", (target_id,)).fetchone()
             else:

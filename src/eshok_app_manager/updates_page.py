@@ -159,12 +159,18 @@ class UpdatesPage(QWidget):
     def refresh(self) -> None:
         try:
             self.releases = self.client.list_update_releases(self.token)
-            self.sources = self.client.list_source_update_releases(self.token)
             self.targets = self.client.list_update_targets(self.token)
             assignments = self.client.list_update_assignments(self.token)
         except APIError as exc:
             self._set_feedback(str(exc), error=True)
             return
+
+        source_error = ""
+        try:
+            self.sources = self.client.list_source_update_releases(self.token)
+        except APIError as exc:
+            self.sources = []
+            source_error = str(exc)
 
         self.source_combo.clear()
         for source in self.sources:
@@ -224,10 +230,13 @@ class UpdatesPage(QWidget):
             )
             self.device_combo.addItem(label, device.get("id"))
         self._refresh_target_choices()
-        self._set_feedback(
+        message = (
             f"{len(self.releases)} versión(es) en historial · "
             f"{len(assignments)} asignación(es), incluidas las retiradas."
         )
+        if source_error:
+            message += f" No se pudo consultar GitHub: {source_error}"
+        self._set_feedback(message, error=bool(source_error))
 
     def _refresh_target_choices(self) -> None:
         target_type = self.target_type_combo.currentData()
