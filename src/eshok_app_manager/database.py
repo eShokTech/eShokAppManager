@@ -335,6 +335,54 @@ CREATE TABLE IF NOT EXISTS enterprise_identity_login_attempts (
 
 
 
+
+APP_UPDATE_SCHEMA = """
+CREATE TABLE IF NOT EXISTS app_update_releases (
+    id TEXT PRIMARY KEY,
+    tag_name TEXT NOT NULL UNIQUE,
+    version TEXT NOT NULL,
+    version_code INTEGER NOT NULL CHECK (version_code > 0),
+    asset_size INTEGER NOT NULL CHECK (asset_size > 1024),
+    asset_api_url TEXT NOT NULL,
+    release_notes TEXT NOT NULL DEFAULT '',
+    sha256 TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'archived')),
+    imported_at TEXT NOT NULL,
+    archived_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_app_update_releases_status
+    ON app_update_releases(status, version_code DESC);
+CREATE TABLE IF NOT EXISTS app_update_groups (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    created_at TEXT NOT NULL,
+    archived_at TEXT
+);
+CREATE TABLE IF NOT EXISTS app_update_group_devices (
+    group_id TEXT NOT NULL REFERENCES app_update_groups(id) ON DELETE CASCADE,
+    device_id TEXT NOT NULL REFERENCES license_devices(id) ON DELETE RESTRICT,
+    added_at TEXT NOT NULL,
+    PRIMARY KEY(group_id, device_id)
+);
+CREATE INDEX IF NOT EXISTS idx_app_update_group_devices_device
+    ON app_update_group_devices(device_id);
+CREATE TABLE IF NOT EXISTS app_update_assignments (
+    id TEXT PRIMARY KEY,
+    release_id TEXT NOT NULL REFERENCES app_update_releases(id) ON DELETE RESTRICT,
+    target_type TEXT NOT NULL CHECK (target_type IN ('global', 'license', 'device', 'group')),
+    target_id TEXT NOT NULL DEFAULT '',
+    is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+    created_at TEXT NOT NULL,
+    created_by TEXT NOT NULL,
+    ended_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_app_update_assignments_target
+    ON app_update_assignments(target_type, target_id, is_active, created_at);
+CREATE INDEX IF NOT EXISTS idx_app_update_assignments_release
+    ON app_update_assignments(release_id, is_active);
+"""
+
+
 def connect(path: Path) -> sqlite3.Connection:
     path.parent.mkdir(parents=True, exist_ok=True)
     connection = sqlite3.connect(path, timeout=10)
@@ -464,6 +512,7 @@ def initialize(path: Path) -> None:
         # Phase 8: append-only operation log for Lectura eShok.
         connection.executescript(LECTURA_SCHEMA)
         connection.executescript(ENTERPRISE_IDENTITY_SCHEMA)
+        connection.executescript(APP_UPDATE_SCHEMA)
 
         # Phase 13: declarative license profiles. Existing signed documents,
         # keys, organization IDs, device rows and sync history are deliberately
@@ -728,7 +777,11 @@ def initialize(path: Path) -> None:
             "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (14, ?)",
             (applied_at,),
         )
-        connection.execute("PRAGMA user_version = 14")
+        connection.execute(
+            "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (15, ?)",
+            (applied_at,),
+        )
+        connection.execute("PRAGMA user_version = 15")
         connection.commit()
     finally:
         connection.close()

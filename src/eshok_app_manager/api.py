@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -11,7 +12,13 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from . import __version__
-from .app_updates import AppUpdateError, download_latest_mobile_apk, latest_mobile_release
+from .app_updates import (
+    AppUpdateError,
+    download_latest_mobile_apk,
+    download_mobile_release_apk,
+    latest_mobile_release,
+    list_mobile_releases,
+)
 from .config import Settings
 from .database import database, initialize
 from .enterprise_licensing import EnterpriseLicenseService, public_gateway_url
@@ -345,6 +352,337 @@ def create_app(
                 detail="Se requiere una cuenta administradora.",
             )
         return account
+
+
+    def _import_mobile_release(release: dict[str, Any], account: dict[str, Any]) -> dict[str, Any]:
+        tag_name = str(release["tag_name"])
+        release_id = str(uuid.uuid4())
+        apk_path = config.data_dir / "updates" / "releases" / f"{release_id}.apk"
+        try:
+            download_mobile_release_apk(
+                config.github_token or "",
+                str(release["asset_api_url"]),
+                int(release["asset_size"]),
+                apk_path,
+            )
+        except AppUpdateError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        digest = hashlib.sha256(apk_path.read_bytes()).hexdigest()
+        imported_at = iso_datetime(utc_now())
+        with database(config.database_path) as connection:
+            existing = connection.execute(
+                "SELECT * FROM app_update_releases WHERE tag_name = ?",
+                (tag_name,),
+            ).fetchone()
+            if existing is not None:
+                apk_path.unlink(missing_ok=True)
+                return dict(existing)
+            connection.execute(
+                """INSERT INTO app_update_releases
+                   (id, tag_name, version, version_code, asset_size, asset_api_url,
+                    release_notes, sha256, status, imported_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)""",
+                (
+                    release_id,
+                    tag_name,
+                    str(release["version"]),
+                    int(release["version_code"]),
+                    int(release["asset_size"]),
+                    str(release["asset_api_url"]),
+                    str(release.get("release_notes") or ""),
+                    digest,
+                    imported_at,
+                ),
+            )
+            connection.execute(
+                """INSERT INTO license_events
+                   (id, license_id, event_type, actor, details_json, created_at)
+                   VALUES (?, NULL, 'app.update.imported', ?, ?, ?)""",
+                (
+                    str(uuid.uuid4()),
+                    account["username"],
+                    json.dumps(
+                        {"release_id": release_id, "tag_name": tag_name,
+                         "version": release["version"], "sha256": digest},
+                        ensure_ascii=False,
+                    ),
+                    imported_at,
+                ),
+            )
+            row = connection.execute(
+                "SELECT * FROM app_update_releases WHERE id = ?",
+                (release_id,),
+            ).fetchone()
+        return dict(row)
+
+    @app.get("/api/v1/apps/eshokfix/updates/releases")
+    def list_eshokfix_update_releases(
+        _account: dict[str, Any] = Depends(administrator),  # noqa: B008
+    ) -> list[dict[str, Any]]:
+        with database(config.database_path) as connection:
+            rows = connection.execute(
+                """SELECT r.*,
+                          (SELECT COUNT(*) FROM app_update_assignments a
+                           WHERE a.release_id = r.id AND a.is_active = 1) AS active_assignments
+                   FROM app_update_releases r
+                   ORDER BY r.version_code DESC"""
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    @app.post("/api/v1/apps/eshokfix/updates/releases/import-latest")
+    def import_latest_eshokfix_release(
+        account: dict[str, Any] = Depends(administrator),  # noqa: B008
+    ) -> dict[str, Any]:
+        if not config.github_token:
+            raise HTTPException(
+                status_code=503,
+                detail="Falta configurar el token de lectura de GitHub en App Manager.",
+            )
+        try:
+            releases = list_mobile_releases(config.github_token)
+        except AppUpdateError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        if not releases:
+            raise HTTPException(status_code=404, detail="No hay APKs válidos publicados en GitHub.")
+        return _import_mobile_release(releases[0], account)
+
+    @app.post("/api/v1/apps/eshokfix/updates/releases/import")
+    def import_selected_eshokfix_release(
+        payload: dict[str, Any],
+        account: dict[str, Any] = Depends(administrator),  # noqa: B008
+    ) -> dict[str, Any]:
+        if not config.github_token:
+            raise HTTPException(status_code=503, detail="Falta configurar el token de lectura de GitHub.")
+        tag_name = str(payload.get("tag_name") or "").strip()
+        try:
+            releases = list_mobile_releases(config.github_token)
+        except AppUpdateError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        selected = next((item for item in releases if item["tag_name"] == tag_name), None)
+        if selected is None:
+            raise HTTPException(status_code=404, detail="No se encontró una publicación válida con esa etiqueta.")
+        return _import_mobile_release(selected, account)
+
+    @app.post("/api/v1/apps/eshokfix/updates/releases/{release_id}/archive")
+    def archive_eshokfix_release(
+        release_id: str,
+        account: dict[str, Any] = Depends(administrator),  # noqa: B008
+    ) -> dict[str, Any]:
+        now = iso_datetime(utc_now())
+        with database(config.database_path) as connection:
+            row = connection.execute(
+                "SELECT id, tag_name, status FROM app_update_releases WHERE id = ?",
+                (release_id,),
+            ).fetchone()
+            if row is None:
+                raise HTTPException(status_code=404, detail="Versión no encontrada.")
+            connection.execute(
+                "UPDATE app_update_releases SET status = 'archived', archived_at = ? WHERE id = ?",
+                (now, release_id),
+            )
+            connection.execute(
+                """INSERT INTO license_events
+                   (id, license_id, event_type, actor, details_json, created_at)
+                   VALUES (?, NULL, 'app.update.archived', ?, ?, ?)""",
+                (str(uuid.uuid4()), account["username"],
+                 json.dumps({"release_id": release_id, "tag_name": row["tag_name"]}),
+                 now),
+            )
+        return {"id": release_id, "status": "archived"}
+
+    @app.get("/api/v1/apps/eshokfix/updates/targets")
+    def list_eshokfix_update_targets(
+        _account: dict[str, Any] = Depends(administrator),  # noqa: B008
+    ) -> dict[str, Any]:
+        with database(config.database_path) as connection:
+            licenses = connection.execute(
+                """SELECT id, subject FROM licenses
+                   WHERE revoked_at IS NULL ORDER BY subject COLLATE NOCASE"""
+            ).fetchall()
+            devices = connection.execute(
+                """SELECT d.id, d.device_label, d.license_id, b.name AS branch_name,
+                          l.subject
+                   FROM license_devices d
+                   JOIN license_branches b ON b.id = d.branch_id
+                   JOIN licenses l ON l.id = d.license_id
+                   WHERE d.revoked_at IS NULL AND b.status = 'active'
+                   ORDER BY l.subject COLLATE NOCASE, b.name COLLATE NOCASE, d.device_label"""
+            ).fetchall()
+            groups = connection.execute(
+                "SELECT id, name FROM app_update_groups WHERE archived_at IS NULL ORDER BY name COLLATE NOCASE"
+            ).fetchall()
+        return {
+            "licenses": [dict(row) for row in licenses],
+            "devices": [dict(row) for row in devices],
+            "groups": [dict(row) for row in groups],
+        }
+
+    @app.get("/api/v1/apps/eshokfix/updates/assignments")
+    def list_eshokfix_update_assignments(
+        _account: dict[str, Any] = Depends(administrator),  # noqa: B008
+    ) -> list[dict[str, Any]]:
+        with database(config.database_path) as connection:
+            rows = connection.execute(
+                """SELECT a.*, r.tag_name, r.version, r.version_code,
+                          CASE a.target_type
+                            WHEN 'global' THEN 'Todos los dispositivos'
+                            WHEN 'license' THEN COALESCE((SELECT l.subject FROM licenses l WHERE l.id = a.target_id), a.target_id)
+                            WHEN 'device' THEN COALESCE((SELECT d.device_label FROM license_devices d WHERE d.id = a.target_id), a.target_id)
+                            WHEN 'group' THEN COALESCE((SELECT g.name FROM app_update_groups g WHERE g.id = a.target_id), a.target_id)
+                          END AS target_label
+                   FROM app_update_assignments a
+                   JOIN app_update_releases r ON r.id = a.release_id
+                   ORDER BY a.is_active DESC, a.created_at DESC"""
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    @app.post("/api/v1/apps/eshokfix/updates/assignments")
+    def create_eshokfix_update_assignment(
+        payload: dict[str, Any],
+        account: dict[str, Any] = Depends(administrator),  # noqa: B008
+    ) -> dict[str, Any]:
+        release_id = str(payload.get("release_id") or "").strip()
+        target_type = str(payload.get("target_type") or "").strip().lower()
+        target_id = str(payload.get("target_id") or "").strip()
+        if target_type not in {"global", "license", "device", "group"}:
+            raise HTTPException(status_code=422, detail="El destino de la asignación no es válido.")
+        if target_type == "global":
+            target_id = ""
+        elif not target_id:
+            raise HTTPException(status_code=422, detail="Selecciona el destino de la asignación.")
+        now = iso_datetime(utc_now())
+        assignment_id = str(uuid.uuid4())
+        with database(config.database_path) as connection:
+            release = connection.execute(
+                "SELECT id, status FROM app_update_releases WHERE id = ?",
+                (release_id,),
+            ).fetchone()
+            if release is None:
+                raise HTTPException(status_code=404, detail="Versión no encontrada.")
+            if release["status"] != "active":
+                raise HTTPException(status_code=409, detail="No puedes asignar una versión archivada.")
+            if target_type == "license":
+                exists = connection.execute("SELECT 1 FROM licenses WHERE id = ?", (target_id,)).fetchone()
+            elif target_type == "device":
+                exists = connection.execute("SELECT 1 FROM license_devices WHERE id = ? AND revoked_at IS NULL", (target_id,)).fetchone()
+            elif target_type == "group":
+                exists = connection.execute("SELECT 1 FROM app_update_groups WHERE id = ? AND archived_at IS NULL", (target_id,)).fetchone()
+            else:
+                exists = True
+            if not exists:
+                raise HTTPException(status_code=404, detail="El destino seleccionado no existe o está desactivado.")
+            connection.execute(
+                """UPDATE app_update_assignments
+                   SET is_active = 0, ended_at = ?
+                   WHERE target_type = ? AND target_id = ? AND is_active = 1""",
+                (now, target_type, target_id),
+            )
+            connection.execute(
+                """INSERT INTO app_update_assignments
+                   (id, release_id, target_type, target_id, is_active, created_at, created_by)
+                   VALUES (?, ?, ?, ?, 1, ?, ?)""",
+                (assignment_id, release_id, target_type, target_id, now, account["username"]),
+            )
+            connection.execute(
+                """INSERT INTO license_events
+                   (id, license_id, event_type, actor, details_json, created_at)
+                   VALUES (?, NULL, 'app.update.assigned', ?, ?, ?)""",
+                (str(uuid.uuid4()), account["username"],
+                 json.dumps({"assignment_id": assignment_id, "release_id": release_id,
+                             "target_type": target_type, "target_id": target_id}),
+                 now),
+            )
+        return {"id": assignment_id, "release_id": release_id, "target_type": target_type,
+                "target_id": target_id, "is_active": True}
+
+    @app.delete("/api/v1/apps/eshokfix/updates/assignments/{assignment_id}")
+    def retire_eshokfix_update_assignment(
+        assignment_id: str,
+        account: dict[str, Any] = Depends(administrator),  # noqa: B008
+    ) -> dict[str, Any]:
+        now = iso_datetime(utc_now())
+        with database(config.database_path) as connection:
+            row = connection.execute(
+                "SELECT id, release_id, target_type, target_id FROM app_update_assignments WHERE id = ? AND is_active = 1",
+                (assignment_id,),
+            ).fetchone()
+            if row is None:
+                raise HTTPException(status_code=404, detail="Asignación activa no encontrada.")
+            connection.execute(
+                "UPDATE app_update_assignments SET is_active = 0, ended_at = ? WHERE id = ?",
+                (now, assignment_id),
+            )
+            connection.execute(
+                """INSERT INTO license_events
+                   (id, license_id, event_type, actor, details_json, created_at)
+                   VALUES (?, NULL, 'app.update.assignment_retired', ?, ?, ?)""",
+                (str(uuid.uuid4()), account["username"],
+                 json.dumps({"assignment_id": assignment_id, "release_id": row["release_id"],
+                             "target_type": row["target_type"], "target_id": row["target_id"]}),
+                 now),
+            )
+        return {"id": assignment_id, "is_active": False}
+
+    @app.post("/api/v1/apps/eshokfix/updates/groups")
+    def create_eshokfix_update_group(
+        payload: dict[str, Any],
+        account: dict[str, Any] = Depends(administrator),  # noqa: B008
+    ) -> dict[str, Any]:
+        name = str(payload.get("name") or "").strip()
+        if not name or len(name) > 100:
+            raise HTTPException(status_code=422, detail="El nombre del grupo debe tener entre 1 y 100 caracteres.")
+        group_id = str(uuid.uuid4())
+        now = iso_datetime(utc_now())
+        try:
+            with database(config.database_path) as connection:
+                connection.execute(
+                    "INSERT INTO app_update_groups(id, name, created_at) VALUES (?, ?, ?)",
+                    (group_id, name, now),
+                )
+                connection.execute(
+                    """INSERT INTO license_events
+                       (id, license_id, event_type, actor, details_json, created_at)
+                       VALUES (?, NULL, 'app.update.group_created', ?, ?, ?)""",
+                    (str(uuid.uuid4()), account["username"],
+                     json.dumps({"group_id": group_id, "name": name}, ensure_ascii=False), now),
+                )
+        except Exception as exc:
+            raise HTTPException(status_code=409, detail="Ya existe un grupo con ese nombre.") from exc
+        return {"id": group_id, "name": name, "created_at": now}
+
+    @app.post("/api/v1/apps/eshokfix/updates/groups/{group_id}/devices")
+    def add_eshokfix_update_group_device(
+        group_id: str,
+        payload: dict[str, Any],
+        account: dict[str, Any] = Depends(administrator),  # noqa: B008
+    ) -> dict[str, Any]:
+        device_id = str(payload.get("device_id") or "").strip()
+        if not device_id:
+            raise HTTPException(status_code=422, detail="Selecciona un dispositivo.")
+        now = iso_datetime(utc_now())
+        with database(config.database_path) as connection:
+            group = connection.execute(
+                "SELECT id FROM app_update_groups WHERE id = ? AND archived_at IS NULL",
+                (group_id,),
+            ).fetchone()
+            device = connection.execute(
+                "SELECT id FROM license_devices WHERE id = ? AND revoked_at IS NULL",
+                (device_id,),
+            ).fetchone()
+            if group is None or device is None:
+                raise HTTPException(status_code=404, detail="Grupo o dispositivo no encontrado.")
+            connection.execute(
+                "INSERT OR IGNORE INTO app_update_group_devices(group_id, device_id, added_at) VALUES (?, ?, ?)",
+                (group_id, device_id, now),
+            )
+            connection.execute(
+                """INSERT INTO license_events
+                   (id, license_id, event_type, actor, details_json, created_at)
+                   VALUES (?, NULL, 'app.update.group_device_added', ?, ?, ?)""",
+                (str(uuid.uuid4()), account["username"],
+                 json.dumps({"group_id": group_id, "device_id": device_id}), now),
+            )
+        return {"group_id": group_id, "device_id": device_id, "added": True}
 
     def authority_error(exc: LicenseAuthorityError) -> HTTPException:
         return HTTPException(

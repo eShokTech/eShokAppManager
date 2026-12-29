@@ -584,3 +584,96 @@ class AppManagerClient:
             token=token,
         )
         return self._expect_object(result, "liberación del dispositivo principal")
+
+
+    def list_update_releases(self, token: str) -> list[dict[str, Any]]:
+        result = self._request(
+            "GET",
+            "/api/v1/apps/eshokfix/updates/releases",
+            token=token,
+        )
+        return self._expect_list(result, "versiones de eShokFix")
+
+    def import_latest_update_release(self, token: str) -> dict[str, Any]:
+        result = self._request(
+            "POST",
+            "/api/v1/apps/eshokfix/updates/releases/import-latest",
+            payload={},
+            token=token,
+        )
+        return self._expect_object(result, "versión importada")
+
+    def list_update_targets(self, token: str) -> dict[str, Any]:
+        result = self._request(
+            "GET",
+            "/api/v1/apps/eshokfix/updates/targets",
+            token=token,
+        )
+        return self._expect_object(result, "destinos de actualización")
+
+    def list_update_assignments(self, token: str) -> list[dict[str, Any]]:
+        result = self._request(
+            "GET",
+            "/api/v1/apps/eshokfix/updates/assignments",
+            token=token,
+        )
+        return self._expect_list(result, "asignaciones de actualización")
+
+    def create_update_assignment(
+        self,
+        token: str,
+        *,
+        release_id: str,
+        target_type: str,
+        target_id: str = "",
+    ) -> dict[str, Any]:
+        result = self._request(
+            "POST",
+            "/api/v1/apps/eshokfix/updates/assignments",
+            payload={
+                "release_id": release_id,
+                "target_type": target_type,
+                "target_id": target_id,
+            },
+            token=token,
+        )
+        return self._expect_object(result, "asignación de actualización")
+
+    def retire_update_assignment(self, token: str, assignment_id: str) -> None:
+        self._request(
+            "DELETE",
+            f"/api/v1/apps/eshokfix/updates/assignments/{quote(assignment_id, safe='')}",
+            token=token,
+        )
+
+    def archive_update_release(self, token: str, release_id: str) -> dict[str, Any]:
+        result = self._request(
+            "POST",
+            f"/api/v1/apps/eshokfix/updates/releases/{quote(release_id, safe='')}/archive",
+            payload={},
+            token=token,
+        )
+        return self._expect_object(result, "versión archivada")
+
+    def create_update_group(self, token: str, name: str) -> dict[str, Any]:
+        result = self._request(
+            "POST",
+            "/api/v1/apps/eshokfix/updates/groups",
+            payload={"name": name},
+            token=token,
+        )
+        return self._expect_object(result, "grupo de actualización")
+
+    def add_device_to_update_group(
+        self,
+        token: str,
+        group_id: str,
+        device_id: str,
+    ) -> dict[str, Any]:
+        result = self._request(
+            "POST",
+            f"/api/v1/apps/eshokfix/updates/groups/{quote(group_id, safe='')}/devices",
+            payload={"device_id": device_id},
+            token=token,
+        )
+        return self._expect_object(result, "dispositivo agregado al grupo")

@@ -147,6 +147,11 @@ def test_desktop_login_opens_admin_workspace_and_logout_returns_to_login(
             },
         ]
     )
+    window.client.list_update_releases = Mock(return_value=[])
+    window.client.list_update_targets = Mock(
+        return_value={"licenses": [], "devices": [], "groups": []}
+    )
+    window.client.list_update_assignments = Mock(return_value=[])
     window.client.logout = Mock()
 
     window.pin_input.setText("001234")
@@ -162,7 +167,8 @@ def test_desktop_login_opens_admin_workspace_and_logout_returns_to_login(
     assert window.audit_page is not None
     assert window.lectura_page is not None
     assert window.settings_view is not None
-    assert set(window.nav_buttons) == {"dashboard", "licenses", "lectura", "events", "settings"}
+    assert window.updates_view is not None
+    assert set(window.nav_buttons) == {"dashboard", "licenses", "updates", "lectura", "events", "settings"}
 
     window.show_section("licenses")
     assert window.workspace_content.currentWidget() is window.license_page
@@ -180,6 +186,9 @@ def test_desktop_login_opens_admin_workspace_and_logout_returns_to_login(
     assert window.workspace_content.currentWidget() is window.audit_page
     window.show_section("settings")
     assert window.workspace_content.currentWidget() is window.settings_view
+    window.show_section("updates")
+    assert window.workspace_content.currentWidget() is window.updates_view
+    window.client.list_update_releases.assert_called()
     window.handle_logout()
 
     window.client.logout.assert_called_once_with("session-token")

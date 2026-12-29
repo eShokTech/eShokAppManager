@@ -83,3 +83,68 @@ def test_download_verifies_and_caches_apk(tmp_path: Path, monkeypatch: pytest.Mo
     assert result == destination
     assert destination.read_bytes() == apk
     assert not destination.with_suffix(".apk.part").exists()
+
+
+def test_mobile_release_history_ignores_invalid_assets(monkeypatch: pytest.MonkeyPatch):
+    apk = b"PK" + b"x" * 2048
+    valid = release_payload(apk)
+    invalid = {
+        **release_payload(apk),
+        "tag_name": "draft-build",
+    }
+    payload = json.dumps([valid, invalid]).encode()
+    monkeypatch.setattr(
+        app_updates.urllib.request,
+        "urlopen",
+        lambda *_a, **_k: FakeResponse(payload),
+    )
+
+    releases = app_updates.list_mobile_releases("read-only-token")
+
+    assert len(releases) == 1
+    assert releases[0]["tag_name"] == "mobile-422"
+    assert releases[0]["version"] == "0.0.1.008"
+    assert releases[0]["version_code"] == 422
+    assert releases[0]["asset_size"] == len(apk)
+
+
+def test_mobile_release_history_requires_a_read_token():
+    with pytest.raises(app_updates.AppUpdateError, match="token"):
+        app_updates.list_mobile_releases("")
+
+
+def test_download_selected_mobile_release_checks_size_and_zip_header(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    apk = b"PK" + b"x" * 2048
+    responses = iter((FakeResponse(apk),))
+    monkeypatch.setattr(
+        app_updates.urllib.request,
+        "urlopen",
+        lambda *_a, **_k: next(responses),
+    )
+    destination = tmp_path / "releases" / "mobile-422.apk"
+
+    result = app_updates.download_mobile_release_apk(
+        "read-only-token",
+        "https://api.github.com/repos/eShokTech/eShokFixMobile/releases/assets/1",
+        len(apk),
+        destination,
+    )
+
+    assert result == destination
+    assert destination.read_bytes() == apk
+    assert not destination.with_suffix(".apk.part").exists()
+
+
+def test_download_selected_mobile_release_rejects_untrusted_asset_url(
+    tmp_path: Path,
+):
+    with pytest.raises(app_updates.AppUpdateError, match="dirección"):
+        app_updates.download_mobile_release_apk(
+            "read-only-token",
+            "https://attacker.example/payload.apk",
+            4096,
+            tmp_path / "payload.apk",
+        )

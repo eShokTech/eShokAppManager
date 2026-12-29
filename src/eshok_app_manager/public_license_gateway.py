@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import ctypes
 import json
 import os
@@ -9,6 +10,8 @@ import sqlite3
 import sys
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
+from datetime import UTC, datetime
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request as URLRequest
@@ -32,7 +35,7 @@ from .api import (
     LicenseKeyActivationRequest,
     LicenseValidationRequest,
 )
-from .app_updates import AppUpdateError, download_latest_mobile_apk, latest_mobile_release
+from .app_updates import AppUpdateError, download_latest_mobile_apk, download_mobile_release_apk, latest_mobile_release
 from .config import Settings
 from .database import database, initialize
 from .enterprise_identity import EnterpriseIdentityService, register_identity_routes
@@ -119,6 +122,121 @@ def create_public_license_app(
 
     app.state.lectura_listeners = {}
     register_identity_routes(app, identity)
+
+
+    def _authorized_update_device(request: Request) -> dict[str, Any]:
+        authorization = request.headers.get("authorization", "")
+        token = authorization.removeprefix("Bearer ").strip() if authorization.startswith("Bearer ") else ""
+        installation_id = request.headers.get("x-eshok-installation-id", "").strip()
+        if len(token) < 32 or not installation_id or len(installation_id) > 128:
+            raise HTTPException(status_code=401, detail="Se requiere una licencia empresarial activa.")
+        token_digest = hashlib.sha256(token.encode("utf-8")).hexdigest()
+        now = datetime.now(UTC).isoformat()
+        with database(config.database_path) as connection:
+            row = connection.execute(
+                """SELECT d.id AS device_id, d.license_id, d.installation_id,
+                          d.revoked_at AS device_revoked_at,
+                          b.status AS branch_status,
+                          l.revoked_at AS license_revoked_at, l.not_before, l.expires_at,
+                          p.status AS product_status
+                   FROM license_devices d
+                   JOIN license_branches b ON b.id = d.branch_id
+                   JOIN licenses l ON l.id = d.license_id
+                   JOIN products p ON p.id = l.product_id
+                   WHERE d.token_hash = ? AND d.installation_id = ?""",
+                (token_digest, installation_id),
+            ).fetchone()
+        if row is None or row["device_revoked_at"] is not None:
+            raise HTTPException(status_code=401, detail="Este dispositivo ya no está autorizado.")
+        if (
+            row["license_revoked_at"] is not None
+            or row["branch_status"] != "active"
+            or row["product_status"] != "active"
+            or (row["not_before"] and row["not_before"] > now)
+            or (row["expires_at"] and row["expires_at"] <= now)
+        ):
+            raise HTTPException(status_code=403, detail="La licencia o sucursal no está activa.")
+        return dict(row)
+
+    def _assigned_mobile_release(device: dict[str, Any]) -> dict[str, Any] | None:
+        with database(config.database_path) as connection:
+            row = connection.execute(
+                """SELECT r.*, a.id AS assignment_id, a.target_type
+                   FROM app_update_assignments a
+                   JOIN app_update_releases r ON r.id = a.release_id
+                   WHERE a.is_active = 1 AND r.status = 'active'
+                     AND (
+                       (a.target_type = 'device' AND a.target_id = ?)
+                       OR (a.target_type = 'license' AND a.target_id = ?)
+                       OR (a.target_type = 'group' AND EXISTS (
+                           SELECT 1 FROM app_update_group_devices gd
+                           WHERE gd.group_id = a.target_id AND gd.device_id = ?
+                       ))
+                       OR (a.target_type = 'global' AND a.target_id = '')
+                     )
+                   ORDER BY CASE a.target_type
+                       WHEN 'device' THEN 4
+                       WHEN 'group' THEN 3
+                       WHEN 'license' THEN 2
+                       WHEN 'global' THEN 1
+                       ELSE 0 END DESC,
+                       a.created_at DESC
+                   LIMIT 1""",
+                (device["device_id"], device["license_id"], device["device_id"]),
+            ).fetchone()
+        return dict(row) if row is not None else None
+
+    @app.get("/api/v1/apps/eshokfix/updates/assigned")
+    def get_assigned_mobile_update(request: Request) -> dict[str, Any]:
+        device = _authorized_update_device(request)
+        release = _assigned_mobile_release(device)
+        if release is None:
+            return {"update_available": False}
+        return {
+            "update_available": True,
+            "release_id": release["id"],
+            "tag_name": release["tag_name"],
+            "version": release["version"],
+            "version_code": release["version_code"],
+            "asset_size": release["asset_size"],
+            "sha256": release["sha256"],
+            "download_url": f"/api/v1/apps/eshokfix/updates/{release['id']}/apk",
+            "assignment_type": release["target_type"],
+        }
+
+    @app.get("/api/v1/apps/eshokfix/updates/{release_id}/apk")
+    def download_assigned_mobile_update(release_id: str, request: Request) -> FileResponse:
+        if not config.github_token:
+            raise HTTPException(status_code=503, detail="App Manager no tiene acceso configurado a GitHub.")
+        device = _authorized_update_device(request)
+        release = _assigned_mobile_release(device)
+        if release is None or release["id"] != release_id:
+            raise HTTPException(status_code=404, detail="Esta versión no está asignada a este dispositivo.")
+        apk_path = config.data_dir / "updates" / "releases" / f"{release_id}.apk"
+        try:
+            valid_cache = apk_path.is_file() and apk_path.stat().st_size == int(release["asset_size"])
+            if valid_cache:
+                digest = hashlib.sha256(apk_path.read_bytes()).hexdigest()
+                valid_cache = digest == release["sha256"]
+            if not valid_cache:
+                download_mobile_release_apk(
+                    config.github_token,
+                    release["asset_api_url"],
+                    int(release["asset_size"]),
+                    apk_path,
+                )
+                digest = hashlib.sha256(apk_path.read_bytes()).hexdigest()
+                if digest != release["sha256"]:
+                    apk_path.unlink(missing_ok=True)
+                    raise AppUpdateError("La integridad SHA-256 del APK no coincide con el registro importado.")
+        except (AppUpdateError, OSError) as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        return FileResponse(
+            apk_path,
+            media_type="application/vnd.android.package-archive",
+            filename="eShokFix-Mobile-release.apk",
+            headers={"Cache-Control": "no-store", "X-Content-SHA256": release["sha256"]},
+        )
 
     async def notify_lectura(license_id: str, sequence: int, origin_device_id: str) -> None:
         listeners = list(app.state.lectura_listeners.get(license_id, set()))

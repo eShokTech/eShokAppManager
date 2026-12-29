@@ -21,6 +21,7 @@ from .admin_views import AuditPage, DashboardPage, LecturaPage, SettingsPage
 from .client import APIError, AppManagerClient, AuthSession
 from .config import Settings
 from .licensing_page import LicenseManagerPage
+from .updates_page import UpdatesPage
 
 
 class DesktopWindow(QMainWindow):
@@ -40,6 +41,7 @@ class DesktopWindow(QMainWindow):
         self.audit_page: AuditPage | None = None
         self.lectura_page: LecturaPage | None = None
         self.settings_view: SettingsPage | None = None
+        self.updates_view: UpdatesPage | None = None
         self.nav_buttons: dict[str, QPushButton] = {}
         self.current_section = "dashboard"
 
@@ -372,6 +374,7 @@ class DesktopWindow(QMainWindow):
         for key, label in (
             ("dashboard", "Resumen"),
             ("licenses", "Licencias"),
+            ("updates", "Actualizaciones"),
             ("lectura", "Lectura eShok"),
             ("events", "Auditoría"),
             ("settings", "Configuración"),
@@ -421,6 +424,7 @@ class DesktopWindow(QMainWindow):
         self.audit_page = None
         self.lectura_page = None
         self.settings_view = None
+        self.updates_view = None
 
     def _build_workspace_views(self) -> None:
         if self.session is None:
@@ -463,11 +467,17 @@ class DesktopWindow(QMainWindow):
             self._pin_changed,
             self.workspace_content,
         )
+        self.updates_view = UpdatesPage(
+            self.client,
+            token,
+            self.workspace_content,
+        )
         self.workspace_content.addWidget(self.dashboard_view)
         self.workspace_content.addWidget(self.license_page)
         self.workspace_content.addWidget(self.lectura_page)
         self.workspace_content.addWidget(self.audit_page)
         self.workspace_content.addWidget(self.settings_view)
+        self.workspace_content.addWidget(self.updates_view)
         self.current_section = "dashboard"
         self.workspace_content.setCurrentWidget(self.dashboard_view)
         for key, button in self.nav_buttons.items():
@@ -485,6 +495,7 @@ class DesktopWindow(QMainWindow):
             "lectura": self.lectura_page,
             "events": self.audit_page,
             "settings": self.settings_view,
+            "updates": self.updates_view,
         }
         page = mapping.get(section)
         if page is None:
@@ -506,6 +517,8 @@ class DesktopWindow(QMainWindow):
             self.lectura_page.refresh()
         elif section == "events" and self.audit_page is not None:
             self.audit_page.refresh()
+        elif section == "updates" and self.updates_view is not None:
+            self.updates_view.refresh()
 
     def show_dashboard(self) -> None:
         self.show_section("dashboard")
@@ -576,6 +589,8 @@ class DesktopWindow(QMainWindow):
             self.audit_page.refresh()
         elif self.current_section == "settings" and self.settings_view is not None:
             self.settings_view.test_connection()
+        elif self.current_section == "updates" and self.updates_view is not None:
+            self.updates_view.refresh()
 
     def refresh_dashboard(self) -> None:
         if self.session is None:

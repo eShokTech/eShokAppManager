@@ -127,3 +127,125 @@ def download_latest_mobile_apk(token: str, destination: Path) -> Path:
     except AppUpdateError:
         temporary.unlink(missing_ok=True)
         raise
+
+
+MOBILE_RELEASES_URL = (
+    "https://api.github.com/repos/eShokTech/eShokFixMobile/releases?per_page=100"
+)
+
+
+def _parse_mobile_release(payload: Any) -> dict[str, Any] | None:
+    if not isinstance(payload, dict) or payload.get("draft") is True:
+        return None
+    tag = payload.get("tag_name")
+    match = re.fullmatch(r"mobile-(\d+)", tag if isinstance(tag, str) else "")
+    if match is None:
+        return None
+    assets = payload.get("assets")
+    if not isinstance(assets, list):
+        return None
+    asset = next(
+        (
+            item for item in assets
+            if isinstance(item, dict) and item.get("name") == APK_ASSET_NAME
+        ),
+        None,
+    )
+    if asset is None:
+        return None
+    asset_url = asset.get("url")
+    size = asset.get("size")
+    if (
+        not isinstance(asset_url, str)
+        or not asset_url.startswith("https://api.github.com/repos/eShokTech/eShokFixMobile/releases/assets/")
+        or not isinstance(size, int)
+        or size <= 1024
+    ):
+        return None
+    body = payload.get("body")
+    version_match = re.search(
+        r"^Version:\s*([^\r\n]+)",
+        body if isinstance(body, str) else "",
+        re.IGNORECASE | re.MULTILINE,
+    )
+    return {
+        "tag_name": tag,
+        "version": version_match.group(1).strip() if version_match else tag,
+        "version_code": int(match.group(1)),
+        "asset_size": size,
+        "asset_api_url": asset_url,
+        "release_notes": body if isinstance(body, str) else "",
+        "published_at": payload.get("published_at"),
+        "prerelease": bool(payload.get("prerelease", False)),
+    }
+
+
+def list_mobile_releases(token: str) -> list[dict[str, Any]]:
+    if not token.strip():
+        raise AppUpdateError("Falta configurar el token de lectura de GitHub.")
+    request = _github_request(
+        MOBILE_RELEASES_URL,
+        token.strip(),
+        "application/vnd.github+json",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=25) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            raise AppUpdateError("GitHub no encontró publicaciones accesibles para eShokFix Mobile.") from exc
+        raise AppUpdateError(f"GitHub respondió HTTP {exc.code} al consultar el historial de releases.") from exc
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+        raise AppUpdateError("No se pudo consultar el historial de versiones de GitHub.") from exc
+    if not isinstance(payload, list):
+        raise AppUpdateError("El historial de GitHub tiene un formato no válido.")
+    return [
+        release
+        for item in payload
+        if (release := _parse_mobile_release(item)) is not None
+    ]
+
+
+def download_mobile_release_apk(
+    token: str,
+    asset_api_url: str,
+    expected_size: int,
+    destination: Path,
+) -> Path:
+    if not token.strip():
+        raise AppUpdateError("Falta configurar el token de lectura de GitHub.")
+    if (
+        not asset_api_url.startswith(
+            "https://api.github.com/repos/eShokTech/eShokFixMobile/releases/assets/"
+        )
+        or expected_size <= 1024
+    ):
+        raise AppUpdateError("La dirección del APK seleccionado no es válida.")
+    request = _github_request(
+        asset_api_url,
+        token.strip(),
+        "application/octet-stream",
+    )
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    temporary = destination.with_suffix(destination.suffix + ".part")
+    try:
+        with urllib.request.urlopen(request, timeout=90) as response, temporary.open("wb") as stream:
+            first = b""
+            total = 0
+            while chunk := response.read(1024 * 1024):
+                if not first:
+                    first = chunk[:4]
+                stream.write(chunk)
+                total += len(chunk)
+            stream.flush()
+            os.fsync(stream.fileno())
+        if first[:2] != b"PK" or total != expected_size:
+            raise AppUpdateError("El APK descargado está incompleto o no tiene estructura ZIP válida.")
+        temporary.replace(destination)
+        return destination
+    except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, OSError) as exc:
+        temporary.unlink(missing_ok=True)
+        raise AppUpdateError("No se pudo descargar la versión seleccionada desde GitHub.") from exc
+    except AppUpdateError:
+        temporary.unlink(missing_ok=True)
+        raise
