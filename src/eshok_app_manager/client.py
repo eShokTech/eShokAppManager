@@ -687,3 +687,13 @@ class AppManagerClient:
             token=token,
         )
         return self._expect_object(result, "versión importada")
+
+
+    def restore_update_release(self, token: str, release_id: str) -> dict[str, Any]:
+        result = self._request(
+            "POST",
+            f"/api/v1/apps/eshokfix/updates/releases/{quote(release_id, safe='')}/restore",
+            payload={},
+            token=token,
+        )
+        return self._expect_object(result, "versión reactivada")

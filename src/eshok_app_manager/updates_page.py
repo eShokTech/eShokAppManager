@@ -74,11 +74,14 @@ class UpdatesPage(QWidget):
         self.refresh_button.clicked.connect(self.refresh)
         self.archive_button = QPushButton("Archivar versión seleccionada")
         self.archive_button.clicked.connect(self.archive_selected_release)
+        self.restore_button = QPushButton("Reactivar versión archivada")
+        self.restore_button.clicked.connect(self.restore_selected_release)
         actions.addWidget(self.source_combo, 2)
         actions.addWidget(self.import_selected_button)
         actions.addWidget(self.import_button)
         actions.addWidget(self.refresh_button)
         actions.addStretch(1)
+        actions.addWidget(self.restore_button)
         actions.addWidget(self.archive_button)
         root.addLayout(actions)
 
@@ -358,6 +361,35 @@ class UpdatesPage(QWidget):
             self._set_feedback(str(exc), error=True)
             return
         self._set_feedback("Versión archivada. El registro y el archivo permanecen para auditoría.")
+        self.refresh()
+
+    def restore_selected_release(self) -> None:
+        rows = self.release_table.selectionModel().selectedRows()
+        if not rows:
+            self._set_feedback("Selecciona una versión archivada para reactivarla.", error=True)
+            return
+        item = self.release_table.item(rows[0].row(), 0)
+        release_id = item.data(Qt.ItemDataRole.UserRole) if item else None
+        state = self.release_table.item(rows[0].row(), 3)
+        if not release_id or state is None or state.text() != "ARCHIVED":
+            self._set_feedback("La versión seleccionada no está archivada.", error=True)
+            return
+        answer = QMessageBox.question(
+            self,
+            "Reactivar versión",
+            "La versión volverá al catálogo de versiones asignables. "
+            "No se asignará a ningún dispositivo hasta que elijas un destino. ¿Continuar?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            self.client.restore_update_release(self.token, str(release_id))
+        except APIError as exc:
+            self._set_feedback(str(exc), error=True)
+            return
+        self._set_feedback("Versión reactivada. Ya puedes asignarla al dispositivo o grupo deseado.")
         self.refresh()
 
     def create_group(self) -> None:

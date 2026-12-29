@@ -510,6 +510,38 @@ def create_app(
             )
         return {"id": release_id, "status": "archived"}
 
+    @app.post("/api/v1/apps/eshokfix/updates/releases/{release_id}/restore")
+    def restore_eshokfix_release(
+        release_id: str,
+        account: dict[str, Any] = Depends(administrator),  # noqa: B008
+    ) -> dict[str, Any]:
+        now = iso_datetime(utc_now())
+        with database(config.database_path) as connection:
+            row = connection.execute(
+                "SELECT id, tag_name FROM app_update_releases WHERE id = ?",
+                (release_id,),
+            ).fetchone()
+            if row is None:
+                raise HTTPException(status_code=404, detail="Versión no encontrada.")
+            connection.execute(
+                """UPDATE app_update_releases
+                   SET status = 'active', archived_at = NULL
+                   WHERE id = ?""",
+                (release_id,),
+            )
+            connection.execute(
+                """INSERT INTO license_events
+                   (id, license_id, event_type, actor, details_json, created_at)
+                   VALUES (?, NULL, 'app.update.restored', ?, ?, ?)""",
+                (
+                    str(uuid.uuid4()),
+                    account["username"],
+                    json.dumps({"release_id": release_id, "tag_name": row["tag_name"]}),
+                    now,
+                ),
+            )
+        return {"id": release_id, "status": "active"}
+
     @app.get("/api/v1/apps/eshokfix/updates/targets")
     def list_eshokfix_update_targets(
         _account: dict[str, Any] = Depends(administrator),  # noqa: B008
