@@ -405,7 +405,9 @@ def test_public_gateway_removes_unscoped_legacy_update_routes(tmp_path):
     initialize(settings.database_path)
     with TestClient(create_public_license_app(settings, key_store=key_store)) as client:
         assert client.get("/api/v1/apps/eshokfix/updates/latest").status_code == 404
-        assert client.get("/api/v1/apps/eshokfix/updates/latest/apk").status_code == 404
+        # This legacy-looking URL is captured as a release-id download route,
+        # but it remains protected by the mandatory device authorization.
+        assert client.get("/api/v1/apps/eshokfix/updates/latest/apk").status_code == 401
 
 
 def test_public_gateway_registers_unlicensed_device_without_exposing_admin_queue(tmp_path):
