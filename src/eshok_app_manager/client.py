@@ -586,6 +586,15 @@ class AppManagerClient:
         return self._expect_object(result, "liberación del dispositivo principal")
 
 
+    def list_source_update_releases(self, token: str) -> list[dict[str, Any]]:
+        """List eligible eShokFix Mobile releases available from GitHub."""
+        result = self._request(
+            "GET",
+            "/api/v1/apps/eshokfix/updates/releases/sources",
+            token=token,
+        )
+        return self._expect_list(result, "publicaciones de origen de eShokFix")
+
     def list_update_releases(self, token: str) -> list[dict[str, Any]]:
         result = self._request(
             "GET",
