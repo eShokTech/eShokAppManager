@@ -35,7 +35,7 @@ from .api import (
     LicenseKeyActivationRequest,
     LicenseValidationRequest,
 )
-from .app_updates import AppUpdateError, download_latest_mobile_apk, download_mobile_release_apk, latest_mobile_release
+from .app_updates import AppUpdateError, download_mobile_release_apk
 from .config import Settings
 from .database import database, initialize
 from .enterprise_identity import EnterpriseIdentityService, register_identity_routes
@@ -276,37 +276,6 @@ def create_public_license_app(
             "lectura": {"status": "ready"},
         }
 
-
-    @app.get("/api/v1/apps/eshokfix/updates/latest")
-    def latest_eshokfix_update() -> dict[str, object]:
-        if not config.github_token:
-            raise HTTPException(
-                status_code=503,
-                detail="App Manager no tiene configurado el token de lectura de GitHub.",
-            )
-        try:
-            return latest_mobile_release(config.github_token)
-        except AppUpdateError as exc:
-            raise HTTPException(status_code=502, detail=str(exc)) from exc
-
-    @app.get("/api/v1/apps/eshokfix/updates/latest/apk")
-    def download_eshokfix_update() -> FileResponse:
-        if not config.github_token:
-            raise HTTPException(
-                status_code=503,
-                detail="App Manager no tiene configurado el token de lectura de GitHub.",
-            )
-        apk_path = config.data_dir / "updates" / "eShokFix-Mobile-release.apk"
-        try:
-            download_latest_mobile_apk(config.github_token, apk_path)
-        except AppUpdateError as exc:
-            raise HTTPException(status_code=502, detail=str(exc)) from exc
-        return FileResponse(
-            apk_path,
-            media_type="application/vnd.android.package-archive",
-            filename="eShokFix-Mobile-release.apk",
-            headers={"Cache-Control": "no-store"},
-        )
 
     @app.get("/api/v1/licensing/public-key")
     def public_key() -> dict[str, str]:
