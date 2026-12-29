@@ -204,3 +204,48 @@ def test_mobile_update_feed_requires_private_github_token(client: TestClient):
     response = client.get("/api/v1/apps/eshokfix/updates/latest")
     assert response.status_code == 503
     assert "solo lectura" in response.json()["detail"].lower()
+
+def test_mobile_update_source_releases_require_admin_and_return_github_catalog(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    settings = Settings(data_dir=tmp_path, github_token="test-read-token")
+    create_owner(settings.database_path, "owner", hash_pin("123456"))
+    expected = [
+        {
+            "tag_name": "mobile-1845",
+            "version": "0.0.1.0122",
+            "version_code": 1845,
+            "asset_size": 1024 * 1024,
+            "asset_api_url": (
+                "https://api.github.com/repos/eShokTech/eShokFixMobile/releases/assets/1"
+            ),
+            "release_notes": "Test release",
+            "published_at": "2026-12-29T00:00:00Z",
+            "prerelease": False,
+        }
+    ]
+    monkeypatch.setattr(
+        "eshok_app_manager.api.list_mobile_releases",
+        lambda token: expected if token == "test-read-token" else [],
+    )
+
+    with TestClient(create_app(settings)) as test_client:
+        unauthenticated = test_client.get(
+            "/api/v1/apps/eshokfix/updates/releases/sources"
+        )
+        assert unauthenticated.status_code == 401
+
+        login = test_client.post(
+            "/api/v1/auth/session",
+            json={"username": "owner", "pin": "123456"},
+        )
+        token = login.json()["access_token"]
+        response = test_client.get(
+            "/api/v1/apps/eshokfix/updates/releases/sources",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+
+    assert response.status_code == 200
+    assert response.json() == expected
+
