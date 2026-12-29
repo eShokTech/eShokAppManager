@@ -677,3 +677,13 @@ class AppManagerClient:
             token=token,
         )
         return self._expect_object(result, "dispositivo agregado al grupo")
+
+
+    def import_update_release(self, token: str, tag_name: str) -> dict[str, Any]:
+        result = self._request(
+            "POST",
+            "/api/v1/apps/eshokfix/updates/releases/import",
+            payload={"tag_name": tag_name},
+            token=token,
+        )
+        return self._expect_object(result, "versión importada")

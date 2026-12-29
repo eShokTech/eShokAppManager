@@ -148,6 +148,7 @@ def test_desktop_login_opens_admin_workspace_and_logout_returns_to_login(
         ]
     )
     window.client.list_update_releases = Mock(return_value=[])
+    window.client.list_source_update_releases = Mock(return_value=[])
     window.client.list_update_targets = Mock(
         return_value={"licenses": [], "devices": [], "groups": []}
     )

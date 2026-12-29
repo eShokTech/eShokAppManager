@@ -45,6 +45,7 @@ class UpdatesPage(QWidget):
         self.client = client
         self.token = token
         self.releases: list[dict[str, Any]] = []
+        self.sources: list[dict[str, Any]] = []
         self.targets: dict[str, Any] = {}
 
         root = QVBoxLayout(self)
@@ -63,13 +64,18 @@ class UpdatesPage(QWidget):
         root.addWidget(subtitle)
 
         actions = QHBoxLayout()
-        self.import_button = QPushButton("Importar última versión de GitHub")
+        self.source_combo = QComboBox()
+        self.import_selected_button = QPushButton("Importar versión seleccionada")
+        self.import_selected_button.clicked.connect(self.import_selected_source)
+        self.import_button = QPushButton("Importar última versión")
         self.import_button.setObjectName("primaryButton")
         self.import_button.clicked.connect(self.import_latest)
         self.refresh_button = QPushButton("Actualizar catálogo")
         self.refresh_button.clicked.connect(self.refresh)
         self.archive_button = QPushButton("Archivar versión seleccionada")
         self.archive_button.clicked.connect(self.archive_selected_release)
+        actions.addWidget(self.source_combo, 2)
+        actions.addWidget(self.import_selected_button)
         actions.addWidget(self.import_button)
         actions.addWidget(self.refresh_button)
         actions.addStretch(1)
@@ -153,11 +159,19 @@ class UpdatesPage(QWidget):
     def refresh(self) -> None:
         try:
             self.releases = self.client.list_update_releases(self.token)
+            self.sources = self.client.list_source_update_releases(self.token)
             self.targets = self.client.list_update_targets(self.token)
             assignments = self.client.list_update_assignments(self.token)
         except APIError as exc:
             self._set_feedback(str(exc), error=True)
             return
+
+        self.source_combo.clear()
+        for source in self.sources:
+            self.source_combo.addItem(
+                f"{source.get('version')} · {source.get('tag_name')} · build {source.get('version_code')}",
+                source.get("tag_name"),
+            )
 
         self.release_table.setRowCount(len(self.releases))
         self.release_combo.clear()
@@ -237,6 +251,21 @@ class UpdatesPage(QWidget):
         elif target_type == "group":
             for group in self.targets.get("groups", []):
                 self.target_combo.addItem(str(group.get("name")), group.get("id"))
+
+    def import_selected_source(self) -> None:
+        tag_name = self.source_combo.currentData()
+        if not tag_name:
+            self._set_feedback("Selecciona una publicación de GitHub para importar.", error=True)
+            return
+        try:
+            release = self.client.import_update_release(self.token, str(tag_name))
+        except APIError as exc:
+            self._set_feedback(str(exc), error=True)
+            return
+        self._set_feedback(
+            f"Versión {release.get('version')} ({tag_name}) importada y almacenada en App Manager."
+        )
+        self.refresh()
 
     def import_latest(self) -> None:
         self.import_button.setEnabled(False)

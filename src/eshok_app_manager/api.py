@@ -415,6 +415,20 @@ def create_app(
             ).fetchone()
         return dict(row)
 
+    @app.get("/api/v1/apps/eshokfix/updates/releases/sources")
+    def list_eshokfix_update_sources(
+        _account: dict[str, Any] = Depends(administrator),  # noqa: B008
+    ) -> list[dict[str, Any]]:
+        if not config.github_token:
+            raise HTTPException(
+                status_code=503,
+                detail="Falta configurar el token de lectura de GitHub en App Manager.",
+            )
+        try:
+            return list_mobile_releases(config.github_token)
+        except AppUpdateError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
     @app.get("/api/v1/apps/eshokfix/updates/releases")
     def list_eshokfix_update_releases(
         _account: dict[str, Any] = Depends(administrator),  # noqa: B008
