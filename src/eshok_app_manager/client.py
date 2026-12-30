@@ -66,6 +66,7 @@ class AppManagerClient:
         *,
         payload: dict[str, Any] | None = None,
         token: str | None = None,
+        request_timeout: float | None = None,
     ) -> Any:
         headers = {"Accept": "application/json"}
         body = None
@@ -82,7 +83,10 @@ class AppManagerClient:
             method=method,
         )
         try:
-            with self._opener.open(request, timeout=self.timeout) as response:
+            with self._opener.open(
+                request,
+                timeout=self.timeout if request_timeout is None else request_timeout,
+            ) as response:
                 raw = response.read()
         except HTTPError as exc:
             raw = exc.read()
@@ -592,6 +596,9 @@ class AppManagerClient:
             "GET",
             "/api/v1/apps/eshokfix/updates/releases/sources",
             token=token,
+            # The API checks GitHub on this request. Its upstream timeout is 25s,
+            # so the desktop client must allow a little more than that.
+            request_timeout=35.0,
         )
         return self._expect_list(result, "publicaciones de origen de eShokFix")
 
