@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 )
 
 from .admin_views import AuditPage, DashboardPage, LecturaPage, SettingsPage
+from .background import run_background
 from .client import APIError, AppManagerClient, AuthSession
 from .config import Settings
 from .licensing_page import LicenseManagerPage
@@ -430,54 +431,20 @@ class DesktopWindow(QMainWindow):
         if self.session is None:
             return
         self._clear_workspace_views()
-        token = self.session.access_token
         username = self.session.username
         self.header_user.setText(f"Administrador: {username}")
         self.sidebar_account.setText(f"Cuenta: {username}")
 
+        # Build only the first screen after login. Other sections are created
+        # when opened, so their initial data requests cannot delay sign-in.
         self.dashboard_view = DashboardPage(
             self.client,
-            token,
+            self.session.access_token,
             username,
             self._open_licenses_from_dashboard,
             self.workspace_content,
         )
-        self.license_page = LicenseManagerPage(
-            self.client,
-            token,
-            self.show_dashboard,
-            self.workspace_content,
-        )
-        self.audit_page = AuditPage(
-            self.client,
-            token,
-            self.workspace_content,
-        )
-        self.lectura_page = LecturaPage(
-            self.client,
-            token,
-            self.workspace_content,
-        )
-        self.settings_view = SettingsPage(
-            self.client,
-            token,
-            username,
-            self.client.base_url,
-            str(self.settings.data_dir),
-            self._pin_changed,
-            self.workspace_content,
-        )
-        self.updates_view = UpdatesPage(
-            self.client,
-            token,
-            self.workspace_content,
-        )
         self.workspace_content.addWidget(self.dashboard_view)
-        self.workspace_content.addWidget(self.license_page)
-        self.workspace_content.addWidget(self.lectura_page)
-        self.workspace_content.addWidget(self.audit_page)
-        self.workspace_content.addWidget(self.settings_view)
-        self.workspace_content.addWidget(self.updates_view)
         self.current_section = "dashboard"
         self.workspace_content.setCurrentWidget(self.dashboard_view)
         for key, button in self.nav_buttons.items():
@@ -486,18 +453,56 @@ class DesktopWindow(QMainWindow):
             button.style().unpolish(button)
             button.style().polish(button)
 
-    def show_section(self, section: str) -> None:
+    def _ensure_workspace_view(self, section: str) -> QWidget | None:
         if self.session is None:
-            return
-        mapping = {
-            "dashboard": self.dashboard_view,
+            return None
+        token = self.session.access_token
+        username = self.session.username
+        if section == "dashboard":
+            return self.dashboard_view
+        if section == "licenses" and self.license_page is None:
+            self.license_page = LicenseManagerPage(
+                self.client, token, self.show_dashboard, self.workspace_content
+            )
+            self.workspace_content.addWidget(self.license_page)
+        elif section == "lectura" and self.lectura_page is None:
+            self.lectura_page = LecturaPage(
+                self.client, token, self.workspace_content
+            )
+            self.workspace_content.addWidget(self.lectura_page)
+        elif section == "events" and self.audit_page is None:
+            self.audit_page = AuditPage(
+                self.client, token, self.workspace_content
+            )
+            self.workspace_content.addWidget(self.audit_page)
+        elif section == "settings" and self.settings_view is None:
+            self.settings_view = SettingsPage(
+                self.client,
+                token,
+                username,
+                self.client.base_url,
+                str(self.settings.data_dir),
+                self._pin_changed,
+                self.workspace_content,
+            )
+            self.workspace_content.addWidget(self.settings_view)
+        elif section == "updates" and self.updates_view is None:
+            self.updates_view = UpdatesPage(
+                self.client, token, self.workspace_content
+            )
+            self.workspace_content.addWidget(self.updates_view)
+        return {
             "licenses": self.license_page,
             "lectura": self.lectura_page,
             "events": self.audit_page,
             "settings": self.settings_view,
             "updates": self.updates_view,
-        }
-        page = mapping.get(section)
+        }.get(section)
+
+    def show_section(self, section: str) -> None:
+        if self.session is None:
+            return
+        page = self._ensure_workspace_view(section)
         if page is None:
             return
         if self.license_page is not None and section != "licenses":
@@ -538,6 +543,8 @@ class DesktopWindow(QMainWindow):
         self.show_section("settings")
 
     def handle_login(self) -> None:
+        if not self.login_button.isEnabled():
+            return
         username = self.username_input.text().strip()
         pin = self.pin_input.text()
         if not username:
@@ -550,27 +557,33 @@ class DesktopWindow(QMainWindow):
             return
 
         self.login_button.setEnabled(False)
+        self.login_button.setText("Verificando…")
         self.login_error.clear()
-        self.login_status.setText("Verificando acceso con el servicio local...")
-        try:
-            self.session = self.client.login(username, pin)
-        except APIError as exc:
-            self.session = None
-            self.login_error.setText(str(exc))
-            self.login_status.setText(
-                "Servicio local no disponible"
-                if exc.status_code is None
-                else "No fue posible iniciar sesión"
-            )
-        finally:
+        self.login_status.setText("Verificando acceso con el servicio local…")
+
+        def login_succeeded(session: AuthSession) -> None:
+            self.session = session
             self.pin_input.clear()
             self.login_button.setEnabled(True)
-
-        if self.session is not None:
+            self.login_button.setText("Iniciar sesión")
             self._build_workspace_views()
             self.stack.setCurrentWidget(self.workspace_page)
             self.refresh_timer.start()
             self.refresh_dashboard()
+
+        def login_failed(exc: Exception) -> None:
+            self.session = None
+            self.pin_input.clear()
+            self.login_button.setEnabled(True)
+            self.login_button.setText("Iniciar sesión")
+            self.login_error.setText(str(exc))
+            self.login_status.setText(
+                "Servicio local no disponible"
+                if not isinstance(exc, APIError) or exc.status_code is None
+                else "No fue posible iniciar sesión"
+            )
+
+        run_background(self, lambda: self.client.login(username, pin), login_succeeded, login_failed)
 
     def _refresh_visible_section(self) -> None:
         if self.current_section == "lectura" and self.lectura_page is not None:
@@ -595,24 +608,38 @@ class DesktopWindow(QMainWindow):
     def refresh_dashboard(self) -> None:
         if self.session is None:
             return
+        token = self.session.access_token
         self.refresh_button.setEnabled(False)
-        try:
-            status = self.client.server_status(self.session.access_token)
-        except APIError as exc:
+
+        def load_dashboard() -> tuple[dict, dict]:
+            status = self.client.server_status(token)
+            dashboard = self.client.admin_dashboard(token)
+            return status, dashboard
+
+        def loaded(result: tuple[dict, dict]) -> None:
+            status, dashboard = result
+            self._apply_server_status(status)
+            if self.dashboard_view is not None:
+                self.dashboard_view.apply_data(dashboard)
+            self.refresh_button.setEnabled(True)
+
+        def failed(exc: Exception) -> None:
             self.remote_url_label.setText("No se pudo consultar la URL HTTPS del gateway.")
             self.remote_copy_button.setEnabled(False)
-            if exc.status_code == 401:
+            if isinstance(exc, APIError) and exc.status_code == 401:
                 self._return_to_login("La sesión venció. Inicia sesión nuevamente.")
-            else:
-                self.status_pill.setText("SIN RESPUESTA")
-                self.status_pill.setObjectName("statusWarning")
-                self.status_pill.style().unpolish(self.status_pill)
-                self.status_pill.style().polish(self.status_pill)
-                if self.dashboard_view is not None:
-                    self.dashboard_view.error_label.setText(str(exc))
+                return
+            self.status_pill.setText("SIN RESPUESTA")
+            self.status_pill.setObjectName("statusWarning")
+            self.status_pill.style().unpolish(self.status_pill)
+            self.status_pill.style().polish(self.status_pill)
+            if self.dashboard_view is not None:
+                self.dashboard_view.error_label.setText(str(exc))
             self.refresh_button.setEnabled(True)
-            return
 
+        run_background(self, load_dashboard, loaded, failed)
+
+    def _apply_server_status(self, status: dict) -> None:
         service_state = str(status.get("status", "unknown")).upper()
         self.status_pill.setText("EN LÍNEA" if service_state == "RUNNING" else service_state)
         self.status_pill.setObjectName(
@@ -631,9 +658,6 @@ class DesktopWindow(QMainWindow):
         )
         self.remote_url_label.setToolTip(remote_url or "Gateway remoto no configurado")
         self.remote_copy_button.setEnabled(bool(remote_url))
-        if self.dashboard_view is not None:
-            self.dashboard_view.refresh()
-        self.refresh_button.setEnabled(True)
 
     def copy_remote_gateway_url(self) -> None:
         value = self.remote_url_label.text().strip()
