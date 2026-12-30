@@ -588,7 +588,7 @@ class DesktopWindow(QMainWindow):
     def _refresh_visible_section(self) -> None:
         if self.current_section == "lectura" and self.lectura_page is not None:
             self.lectura_page.refresh()
-        else:
+        elif self.current_section == "dashboard":
             self.refresh_dashboard()
 
     def refresh_current_page(self) -> None:
