@@ -406,7 +406,7 @@ class UpdatesPage(QWidget):
             for group in self.targets.get("groups", []):
                 self.target_combo.addItem(str(group.get("name")), group.get("id"))
         needs_selection = target_type != "global"
-        self.target_combo.setEnabled(needs_selection and self.target_combo.count() > 0)
+        self.target_combo.setEnabled(target_type == "global" or self.target_combo.count() > 0)
 
     def _perform_action(
         self,
