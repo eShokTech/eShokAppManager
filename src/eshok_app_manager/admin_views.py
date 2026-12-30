@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 )
 
 from .client import APIError, AppManagerClient
+from .background import run_background
 from .remote_access import (
     TAILSCALE_WINDOWS_DOWNLOAD_URL,
     RemoteAccessError,
@@ -187,13 +188,24 @@ class DashboardPage(QWidget):
 
     def refresh(self) -> None:
         self.refresh_button.setEnabled(False)
-        try:
-            data = self.client.admin_dashboard(self.token)
-        except APIError as exc:
+        self.error_label.setText("Actualizando resumen…")
+
+        def loaded(data: dict[str, Any]) -> None:
+            self.apply_data(data)
+            self.refresh_button.setEnabled(True)
+
+        def failed(exc: Exception) -> None:
             self.error_label.setText(str(exc))
             self.refresh_button.setEnabled(True)
-            return
 
+        run_background(
+            self,
+            lambda: self.client.admin_dashboard(self.token),
+            loaded,
+            failed,
+        )
+
+    def apply_data(self, data: dict[str, Any]) -> None:
         counts = data.get("licenses", {})
         for key in ("available", "activated", "revoked"):
             self.metric_values[key].setText(str(counts.get(key, 0)))
@@ -213,7 +225,6 @@ class DashboardPage(QWidget):
                     item.setToolTip(value)
                 self.recent_table.setItem(row, column, item)
         self.error_label.clear()
-        self.refresh_button.setEnabled(True)
 
 
 class AuditPage(QWidget):
