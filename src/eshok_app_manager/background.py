@@ -35,7 +35,7 @@ def run_background(
     workers = getattr(owner, "_background_tasks", None)
     if workers is None:
         workers = set()
-        setattr(owner, "_background_tasks", workers)
+        owner._background_tasks = workers
 
     worker = BackgroundTask(operation)
     workers.add(worker)
