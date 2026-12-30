@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
@@ -12,9 +13,9 @@ from PySide6.QtWidgets import (
     QLabel,
     QMessageBox,
     QPushButton,
-    QTabWidget,
     QTableWidget,
     QTableWidgetItem,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -405,7 +406,6 @@ class UpdatesPage(QWidget):
         elif target_type == "group":
             for group in self.targets.get("groups", []):
                 self.target_combo.addItem(str(group.get("name")), group.get("id"))
-        needs_selection = target_type != "global"
         self.target_combo.setEnabled(target_type == "global" or self.target_combo.count() > 0)
 
     def _perform_action(
