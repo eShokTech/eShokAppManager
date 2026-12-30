@@ -4,6 +4,7 @@ from datetime import datetime
 from unittest.mock import Mock
 
 import pytest
+from PySide6.QtCore import QEventLoop, QTimer
 from PySide6.QtWidgets import QApplication, QLineEdit, QSizePolicy
 
 from eshok_app_manager.admin_views import LecturaPage
@@ -29,6 +30,24 @@ def create_window(monkeypatch: pytest.MonkeyPatch, tmp_path) -> DesktopWindow:
         lambda: settings,
     )
     return DesktopWindow()
+
+
+def wait_until(qapp: QApplication, predicate, timeout_ms: int = 5000) -> None:
+    if predicate():
+        return
+    loop = QEventLoop()
+    poll = QTimer()
+    deadline = QTimer()
+    poll.setInterval(10)
+    poll.timeout.connect(lambda: loop.quit() if predicate() else None)
+    deadline.setSingleShot(True)
+    deadline.timeout.connect(loop.quit)
+    poll.start()
+    deadline.start(timeout_ms)
+    loop.exec()
+    poll.stop()
+    deadline.stop()
+    assert predicate(), "La operación de interfaz no terminó dentro del tiempo esperado."
 
 
 def test_desktop_login_opens_admin_workspace_and_logout_returns_to_login(
@@ -147,6 +166,8 @@ def test_desktop_login_opens_admin_workspace_and_logout_returns_to_login(
             },
         ]
     )
+    window.client.list_products = Mock(return_value=[])
+    window.client.list_licenses = Mock(return_value=[])
     window.client.list_update_releases = Mock(return_value=[])
     window.client.list_source_update_releases = Mock(return_value=[])
     window.client.list_update_targets = Mock(
@@ -158,17 +179,21 @@ def test_desktop_login_opens_admin_workspace_and_logout_returns_to_login(
     window.pin_input.setText("001234")
     window.handle_login()
 
-    assert window.session == session
+    wait_until(
+        qapp,
+        lambda: window.session == session
+        and window.status_pill.text() == "EN LÍNEA"
+        and window.dashboard_view.metric_values["available"].text() == "1",
+    )
     assert window.stack.currentWidget() is window.workspace_page
     assert window.current_section == "dashboard"
-    assert window.status_pill.text() == "EN LÍNEA"
-    assert window.dashboard_view.metric_values["available"].text() == "1"
     assert window.dashboard_view.metric_values["activated"].text() == "2"
     assert window.dashboard_view.metric_values["products"].text() == "2"
-    assert window.audit_page is not None
-    assert window.lectura_page is not None
-    assert window.settings_view is not None
-    assert window.updates_view is not None
+    # Login creates only the initial dashboard; other sections stay unloaded.
+    assert window.audit_page is None
+    assert window.lectura_page is None
+    assert window.settings_view is None
+    assert window.updates_view is None
     assert set(window.nav_buttons) == {"dashboard", "licenses", "updates", "lectura", "events", "settings"}
 
     window.show_section("licenses")
@@ -189,7 +214,7 @@ def test_desktop_login_opens_admin_workspace_and_logout_returns_to_login(
     assert window.workspace_content.currentWidget() is window.settings_view
     window.show_section("updates")
     assert window.workspace_content.currentWidget() is window.updates_view
-    window.client.list_update_releases.assert_called()
+    wait_until(qapp, lambda: window.client.list_update_releases.called)
     window.handle_logout()
 
     window.client.logout.assert_called_once_with("session-token")
@@ -220,10 +245,12 @@ def test_expired_session_returns_to_login_without_restarting_refresh_timer(
     window.pin_input.setText("001234")
     window.handle_login()
 
-    assert window.session is None
-    assert window.stack.currentWidget() is window.login_page
-    assert window.login_error.text() == (
-        "La sesión venció. Inicia sesión nuevamente."
+    wait_until(
+        qapp,
+        lambda: window.session is None
+        and window.stack.currentWidget() is window.login_page
+        and window.login_error.text()
+        == "La sesión venció. Inicia sesión nuevamente.",
     )
     assert not window.refresh_timer.isActive()
     window.close()
