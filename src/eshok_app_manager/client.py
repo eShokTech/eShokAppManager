@@ -616,6 +616,9 @@ class AppManagerClient:
             "/api/v1/apps/eshokfix/updates/releases/import-latest",
             payload={},
             token=token,
+            # Importing downloads the APK server-side and can take longer than
+            # an ordinary local API request.
+            request_timeout=120.0,
         )
         return self._expect_object(result, "versión importada")
 
@@ -701,6 +704,7 @@ class AppManagerClient:
             "/api/v1/apps/eshokfix/updates/releases/import",
             payload={"tag_name": tag_name},
             token=token,
+            request_timeout=120.0,
         )
         return self._expect_object(result, "versión importada")
 
