@@ -822,6 +822,7 @@ class LicenseAuthority:
         }
 
         license_id = str(uuid.uuid4())
+        organization_was_selected = bool((organization_id or "").strip())
         organization_id = (organization_id or "").strip() or str(uuid.uuid4())
         try:
             organization_id = str(uuid.UUID(organization_id))
@@ -855,6 +856,11 @@ class LicenseAuthority:
                 "SELECT id, status FROM organizations WHERE id = ?",
                 (organization_id,),
             ).fetchone()
+            if organization is None and organization_was_selected:
+                raise LicenseAuthorityError(
+                    404, "ORGANIZATION_NOT_FOUND",
+                    "No se encontró la organización seleccionada. No se creó una organización nueva.",
+                )
             if organization is None:
                 connection.execute(
                     """INSERT INTO organizations(
