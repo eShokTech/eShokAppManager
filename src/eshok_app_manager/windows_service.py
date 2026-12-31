@@ -13,6 +13,8 @@ from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 
+from .website_server import WebsiteServerRuntime
+
 _DLL_DIRECTORY_HANDLES: list[object] = []
 SERVICE_PARAMETERS_KEY = (
     r"SYSTEM\CurrentControlSet\Services\eShokAppManager\Parameters"
@@ -278,6 +280,7 @@ class EShokAppManagerService(win32serviceutil.ServiceFramework):
         self.tunnel_process: subprocess.Popen | None = None
         self.tunnel_thread: threading.Thread | None = None
         self.tunnel_stop = threading.Event()
+        self.website_runtime: WebsiteServerRuntime | None = None
 
     def SvcStop(self):
         self.ReportServiceStatus(win32service.SERVICE_STOP_PENDING)
@@ -287,6 +290,9 @@ class EShokAppManagerService(win32serviceutil.ServiceFramework):
         remote_server = getattr(self, "remote_server", None)
         if remote_server is not None:
             remote_server.should_exit = True
+        website_runtime = getattr(self, "website_runtime", None)
+        if website_runtime is not None:
+            website_runtime.stop()
         tunnel_stop = getattr(self, "tunnel_stop", None)
         if tunnel_stop is not None:
             tunnel_stop.set()
@@ -466,6 +472,23 @@ class EShokAppManagerService(win32serviceutil.ServiceFramework):
             )
             self.remote_thread.start()
 
+            # The marketing website is a separate static-only listener. It does
+            # not share the administrative API (8787) or license gateway (8788).
+            self.website_runtime = WebsiteServerRuntime(
+                settings.data_dir / "website",
+                log=lambda message: servicemanager.LogInfoMsg(
+                    f"eShok App Manager: {message}"
+                ),
+            )
+            try:
+                self.website_runtime.start()
+            except OSError as exc:
+                servicemanager.LogErrorMsg(
+                    "eShok App Manager: no se pudo abrir el sitio web en "
+                    f"0.0.0.0:8790: {exc!r}"
+                )
+                self.website_runtime = None
+
             if public_url is not None:
                 servicemanager.LogInfoMsg(
                     "eShok App Manager: gateway remoto activo en "
@@ -482,6 +505,9 @@ class EShokAppManagerService(win32serviceutil.ServiceFramework):
                 f"eShok App Manager: servicio iniciado; datos={settings.data_dir}"
             )
             self.server.run()
+            website_runtime = getattr(self, "website_runtime", None)
+            if website_runtime is not None:
+                website_runtime.stop()
             tunnel_stop = getattr(self, "tunnel_stop", None)
             if tunnel_stop is not None:
                 tunnel_stop.set()
