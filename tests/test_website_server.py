@@ -69,3 +69,24 @@ def test_website_server_disables_directory_listing(tmp_path: Path):
             raise AssertionError("Directory listing must not be exposed")
     finally:
         runtime.stop()
+
+
+
+def test_website_server_reports_missing_deployment_clearly(tmp_path: Path):
+    runtime = WebsiteServerRuntime(tmp_path, host="127.0.0.1", port=0)
+    runtime.start()
+    try:
+        address = runtime.address
+        assert address is not None
+        try:
+            urllib.request.urlopen(
+                f"http://127.0.0.1:{address[1]}/",
+                timeout=5,
+            )
+        except urllib.error.HTTPError as exc:
+            assert exc.code == 503
+            assert "index.html is missing" in exc.read().decode("utf-8")
+        else:
+            raise AssertionError("Missing website deployment must return HTTP 503")
+    finally:
+        runtime.stop()
