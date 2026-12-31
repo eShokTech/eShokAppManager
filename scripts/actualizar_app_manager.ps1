@@ -148,8 +148,13 @@ try {
         try {
             Write-Step "Sincronizando WebeShok y publicándolo en el puerto 8790."
             & $websiteScript -DataDirectory $dataDirectory
+            $websiteResponse = Invoke-WebRequest -Uri "http://127.0.0.1:8790/" -Method Get -TimeoutSec 8 -UseBasicParsing
+            if ($websiteResponse.StatusCode -ne 200) {
+                throw "El puerto 8790 respondió con HTTP $($websiteResponse.StatusCode)."
+            }
+            Write-Step "Sitio eShok atendiendo correctamente en http://localhost:8790/."
         } catch {
-            Write-Host "El servicio principal está activo, pero no se pudo actualizar el sitio WebeShok: $($_.Exception.Message)" -ForegroundColor Yellow
+            Write-Host "El servicio principal está activo, pero el sitio WebeShok no quedó disponible: $($_.Exception.Message)" -ForegroundColor Yellow
             Write-Host "Puedes volver a desplegarlo con .\scripts\actualizar_web_eshok.ps1" -ForegroundColor Yellow
         }
     }
