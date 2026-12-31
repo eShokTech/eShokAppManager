@@ -285,13 +285,13 @@ eShok App Manager también sirve el sitio promocional del ecosistema eShok desde
 
 - API administrativa privada: `127.0.0.1:8787`.
 - Gateway restringido para licencias/sincronización: `127.0.0.1:8788`.
-- Sitio estático eShok: `0.0.0.0:8790` (solo contenido del directorio `DataDirectory\\website`).
+- Sitio estático eShok: `0.0.0.0:8791` (solo contenido del directorio `DataDirectory\\website`).
 
-El servidor web no comparte rutas, sesiones, base SQLite ni credenciales de App Manager. No se publica la API administrativa en el puerto 8790. El firewall crea una regla TCP 8790 limitada a `LocalSubnet` en cualquier perfil de red; sigue aceptando únicamente conexiones procedentes de la subred local. Desde otra PC conectada a la misma red se abre usando la IPv4 de la PC servidor:
+El servidor web no comparte rutas, sesiones, base SQLite ni credenciales de App Manager. No se publica la API administrativa en el puerto 8791. El firewall crea una regla TCP 8791 limitada a `LocalSubnet` en cualquier perfil de red; sigue aceptando únicamente conexiones procedentes de la subred local. Desde otra PC conectada a la misma red se abre usando la IPv4 de la PC servidor:
 
 ```text
-http://localhost:8790/
-http://IP-DE-LA-PC:8790/
+http://localhost:8791/
+http://IP-DE-LA-PC:8791/
 ```
 
 ### Publicar o actualizar la página
@@ -313,6 +313,6 @@ Los instaladores no se guardan en el repositorio público del sitio. El APK de e
 <DataDirectory>\\website\\downloads\\eShokDebloater.exe
 ```
 
-La página enlaza directamente a `/downloads/eShokFix.apk` y `/downloads/eShokDebloater.exe` en el mismo puerto 8790. No usa páginas de releases ni redirecciones a GitHub. Si un archivo todavía no existe, el botón de descarga informa que falta el instalador y no envía al visitante a otro sitio.
+La página enlaza directamente a `/downloads/eShokFix.apk` y `/downloads/eShokDebloater.exe` en el mismo puerto 8791. No usa páginas de releases ni redirecciones a GitHub. Si un archivo todavía no existe, el botón de descarga informa que falta el instalador y no envía al visitante a otro sitio.
 
-El puerto 8790 queda disponible para la red privada local. Esta configuración no lo publica automáticamente en Internet. Para usar un dominio público se debe configurar después un proxy/túnel o una publicación de dominio hacia este puerto, sin exponer los puertos 8787 ni 8788.
+El puerto 8791 queda disponible para la red privada local. Esta configuración no lo publica automáticamente en Internet. Para usar un dominio público se debe configurar después un proxy/túnel o una publicación de dominio hacia este puerto, sin exponer los puertos 8787 ni 8788.
