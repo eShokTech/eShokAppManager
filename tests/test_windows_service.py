@@ -92,10 +92,9 @@ def test_service_reports_running_and_uses_persisted_database(tmp_path):
         for builder_call in config_builder.call_args_list
     )
     fake_gateway_server.run.assert_called_once()
-    website_builder.assert_called_once_with(
-        settings.data_dir / "website",
-        log=pytest.ANY if hasattr(pytest, "ANY") else website_builder.call_args.kwargs["log"],
-    )
+    website_builder.assert_called_once()
+    assert website_builder.call_args.args[0] == settings.data_dir / "website"
+    assert callable(website_builder.call_args.kwargs["log"])
     fake_website_runtime.start.assert_called_once()
     fake_website_runtime.stop.assert_called_once()
 
