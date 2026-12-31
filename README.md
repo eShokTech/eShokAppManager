@@ -287,7 +287,7 @@ eShok App Manager también sirve el sitio promocional del ecosistema eShok desde
 - Gateway restringido para licencias/sincronización: `127.0.0.1:8788`.
 - Sitio estático eShok: `0.0.0.0:8790` (solo contenido del directorio `DataDirectory\\website`).
 
-El servidor web no comparte rutas, sesiones, base SQLite ni credenciales de App Manager. No se publica la API administrativa en el puerto 8790. El firewall crea una regla TCP 8790 limitada al perfil **Private** y a `LocalSubnet`; desde otra PC conectada a la misma red se abre usando la IPv4 de la PC servidor:
+El servidor web no comparte rutas, sesiones, base SQLite ni credenciales de App Manager. No se publica la API administrativa en el puerto 8790. El firewall crea una regla TCP 8790 limitada a `LocalSubnet` en cualquier perfil de red; sigue aceptando únicamente conexiones procedentes de la subred local. Desde otra PC conectada a la misma red se abre usando la IPv4 de la PC servidor:
 
 ```text
 http://localhost:8790/
@@ -302,11 +302,11 @@ El repositorio fuente del sitio es [eShokTech/WebeShok](https://github.com/eShok
 .\\scripts\\actualizar_web_eshok.ps1
 ```
 
-El script toma automáticamente el `DataDirectory` registrado para el servicio, descarga la rama `main` de WebeShok, despliega los archivos estáticos y conserva la carpeta `website\\downloads`. El actualizador normal de App Manager también ejecuta este despliegue después de actualizar el servicio.
+El script toma automáticamente el `DataDirectory` registrado para el servicio, descarga la rama `main` de WebeShok, despliega los archivos estáticos y conserva la carpeta `website\\downloads`. El actualizador normal de App Manager también ejecuta este despliegue después de actualizar el servicio. Durante el despliegue intenta copiar a `website\\downloads\\eShokFix.apk` la última compilación estable firmada usando el descargador ya integrado en App Manager; si el token no está disponible, conserva el APK anterior si existía.
 
 ### Instalar los archivos de descarga directa
 
-Los instaladores no se guardan en el repositorio público del sitio. Copia los archivos oficiales en:
+Los instaladores no se guardan en el repositorio público del sitio. El APK de eShokFix se sincroniza automáticamente cuando el entorno tiene configurado el token de lectura. Para Debloater, copia el instalador oficial en:
 
 ```text
 <DataDirectory>\\website\\downloads\\eShokFix.apk
