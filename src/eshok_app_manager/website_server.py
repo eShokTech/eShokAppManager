@@ -50,6 +50,7 @@ class WebsiteServerRuntime:
         self.log = log or (lambda _message: None)
         self.server: ThreadingHTTPServer | None = None
         self.server_thread: threading.Thread | None = None
+        self._stop_event = threading.Event()
 
     @property
     def address(self) -> tuple[str, int] | None:
@@ -66,10 +67,11 @@ class WebsiteServerRuntime:
         server = ThreadingHTTPServer((self.host, self.port), handler)
         server.daemon_threads = True
         server.block_on_close = False
+        server.timeout = 0.5
         self.server = server
+        self._stop_event.clear()
         self.server_thread = threading.Thread(
-            target=server.serve_forever,
-            kwargs={"poll_interval": 0.25},
+            target=self._serve,
             name="eShok-marketing-website",
             daemon=True,
         )
@@ -82,13 +84,20 @@ class WebsiteServerRuntime:
                 f"(contenido: {self.website_directory})."
             )
 
+    def _serve(self) -> None:
+        server = self.server
+        if server is None:
+            return
+        while not self._stop_event.is_set():
+            server.handle_request()
+
     def stop(self) -> None:
         server = self.server
         thread = self.server_thread
         if server is None:
             return
+        self._stop_event.set()
         if thread is not None and thread.is_alive():
-            server.shutdown()
             thread.join(timeout=5)
         server.server_close()
         self.server = None
