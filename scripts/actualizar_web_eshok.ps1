@@ -52,10 +52,21 @@ try {
     Invoke-WebRequest -Uri $RepositoryArchive -OutFile $ArchivePath -UseBasicParsing
     Expand-Archive -LiteralPath $ArchivePath -DestinationPath $ExtractRoot -Force
 
-    $SourceRoot = Join-Path $ExtractRoot "WebeShok-main"
-    if (-not (Test-Path -LiteralPath (Join-Path $SourceRoot "index.html") -PathType Leaf)) {
-        throw "El repositorio WebeShok no contiene index.html en la raíz."
+    # Do not assume the archive's top-level folder name. GitHub may change
+    # the casing/name when repository metadata changes; locate the site root
+    # by its actual index.html and validate the required sibling files.
+    $indexCandidates = @(
+        Get-ChildItem -LiteralPath $ExtractRoot -Filter "index.html" -File -Recurse |
+            Where-Object {
+                (Test-Path -LiteralPath (Join-Path $_.DirectoryName "styles.css") -PathType Leaf) -and
+                (Test-Path -LiteralPath (Join-Path $_.DirectoryName "app.js") -PathType Leaf)
+            }
+    )
+    if ($indexCandidates.Count -ne 1) {
+        throw "Se esperaba encontrar un único index.html válido en el ZIP de WebeShok; encontrados: $($indexCandidates.Count)."
     }
+    $SourceRoot = $indexCandidates[0].DirectoryName
+    Write-Step "Sitio fuente localizado en: $SourceRoot"
 
     New-Item -ItemType Directory -Path $StageRoot -Force | Out-Null
     foreach ($name in @("index.html", "styles.css", "readability.css", "app.js", "site-config.js", "favicon.svg", "README.md")) {
@@ -70,7 +81,17 @@ try {
     if (-not (Test-Path -LiteralPath $sourceAssets -PathType Container)) {
         throw "No existe la carpeta assets del sitio."
     }
-    Copy-Item -LiteralPath $sourceAssets -Destination (Join-Path $StageRoot "assets") -Recurse -Force
+    $stageAssets = Join-Path $StageRoot "assets"
+    New-Item -ItemType Directory -Path $stageAssets -Force | Out-Null
+    Get-ChildItem -LiteralPath $sourceAssets -Force |
+        Copy-Item -Destination $stageAssets -Recurse -Force
+
+    if (-not (Test-Path -LiteralPath (Join-Path $StageRoot "index.html") -PathType Leaf)) {
+        throw "La etapa de despliegue no contiene index.html en su raíz."
+    }
+    if (-not (Test-Path -LiteralPath (Join-Path $stageAssets "eshokfix-app-icon.png") -PathType Leaf)) {
+        throw "La etapa de despliegue no contiene el icono oficial de eShokFix."
+    }
 
     # Keep installer files outside the source repository. Site refreshes must
     # never delete the APK/EXE already deployed by the operator.
@@ -118,10 +139,17 @@ try {
         }
         throw
     }
+    if (-not (Test-Path -LiteralPath (Join-Path $WebsiteRoot "index.html") -PathType Leaf)) {
+        throw "El despliegue terminó, pero no existe index.html en la raíz publicada: $WebsiteRoot"
+    }
+    if (-not (Test-Path -LiteralPath (Join-Path $WebsiteRoot "assets\eshokfix-app-icon.png") -PathType Leaf)) {
+        throw "El despliegue terminó, pero falta el icono oficial en la carpeta assets."
+    }
     if (Test-Path -LiteralPath $PreviousRoot) {
         Remove-Item -LiteralPath $PreviousRoot -Recurse -Force
     }
 
+    Write-Step "index.html verificado en: $(Join-Path $WebsiteRoot 'index.html')"
     Write-Step "Sitio actualizado en: $WebsiteRoot"
 
     $existingRule = Get-NetFirewallRule -DisplayName $FirewallRuleName -ErrorAction SilentlyContinue
