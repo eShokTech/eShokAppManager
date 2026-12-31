@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import ClassVar
 
 WEBSITE_HOST = "0.0.0.0"
-WEBSITE_PORT = 8790
+WEBSITE_PORT = 8791
 
 
 class _WebsiteHandler(SimpleHTTPRequestHandler):
