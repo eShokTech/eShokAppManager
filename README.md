@@ -277,3 +277,42 @@ El gateway acepta únicamente rutas administrativas enumeradas (sesión, identid
 En la app móvil introduce la URL HTTPS `*.ts.net`, usuario administrador y PIN. El PIN solo se usa para iniciar sesión o reautenticar una acción sensible; el token de sesión se cifra localmente con Android Keystore. Si cambias el PIN, se revocan las sesiones anteriores y debes iniciar sesión de nuevo.
 
 El móvil y el panel de escritorio operan sobre la misma base SQLite del servidor. No existe una base de datos administrativa móvil ni una autoridad de licencias duplicada.
+
+
+## Sitio web de eShok alojado por App Manager
+
+eShok App Manager también sirve el sitio promocional del ecosistema eShok desde la misma PC, pero en un puerto HTTP independiente:
+
+- API administrativa privada: `127.0.0.1:8787`.
+- Gateway restringido para licencias/sincronización: `127.0.0.1:8788`.
+- Sitio estático eShok: `0.0.0.0:8790` (solo contenido del directorio `DataDirectory\\website`).
+
+El servidor web no comparte rutas, sesiones, base SQLite ni credenciales de App Manager. No se publica la API administrativa en el puerto 8790. El firewall crea una regla TCP 8790 limitada al perfil **Private** y a `LocalSubnet`; desde otra PC conectada a la misma red se abre usando la IPv4 de la PC servidor:
+
+```text
+http://localhost:8790/
+http://IP-DE-LA-PC:8790/
+```
+
+### Publicar o actualizar la página
+
+El repositorio fuente del sitio es [eShokTech/WebeShok](https://github.com/eShokTech/WebeShok). En una PC donde App Manager ya esté instalado, abre PowerShell como administrador en el repositorio local de App Manager:
+
+```powershell
+.\\scripts\\actualizar_web_eshok.ps1
+```
+
+El script toma automáticamente el `DataDirectory` registrado para el servicio, descarga la rama `main` de WebeShok, despliega los archivos estáticos y conserva la carpeta `website\\downloads`. El actualizador normal de App Manager también ejecuta este despliegue después de actualizar el servicio.
+
+### Instalar los archivos de descarga directa
+
+Los instaladores no se guardan en el repositorio público del sitio. Copia los archivos oficiales en:
+
+```text
+<DataDirectory>\\website\\downloads\\eShokFix.apk
+<DataDirectory>\\website\\downloads\\eShokDebloater.exe
+```
+
+La página enlaza directamente a `/downloads/eShokFix.apk` y `/downloads/eShokDebloater.exe` en el mismo puerto 8790. No usa páginas de releases ni redirecciones a GitHub. Si un archivo todavía no existe, el botón de descarga informa que falta el instalador y no envía al visitante a otro sitio.
+
+El puerto 8790 queda disponible para la red privada local. Esta configuración no lo publica automáticamente en Internet. Para usar un dominio público se debe configurar después un proxy/túnel o una publicación de dominio hacia este puerto, sin exponer los puertos 8787 ni 8788.
