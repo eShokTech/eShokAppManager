@@ -143,6 +143,17 @@ try {
         throw "El gateway inició, pero Lectura no reporta estado ready."
     }
 
+    $websiteScript = Join-Path $PSScriptRoot "actualizar_web_eshok.ps1"
+    if (Test-Path -LiteralPath $websiteScript -PathType Leaf) {
+        try {
+            Write-Step "Sincronizando WebeShok y publicándolo en el puerto 8790."
+            & $websiteScript -DataDirectory $dataDirectory
+        } catch {
+            Write-Host "El servicio principal está activo, pero no se pudo actualizar el sitio WebeShok: $($_.Exception.Message)" -ForegroundColor Yellow
+            Write-Host "Puedes volver a desplegarlo con .\scripts\actualizar_web_eshok.ps1" -ForegroundColor Yellow
+        }
+    }
+
     $version = & $Python -c "from eshok_app_manager import __version__; print(__version__)"
     if ($LASTEXITCODE -ne 0) {
         throw "No se pudo consultar la versión instalada."
