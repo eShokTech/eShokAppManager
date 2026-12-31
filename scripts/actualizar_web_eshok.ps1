@@ -69,7 +69,8 @@ try {
     Write-Step "Sitio fuente localizado en: $SourceRoot"
 
     New-Item -ItemType Directory -Path $StageRoot -Force | Out-Null
-    foreach ($name in @("index.html", "styles.css", "readability.css", "app.js", "site-config.js", "favicon.svg", "README.md")) {
+    # Copy only the files actually referenced by the website entry point; the favicon is the PNG in assets/.
+    foreach ($name in @("index.html", "styles.css", "readability.css", "app.js", "site-config.js")) {
         $sourceFile = Join-Path $SourceRoot $name
         if (-not (Test-Path -LiteralPath $sourceFile -PathType Leaf)) {
             throw "Falta el archivo requerido del sitio: $name"
