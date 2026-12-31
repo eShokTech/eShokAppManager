@@ -90,7 +90,7 @@ try {
         $previousPreference = $ErrorActionPreference
         try {
             $ErrorActionPreference = "Continue"
-            & $Python -c "import sys; from pathlib import Path; from eshok_app_manager.config import Settings; from eshok_app_manager.app_updates import download_latest_mobile_apk; from eshok_app_manager.remote_access import read_remote_tunnel_configuration; settings = Settings.from_env(); token = settings.github_token or ''; remote = read_remote_tunnel_configuration(); token = token or (remote.github_token if remote else ''); download_latest_mobile_apk(token, Path(sys.argv[1]))" $apkDestination
+            & $Python -c "import sys; from pathlib import Path; from eshok_app_manager.config import Settings; from eshok_app_manager.app_updates import download_latest_mobile_apk; from eshok_app_manager.remote_access import read_remote_tunnel_configuration; settings = Settings.from_env(); token = settings.github_token or ''; remote = read_remote_tunnel_configuration() if not token else None; token = token or (remote.github_token if remote else ''); download_latest_mobile_apk(token, Path(sys.argv[1]))" $apkDestination
             $apkExitCode = $LASTEXITCODE
         } finally {
             $ErrorActionPreference = $previousPreference
