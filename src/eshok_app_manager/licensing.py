@@ -660,6 +660,7 @@ class LicenseAuthority:
         device_code: str | None = None,
         license_profile_id: str | None = None,
         profile_configuration: dict[str, Any] | None = None,
+        organization_id: str | None = None,
     ) -> dict[str, Any]:
         pair = self._key_pair()
         selected_profile: dict[str, Any] | None = None
@@ -821,9 +822,11 @@ class LicenseAuthority:
         }
 
         license_id = str(uuid.uuid4())
-        # Organization identity is independent from the license record and key.
-        # Reissuing a key updates this same row, so the organization UUID remains stable.
-        organization_id = str(uuid.uuid4())
+        organization_id = (organization_id or "").strip() or str(uuid.uuid4())
+        try:
+            organization_id = str(uuid.UUID(organization_id))
+        except (ValueError, TypeError, AttributeError) as exc:
+            raise ValueError("El Organization ID debe ser un UUID válido.") from exc
         license_key = format_license_key(generate_license_key())
         code_hash = activation_code_hashes(license_key)[0]
         issued_at = iso(now)
@@ -846,6 +849,24 @@ class LicenseAuthority:
                     409,
                     "PRODUCT_DISABLED",
                     "El producto está deshabilitado y no puede recibir licencias.",
+                )
+
+            organization = connection.execute(
+                "SELECT id, status FROM organizations WHERE id = ?",
+                (organization_id,),
+            ).fetchone()
+            if organization is None:
+                connection.execute(
+                    """INSERT INTO organizations(
+                           id, display_name, responsible_name, contact, status,
+                           created_at, updated_at
+                       ) VALUES (?, ?, '', '', 'active', ?, ?)""",
+                    (organization_id, normalized_subject, issued_at, issued_at),
+                )
+            elif organization["status"] != "active":
+                raise LicenseAuthorityError(
+                    409, "ORGANIZATION_DISABLED",
+                    "La organización está deshabilitada y no puede recibir licencias.",
                 )
 
             document = {
