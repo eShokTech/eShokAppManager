@@ -81,8 +81,22 @@ class LicenseConfigurationOverride(BaseModel):
     features: list[str] = Field(default_factory=list, max_length=50)
 
 
+class OrganizationCreateRequest(BaseModel):
+    display_name: str = Field(min_length=1, max_length=160)
+    responsible_name: str = Field(default="", max_length=160)
+    contact: str = Field(default="", max_length=200)
+
+
+class OrganizationUpdateRequest(BaseModel):
+    display_name: str = Field(min_length=1, max_length=160)
+    responsible_name: str = Field(default="", max_length=160)
+    contact: str = Field(default="", max_length=200)
+    status: str = Field(default="active", pattern=r"^(active|disabled)$")
+
+
 class LicenseCreateRequest(BaseModel):
     product_code: str = Field(min_length=2, max_length=64)
+    organization_id: str | None = Field(default=None, min_length=36, max_length=36)
     subject: str = Field(default="Sin etiqueta", max_length=160)
     sale_note: str = Field(default="", max_length=2000)
     payment_confirmed: bool = False
@@ -1024,6 +1038,85 @@ def create_app(
         )
         return license_data
 
+    @app.get("/api/v1/organizations")
+    def organizations(
+        query: str | None = Query(default=None, max_length=160),
+        account: dict[str, Any] = Depends(administrator),  # noqa: B008
+    ) -> list[dict[str, Any]]:
+        with database(app.state.settings.database_path) as connection:
+            if query and query.strip():
+                term = f"%{query.strip()}%"
+                rows = connection.execute(
+                    """SELECT o.*, COUNT(l.id) AS license_count,
+                              MAX(l.issued_at) AS last_license_issued_at
+                       FROM organizations o
+                       LEFT JOIN licenses l ON l.organization_id = o.id
+                       WHERE o.display_name LIKE ? COLLATE NOCASE
+                          OR o.responsible_name LIKE ? COLLATE NOCASE
+                          OR o.contact LIKE ? COLLATE NOCASE
+                       GROUP BY o.id ORDER BY o.updated_at DESC""",
+                    (term, term, term),
+                ).fetchall()
+            else:
+                rows = connection.execute(
+                    """SELECT o.*, COUNT(l.id) AS license_count,
+                              MAX(l.issued_at) AS last_license_issued_at
+                       FROM organizations o
+                       LEFT JOIN licenses l ON l.organization_id = o.id
+                       GROUP BY o.id ORDER BY o.updated_at DESC"""
+                ).fetchall()
+        return [dict(row) for row in rows]
+
+    @app.post("/api/v1/organizations", status_code=status.HTTP_201_CREATED)
+    def create_organization(
+        payload: OrganizationCreateRequest,
+        account: dict[str, Any] = Depends(administrator),  # noqa: B008
+    ) -> dict[str, Any]:
+        now = datetime.now(UTC).isoformat()
+        organization_id = str(uuid.uuid4())
+        with database(app.state.settings.database_path) as connection:
+            connection.execute(
+                """INSERT INTO organizations(
+                       id, display_name, responsible_name, contact, status,
+                       created_at, updated_at
+                   ) VALUES (?, ?, ?, ?, 'active', ?, ?)""",
+                (organization_id, payload.display_name.strip(),
+                 payload.responsible_name.strip(), payload.contact.strip(), now, now),
+            )
+        return {
+            "id": organization_id, "organization_id": organization_id,
+            "display_name": payload.display_name.strip(),
+            "responsible_name": payload.responsible_name.strip(),
+            "contact": payload.contact.strip(), "status": "active",
+            "created_at": now, "updated_at": now, "created_by": account["username"],
+        }
+
+    @app.put("/api/v1/organizations/{organization_id}")
+    def update_organization(
+        organization_id: str,
+        payload: OrganizationUpdateRequest,
+        account: dict[str, Any] = Depends(administrator),  # noqa: B008
+    ) -> dict[str, Any]:
+        try:
+            normalized_id = str(uuid.UUID(organization_id))
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail="Organization ID inválido.") from exc
+        now = datetime.now(UTC).isoformat()
+        with database(app.state.settings.database_path) as connection:
+            cursor = connection.execute(
+                """UPDATE organizations
+                   SET display_name=?, responsible_name=?, contact=?,
+                       status=?, updated_at=? WHERE id=?""",
+                (payload.display_name.strip(), payload.responsible_name.strip(),
+                 payload.contact.strip(), payload.status, now, normalized_id),
+            )
+            if cursor.rowcount != 1:
+                raise HTTPException(status_code=404, detail="No se encontró la organización.")
+            row = connection.execute(
+                "SELECT * FROM organizations WHERE id=?", (normalized_id,)
+            ).fetchone()
+        return dict(row)
+
     @app.get("/api/v1/licenses")
     def licenses(
         limit: int = 500,
@@ -1152,6 +1245,7 @@ def create_app(
                     payload.profile_configuration.model_dump()
                     if payload.profile_configuration is not None else None
                 ),
+                payload.organization_id,
             )
         except LicenseAuthorityError as exc:
             raise authority_error(exc) from exc
