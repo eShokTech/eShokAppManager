@@ -22,6 +22,14 @@ class _WebsiteHandler(SimpleHTTPRequestHandler):
     }
 
     def list_directory(self, path: str):
+        index_file = Path(self.directory or ".") / "index.html"
+        if not index_file.is_file():
+            self.send_error(
+                503,
+                "eShok website is not deployed: index.html is missing. "
+                "Run scripts/actualizar_web_eshok.ps1 from App Manager.",
+            )
+            return
         self.send_error(404, "Directory listing is disabled")
 
     def log_message(self, format: str, *args: object) -> None:
