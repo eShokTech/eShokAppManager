@@ -31,6 +31,7 @@ def test_service_reports_running_and_uses_persisted_database(tmp_path):
     report_status = Mock()
     fake_server = Mock()
     fake_gateway_server = Mock()
+    fake_website_runtime = Mock()
     create_app = Mock(return_value=object())
     create_public_app = Mock(return_value=object())
     config_builder = Mock(side_effect=[object(), object()])
@@ -51,6 +52,11 @@ def test_service_reports_running_and_uses_persisted_database(tmp_path):
             create_public_app,
         ),
         patch.object(windows_service.uvicorn, "Config", config_builder),
+        patch.object(
+            windows_service,
+            "WebsiteServerRuntime",
+            return_value=fake_website_runtime,
+        ) as website_builder,
         patch.object(
             windows_service,
             "ServiceUvicornServer",
@@ -86,6 +92,12 @@ def test_service_reports_running_and_uses_persisted_database(tmp_path):
         for builder_call in config_builder.call_args_list
     )
     fake_gateway_server.run.assert_called_once()
+    website_builder.assert_called_once_with(
+        settings.data_dir / "website",
+        log=pytest.ANY if hasattr(pytest, "ANY") else website_builder.call_args.kwargs["log"],
+    )
+    fake_website_runtime.start.assert_called_once()
+    fake_website_runtime.stop.assert_called_once()
 
 def test_uvicorn_resolves_selector_event_loop_factory():
     config = windows_service.uvicorn.Config(
@@ -140,6 +152,7 @@ def test_service_refuses_to_create_missing_owner_database(tmp_path):
 def test_service_stop_uses_scm_event_to_stop_uvicorn():
     service = object.__new__(windows_service.EShokAppManagerService)
     service.server = SimpleNamespace(should_exit=False)
+    service.website_runtime = Mock()
     service.stop_event = object()
 
     with (
@@ -149,6 +162,7 @@ def test_service_stop_uses_scm_event_to_stop_uvicorn():
         service.SvcStop()
 
     assert service.server.should_exit is True
+    service.website_runtime.stop.assert_called_once()
     report_status.assert_called_once_with(windows_service.win32service.SERVICE_STOP_PENDING)
     set_event.assert_called_once_with(service.stop_event)
 
