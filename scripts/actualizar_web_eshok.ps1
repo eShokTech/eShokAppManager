@@ -5,8 +5,8 @@ param(
 
 $ErrorActionPreference = "Stop"
 $RepositoryArchive = "https://codeload.github.com/eShokTech/WebeShok/zip/refs/heads/main"
-$WebsitePort = 8790
-$FirewallRuleName = "eShok Website TCP 8790 - Private LAN"
+$WebsitePort = 8791
+$FirewallRuleName = "eShok Website TCP 8791 - Private LAN"
 
 function Write-Step {
     param([string]$Message)
