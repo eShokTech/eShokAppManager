@@ -94,6 +94,16 @@ try {
         throw "La etapa de despliegue no contiene el icono oficial de eShokFix."
     }
 
+    # Preserve the manually installed, anonymized real-app gallery and official wordmark
+    # when refreshing the public site from the WebeShok repository.
+    $preservedAssetNames = @("eshok-logo.png") + (1..7 | ForEach-Object { "eshokfix-screen-$_.jpg" })
+    foreach ($assetName in $preservedAssetNames) {
+        $existingAsset = Join-Path $WebsiteRoot ("assets\" + $assetName)
+        if (Test-Path -LiteralPath $existingAsset -PathType Leaf) {
+            Copy-Item -LiteralPath $existingAsset -Destination (Join-Path $stageAssets $assetName) -Force
+        }
+    }
+
     # Keep installer files outside the source repository. Site refreshes must
     # never delete the APK/EXE already deployed by the operator.
     $existingDownloads = Join-Path $WebsiteRoot "downloads"
