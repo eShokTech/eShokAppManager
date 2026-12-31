@@ -29,8 +29,8 @@ class _WebsiteHandler(SimpleHTTPRequestHandler):
                 "eShok website is not deployed: index.html is missing. "
                 "Run scripts/actualizar_web_eshok.ps1 from App Manager.",
             )
-            return
-        self.send_error(404, "Directory listing is disabled")
+        else:
+            self.send_error(404, "Directory listing is disabled")
 
     def log_message(self, format: str, *args: object) -> None:
         # The static site is intentionally quiet; service lifecycle is logged
