@@ -408,6 +408,22 @@ def initialize(path: Path) -> None:
         connection.executescript(SCHEMA)
         connection.executescript(LICENSE_SCHEMA)
         connection.executescript(LICENSE_PROFILE_SCHEMA)
+        connection.executescript("""
+            CREATE TABLE IF NOT EXISTS organizations (
+                id TEXT PRIMARY KEY,
+                display_name TEXT NOT NULL,
+                responsible_name TEXT NOT NULL DEFAULT '',
+                contact TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'active'
+                    CHECK (status IN ('active', 'disabled')),
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_organizations_display_name
+                ON organizations(display_name COLLATE NOCASE);
+            CREATE INDEX IF NOT EXISTS idx_organizations_responsible
+                ON organizations(responsible_name COLLATE NOCASE);
+        """)
 
         # Phase 6: enterprise organization topology, branches and device seats.
         license_columns = {
@@ -459,6 +475,20 @@ def initialize(path: Path) -> None:
             """UPDATE licenses
                SET organization_id = id
                WHERE organization_id IS NULL OR TRIM(organization_id) = ''"""
+        )
+        # Preserve every existing organization UUID exactly.
+        now_iso = datetime.now(UTC).isoformat()
+        connection.execute(
+            """INSERT OR IGNORE INTO organizations(
+                   id, display_name, responsible_name, contact, status,
+                   created_at, updated_at
+               )
+               SELECT organization_id, MAX(subject), '', '', 'active',
+                      MIN(issued_at), ?
+               FROM licenses
+               WHERE organization_id IS NOT NULL AND TRIM(organization_id) <> ''
+               GROUP BY organization_id""",
+            (now_iso,),
         )
         connection.executescript(ENTERPRISE_LICENSE_SCHEMA)
 
@@ -781,7 +811,11 @@ def initialize(path: Path) -> None:
             "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (15, ?)",
             (applied_at,),
         )
-        connection.execute("PRAGMA user_version = 15")
+        connection.execute(
+            "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (16, ?)",
+            (applied_at,),
+        )
+        connection.execute("PRAGMA user_version = 16")
         connection.commit()
     finally:
         connection.close()
