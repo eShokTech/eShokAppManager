@@ -128,8 +128,8 @@ try {
     if ($existingRule) {
         $existingRule | Remove-NetFirewallRule
     }
-    New-NetFirewallRule -DisplayName $FirewallRuleName -Direction Inbound -Action Allow -Protocol TCP -LocalPort $WebsitePort -Profile Private -RemoteAddress LocalSubnet | Out-Null
-    Write-Step "Puerto TCP $WebsitePort permitido únicamente desde la red privada local."
+    New-NetFirewallRule -DisplayName $FirewallRuleName -Direction Inbound -Action Allow -Protocol TCP -LocalPort $WebsitePort -Profile Any -RemoteAddress LocalSubnet | Out-Null
+    Write-Step "Puerto TCP $WebsitePort permitido únicamente desde subredes locales."
 
     Write-Host ""
     Write-Host "Sitio eShok publicado en esta PC:" -ForegroundColor Green
