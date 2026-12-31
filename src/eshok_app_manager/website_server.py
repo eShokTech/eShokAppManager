@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import threading
+from collections.abc import Callable
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Callable
+from typing import ClassVar
 
 WEBSITE_HOST = "0.0.0.0"
 WEBSITE_PORT = 8790
@@ -14,7 +15,7 @@ class _WebsiteHandler(SimpleHTTPRequestHandler):
     server_version = "eShokWeb"
     sys_version = ""
 
-    extensions_map = {
+    extensions_map: ClassVar[dict[str, str]] = {
         **SimpleHTTPRequestHandler.extensions_map,
         ".apk": "application/vnd.android.package-archive",
         ".exe": "application/octet-stream",
@@ -22,7 +23,6 @@ class _WebsiteHandler(SimpleHTTPRequestHandler):
 
     def list_directory(self, path: str):
         self.send_error(404, "Directory listing is disabled")
-        return None
 
     def log_message(self, format: str, *args: object) -> None:
         # The static site is intentionally quiet; service lifecycle is logged
