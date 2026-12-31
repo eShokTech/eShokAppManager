@@ -81,6 +81,29 @@ try {
         New-Item -ItemType Directory -Path (Join-Path $StageRoot "downloads") -Force | Out-Null
     }
 
+    # Stage the current signed stable APK using App Manager's existing
+    # release validation/download code. Visitors receive the local copy.
+    $RepoRoot = Split-Path -Parent $PSScriptRoot
+    $Python = Join-Path $RepoRoot ".venv\Scripts\python.exe"
+    if (Test-Path -LiteralPath $Python -PathType Leaf) {
+        $apkDestination = Join-Path $StageRoot "downloads\eShokFix.apk"
+        $previousPreference = $ErrorActionPreference
+        try {
+            $ErrorActionPreference = "Continue"
+            & $Python -c "import sys; from pathlib import Path; from eshok_app_manager.config import Settings; from eshok_app_manager.app_updates import download_latest_mobile_apk; token = Settings.from_env().github_token or ''; download_latest_mobile_apk(token, Path(sys.argv[1]))" $apkDestination
+            $apkExitCode = $LASTEXITCODE
+        } finally {
+            $ErrorActionPreference = $previousPreference
+        }
+        if ($apkExitCode -eq 0 -and (Test-Path -LiteralPath $apkDestination -PathType Leaf)) {
+            Write-Step "APK estable firmado de eShokFix actualizado para descarga directa."
+        } else {
+            Write-Host "No se pudo actualizar el APK automáticamente. Se conservará el archivo anterior si existe; revisa el token de lectura de GitHub." -ForegroundColor Yellow
+        }
+    } else {
+        Write-Host "No se encontró el entorno virtual de App Manager para descargar el APK. Se conservará el instalador existente si lo hay." -ForegroundColor Yellow
+    }
+
     if (Test-Path -LiteralPath $PreviousRoot) {
         Remove-Item -LiteralPath $PreviousRoot -Recurse -Force
     }
