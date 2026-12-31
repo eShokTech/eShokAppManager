@@ -339,8 +339,8 @@ def test_database_records_phase_three_migration(licensing_client):
         ]
         user_version = connection.execute("PRAGMA user_version").fetchone()[0]
 
-    assert versions == list(range(1, 16))
-    assert user_version == 15
+    assert versions == list(range(1, 17))
+    assert user_version == 16
 
 
 
