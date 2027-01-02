@@ -145,3 +145,54 @@ def test_tailscale_funnel_status_reports_online_from_cli(
     assert status["configured"] is True
     assert status["online"] is True
     assert status["public_url"] == "https://computech.tailnet.ts.net"
+
+
+def test_tailscale_status_does_not_advertise_magicdns_when_funnel_is_offline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    executable = tmp_path / "tailscale.exe"
+    executable.write_bytes(b"fake")
+    monkeypatch.setattr(remote_access, "resolve_tailscale", lambda _path=None: executable)
+    results = iter(
+        (
+            _command_result(
+                stdout=json.dumps({
+                    "BackendState": "Running",
+                    "Self": {"DNSName": "desktop-example.tailnet.ts.net."},
+                })
+            ),
+            _command_result(
+                returncode=1,
+                stderr="no Funnel configured",
+            ),
+        )
+    )
+
+    status = remote_access.tailscale_funnel_status(
+        tmp_path,
+        runner=lambda *_args, **_kwargs: next(results),
+    )
+
+    assert status["installed"] is True
+    assert status["configured"] is False
+    assert status["online"] is False
+    assert status["public_url"] is None
+
+
+def test_tailscale_timeout_identifies_the_command_that_stalled(tmp_path: Path):
+    executable = tmp_path / "tailscale.exe"
+    executable.write_bytes(b"fake")
+
+    def timeout_runner(command, **kwargs):
+        raise remote_access.subprocess.TimeoutExpired(
+            command,
+            kwargs["timeout"],
+        )
+
+    with pytest.raises(RemoteAccessError, match="tailscale status --json"):
+        remote_access._run_tailscale(
+            executable,
+            ["status", "--json"],
+            runner=timeout_runner,
+            timeout=7,
+        )

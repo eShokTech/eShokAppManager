@@ -235,8 +235,11 @@ def _run_tailscale(
             creationflags=creation_flags,
         )
     except subprocess.TimeoutExpired as exc:
+        command_name = "tailscale " + " ".join(arguments)
         raise RemoteAccessError(
-            "Tailscale tardó demasiado en responder. Comprueba que su servicio esté iniciado."
+            f"El comando {command_name!r} no respondió en {timeout} segundos. "
+            "Comprueba que el servicio de Windows \"Tailscale\" esté iniciado "
+            "y que el cliente de Tailscale aparezca conectado."
         ) from exc
     except OSError as exc:
         raise RemoteAccessError(
@@ -420,7 +423,7 @@ def tailscale_funnel_status(
         }
 
     try:
-        dns_name = _tailscale_self_dns(executable, runner=runner)
+        _tailscale_self_dns(executable, runner=runner)
         status = _run_tailscale(
             executable,
             ["funnel", "status"],
@@ -441,9 +444,9 @@ def tailscale_funnel_status(
             "installed": True,
             "configured": saved_url is not None,
             "online": online,
-            "public_url": saved_url or discovered_url or (
-                normalize_public_url(f"https://{dns_name}") if dns_name else None
-            ),
+            # A node's MagicDNS name is not proof that Funnel is public.
+            # Advertise a discovered URL only after the CLI confirms the route.
+            "public_url": saved_url or (discovered_url if online else None),
             "message": (
                 "Funnel activo y publicando el gateway eShok."
                 if online
